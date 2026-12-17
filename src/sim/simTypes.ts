@@ -353,7 +353,8 @@ export type InteractionPrompt =
 // 이벤트
 // ---------------------------------------------------------------------------
 
-export type EnemyDamageSource = 'swing' | 'projectile' | 'impact' | 'dash' | 'pulse';
+/** 적 피해 출처. 'debug' 는 디버그 명령(damageBoss) 전용 */
+export type EnemyDamageSource = 'swing' | 'projectile' | 'impact' | 'dash' | 'pulse' | 'debug';
 
 export type SimEvent =
   | { type: 'roomEntered'; roomIndex: number; kind: RoomKind; name: string }

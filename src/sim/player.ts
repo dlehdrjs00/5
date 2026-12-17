@@ -18,6 +18,7 @@ import {
   gatherCombatants,
   pushEnemyDamage,
   requireWeapon,
+  resourcesFrozen,
   SIM_EPS,
   type DashInternal,
   type PulseInternal,
@@ -131,7 +132,7 @@ function tryCast(s: SimState, def: SkillDef): void {
     return;
   }
 
-  p.mp = Math.max(0, p.mp - def.mpCost);
+  if (!resourcesFrozen(s)) p.mp = Math.max(0, p.mp - def.mpCost); // 전투 밖에서는 자원 동결
   p.skillReadyTick = s.tick + msToTicksCeil(def.cooldown, s.hz); // skillCooldownOrigin: cast
   p.lastCastTick = s.tick;
   if (def.type === 'dash') castDash(s, def);
@@ -365,7 +366,9 @@ function startAttack(s: SimState): void {
     aim = aimAt(s, p.x, p.y, target);
   }
 
-  if (s.data.dungeon.loot.mpCostPerAttack) p.mp = Math.max(0, p.mp - w.mpCost);
+  // mpCostPerAttack: 공격마다 MP 소모. 단 freezeResourcesOutsideCombat 이면 전투 밖(시작·보물·정리된 방)에서는
+  // 자원이 동결되어 소모하지 않는다 (무기 선택 규칙 — MP 부족 시 기본 무기 — 은 그대로 적용)
+  if (s.data.dungeon.loot.mpCostPerAttack && !resourcesFrozen(s)) p.mp = Math.max(0, p.mp - w.mpCost);
   p.attackReadyTick = s.tick + msToTicksCeil(w.intervalMs, s.hz); // intervalOrigin: attackStart
   p.lastAttackTick = s.tick;
   if (s.flags.facingOnAttack) p.facingDeg = aim.deg;

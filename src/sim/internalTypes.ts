@@ -214,6 +214,14 @@ export function findLiveCombatant(s: SimState, uid: number): Combatant | null {
   return null;
 }
 
+/**
+ * 자원(HP·방어막·MP) 동결 여부: freezeResourcesOutsideCombat 이면 전투 중이 아닐 때
+ * (시작·보물 방, 정리된 방) 회복도 소모도 일어나지 않는다.
+ */
+export function resourcesFrozen(s: SimState): boolean {
+  return s.room.phase !== 'combat' && s.rules.run.freezeResourcesOutsideCombat;
+}
+
 export function pushEnemyDamage(s: SimState, targetUid: number, amount: number, source: EnemyDamageSource): void {
   s.pendingEnemyDamage.push({ targetUid, amount, source });
 }

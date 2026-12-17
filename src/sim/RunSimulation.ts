@@ -177,9 +177,9 @@ function applyDebugCommands(s: SimState): void {
         if (p.hp <= 0 && s.outcome === null) killPlayer(s);
         break;
       case 'damageBoss':
-        // 디버그 피해는 대기 피해로 추가 (EnemyDamageSource 에 전용 값이 없어 'projectile' 로 기록)
+        // 디버그 피해는 대기 피해로 추가 (damageEnemies 단계에서 일반 피해와 같은 경로로 처리)
         if (s.boss !== null && s.boss.alive && Number.isFinite(cmd.amount) && cmd.amount > 0) {
-          pushEnemyDamage(s, s.boss.uid, cmd.amount, 'projectile');
+          pushEnemyDamage(s, s.boss.uid, cmd.amount, 'debug');
         }
         break;
     }

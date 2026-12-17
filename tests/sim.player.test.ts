@@ -231,3 +231,40 @@ describe('원거리 기본 공격', () => {
     expect(degs).toEqual([-15, 0, 15]);
   });
 });
+
+describe('전투 밖 자원 동결 (run.freezeResourcesOutsideCombat)', () => {
+  it('시작 방(비전투)에서 루팅 근접 무기를 휘둘러도 MP 가 줄지 않는다', () => {
+    const sim = new RunSimulation({ data: freshData(), characterId: 'soha', seed: 7 });
+    sim.step(makeInput()); // 생성자 이벤트 소비
+    expect(sim.room.phase).toBe('peaceful');
+    const s = simState(sim);
+    s.player.lootWeaponId = 'lotus_fans';
+    const mpBefore = sim.player.mp;
+    const ev = stepN(sim, 1, makeInput({ attackHeld: true }));
+    expect(ofType(ev, 'basicAttack')[0]).toMatchObject({ weaponId: 'lotus_fans', usedLoot: true });
+    expect(sim.player.mp).toBe(mpBefore);
+  });
+
+  it('동결 플래그를 끄면 비전투 방에서도 MP 를 소모한다', () => {
+    const data = freshData();
+    data.meta.rules.run.freezeResourcesOutsideCombat = false;
+    const sim = new RunSimulation({ data, characterId: 'soha', seed: 7 });
+    sim.step(makeInput());
+    const s = simState(sim);
+    s.player.lootWeaponId = 'lotus_fans';
+    const mpBefore = sim.player.mp;
+    stepN(sim, 1, makeInput({ attackHeld: true }));
+    const lotus = data.weapons.find((w) => w.id === 'lotus_fans');
+    expect(sim.player.mp).toBe(mpBefore - (lotus?.mpCost ?? 0));
+  });
+
+  it('전투 중에는 평소대로 MP 를 소모한다', () => {
+    const sim = combatSim('soha');
+    const s = simState(sim);
+    s.player.lootWeaponId = 'lotus_fans';
+    spawnEnemyForTest(sim, 'rain_haechi', 280, 144, { frozen: true });
+    const mpBefore = sim.player.mp;
+    stepN(sim, 1, makeInput({ attackHeld: true }));
+    expect(sim.player.mp).toBe(mpBefore - 4);
+  });
+});

@@ -149,7 +149,9 @@ export interface HudState {
   skillActive: boolean;
   dungeonName: string;
   roomName: string;
+  /** 현재 방 인덱스 (0 기반, RunSimView.roomIndex 와 같음) */
   roomIndex: number;
+  /** 전체 방 수 (시작·보물·보스 포함) */
   roomCount: number;
   pips: HudRoomPip[];
   currencyName: string;
