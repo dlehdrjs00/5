@@ -1,0 +1,1193 @@
+{
+  "meta": {
+    "id": "sunshower_mvp",
+    "version": "0.2.0",
+    "title": "여우비가 그칠 때까지",
+    "titleEn": "Until the Sunshower Ends",
+    "locale": "ko-KR",
+    "units": {
+      "cooldown": "ms",
+      "duration": "ms",
+      "timeSuffix": "Ms",
+      "range": "px",
+      "speed": "px/s",
+      "projectileSpeed": "px/s",
+      "fireRate": "attacks/s",
+      "angle": "deg",
+      "critRate": "0..1",
+      "damage": "perHit",
+      "mpCost": "perAttackOrCast"
+    },
+    "art": {
+      "sdFramePx": [
+        32,
+        32
+      ],
+      "ldPortraitPx": [
+        192,
+        256
+      ],
+      "pixelFilter": "nearest"
+    },
+    "rules": {
+      "tickHz": 60,
+      "clock": "simulation",
+      "timeInterval": "startInclusiveEndExclusive",
+      "tickOrder": [
+        "skill",
+        "basic",
+        "eraseProjectiles",
+        "damageEnemies",
+        "checkClear",
+        "damagePlayer",
+        "recoverIfAlive"
+      ],
+      "roomSizePx": [
+        480,
+        288
+      ],
+      "tilePx": 16,
+      "axes": "rightDown",
+      "bounds": "keepBodyInside",
+      "interiorObstacles": false,
+      "playerRadiusPx": 8,
+      "initialFacingDeg": 0,
+      "defaultKeys": {
+        "move": [
+          "KeyW",
+          "KeyA",
+          "KeyS",
+          "KeyD"
+        ],
+        "attack": "KeyJ",
+        "skill": "KeyK",
+        "interact": "KeyE"
+      },
+      "moveNormalized": true,
+      "aim": {
+        "metric": "edgeDistance",
+        "includeBoundary": true,
+        "priority": [
+          "edgeDistance",
+          "spawnIndex"
+        ],
+        "retarget": "onAttackStart",
+        "noMeleeTarget": [
+          "move",
+          "facing"
+        ],
+        "noRangedTarget": "noFire",
+        "facingUpdates": [
+          "move",
+          "aimOnAttack"
+        ],
+        "zeroDirectionFallback": "facingOrPositiveX",
+        "holdToRepeat": true,
+        "edgeDistance": {
+          "from": "attackerCenter",
+          "to": "targetCenter",
+          "subtract": "targetRadius",
+          "minPx": 0
+        }
+      },
+      "attacks": {
+        "firstAttackDelayMs": 0,
+        "intervalOrigin": "attackStart",
+        "swingFollowsPosition": true,
+        "swingTurns": false,
+        "projectileRadiusPx": 3,
+        "shotOrigin": "bodyCenter",
+        "projectileEnd": [
+          "wall",
+          "range",
+          "targetCap"
+        ],
+        "enemyOwnerDeathCancelsShots": false,
+        "contactDamage": 0,
+        "allowBodyOverlap": true,
+        "weaponTiming": "intervalMs",
+        "skillRange": {
+          "dash": "travelDistance",
+          "targetPulse": "targetSearchRadius"
+        },
+        "meleeRepeat": "oncePerTargetPerSwing",
+        "areaTest": "circleOverlap",
+        "canClearAttackKinds": [
+          "line",
+          "fan",
+          "radial"
+        ],
+        "clearMode": "destroyWithoutReflection"
+      },
+      "damage": {
+        "shieldFirst": true,
+        "overflowToHp": true,
+        "hitInvulnerableMs": 650,
+        "shieldDelayMs": 3000,
+        "shieldTickMs": 500,
+        "shieldPerTick": 1,
+        "firstTickAtDelay": true,
+        "hpRegen": 0,
+        "passiveMpRegen": 0,
+        "playerAttacksBeforeEnemyDamage": true,
+        "simultaneousEnemyHits": "highestDamageOnly",
+        "consumeEnemyShotOnTouch": true,
+        "resetShieldDelayOn": "acceptedHit",
+        "ignoreHitDuringInvulnerability": true,
+        "critEnabled": false
+      },
+      "run": {
+        "fullAtStart": [
+          "hp",
+          "shield",
+          "mp"
+        ],
+        "mpOnCombatClear": 20,
+        "fullWhenEnteringBoss": [
+          "mp",
+          "shield"
+        ],
+        "resetEachCombat": [
+          "attackCooldown",
+          "skillCooldown",
+          "facing",
+          "invulnerability",
+          "shieldDelayClock"
+        ],
+        "shieldDelayClockInitialMs": 0,
+        "freezeResourcesOutsideCombat": true,
+        "enterCombatInvulnerableMs": 0,
+        "clearRoomCancels": [
+          "attacks",
+          "skills",
+          "projectiles",
+          "telegraphs",
+          "scheduledEffects"
+        ],
+        "skillPriorityOverBasic": true,
+        "skillCooldownOrigin": "cast",
+        "skillCutInMs": 300,
+        "cutInPausesGame": false
+      }
+    }
+  },
+  "hub": {
+    "id": "water_mirror_teahouse",
+    "name": "물거울 찻집",
+    "location": "수상도시",
+    "description": "수국이 핀 찻집 아래로 거울 미궁이 비친다. 한 명이 수면에 빛을 비춰 귀환로를 붙드는 동안 다른 한 명이 흩어진 날씨의 조각을 줍는다.",
+    "solo": true,
+    "partySize": 1,
+    "selectableIds": [
+      "soha",
+      "yeonha"
+    ],
+    "firstSelection": "playerChoice",
+    "nextDefault": "previousKeeper",
+    "allowReselect": true,
+    "keeper": "unselectedCharacter",
+    "talkOrder": "cyclePerCharacter",
+    "initialDialogueIndex": 0,
+    "dialoguePolicy": {
+      "selection": "cycleMatching",
+      "indexStart": 0,
+      "match": "allConditions",
+      "characterIdSource": "selectedCharacterId",
+      "returnOutcomeByEvent": {
+        "bossDefeated": "clear",
+        "playerHpZero": "defeat"
+      },
+      "returnReplacesHubEnter": true,
+      "skipAllowed": true
+    },
+    "economy": {
+      "currency": {
+        "id": "weather_shard",
+        "name": "날씨의 조각"
+      },
+      "reward": {
+        "normalClear": 4,
+        "bossClear": 12,
+        "start": 0,
+        "treasure": 0,
+        "perKill": 0,
+        "deathRetention": 1,
+        "clearRetention": 1
+      },
+      "accountWide": true,
+      "grantAt": "returnOnce",
+      "shop": {
+        "targetSyntax": "dotPathWithArrayWildcard",
+        "levelStart": 0,
+        "costIndex": "currentLevel",
+        "buyLevelsAtOnce": 1,
+        "requireFunds": true,
+        "rejectAtMaxLevel": true,
+        "applyAt": "runStart",
+        "applyTo": "freshRunCopy",
+        "applyBeforeRefill": true
+      },
+      "saveDefault": {
+        "weather_shard": 0,
+        "dew_tea": 0,
+        "mirror_polish": 0,
+        "hydrangea_tea": 0
+      }
+    }
+  },
+  "characters": [
+    {
+      "id": "soha",
+      "name": "소하",
+      "nameEn": "Soha",
+      "title": "여우비를 부르는 아이",
+      "role": "melee",
+      "style": "근접·돌파",
+      "keywords": [
+        "능청스러움",
+        "장난기",
+        "꼬리로 드러나는 속마음"
+      ],
+      "palette": {
+        "hair": "#F2F0FA",
+        "outfit": "#FFF7EF",
+        "dark": "#292334",
+        "accent": "#EF485C"
+      },
+      "appearance": {
+        "sd": "은백색 여우 귀, 주홍 꼬리 끝, 흰 장우산과 방울 매듭.",
+        "ld": "여우 가면을 옆으로 기울이고 꽃잎 눈동자로 윙크한다. 저고리 아래 한쪽으로 긴 주홍 끈이 흐른다."
+      },
+      "stats": {
+        "hp": 12,
+        "shield": 6,
+        "mp": 60,
+        "speed": 150,
+        "critRate": 0
+      },
+      "startingWeaponId": "sunshower_parasol",
+      "skill": {
+        "id": "petal_step",
+        "name": "꽃비 한 걸음",
+        "type": "dash",
+        "cooldown": 7000,
+        "duration": 200,
+        "damage": 24,
+        "range": 96,
+        "vfxColor": "#EF485C",
+        "mpCost": 0,
+        "canClearBullets": true,
+        "targetRangePx": 160,
+        "invulnerableFromCastMs": 350,
+        "aimOrder": [
+          "move",
+          "nearest",
+          "facing"
+        ],
+        "speedPxS": 480,
+        "stopAt": "wallOrDuration",
+        "hitRadiusPx": 22,
+        "maxHitsPerEnemy": 1,
+        "locksMovement": true,
+        "locksBasic": true,
+        "cancelActiveSwing": true,
+        "hitShape": "sweptCircle",
+        "vfx": "cherryPetalTrail",
+        "clearVfx": "cherryPetalBurst",
+        "description": "우산을 돌리며 한 걸음에 파고든다. 경로에 닿은 적은 한 번씩 맞고, 지울 수 있는 적탄은 벚꽃잎이 되어 흩어진다."
+      },
+      "mascot": {
+        "id": "boseul",
+        "name": "보슬",
+        "species": "구름 여우",
+        "mode": "cosmeticFollow",
+        "cosmeticOnly": true,
+        "hasCollision": false,
+        "targetable": false,
+        "canAttack": false,
+        "offsetPx": [
+          -16,
+          -12
+        ],
+        "visual": "방울을 단 구름 여우가 소하 곁에 떠서 꼬리를 살랑인다."
+      },
+      "hubLines": [
+        "비가 오네. 찻잔은 둘, 우산은 하나. 응, 준비 끝!",
+        "보슬아, 연하 앞에서만 얌전한 척하는 거 다 봤어.",
+        "어라, 비가 그쳤네? 이제 내 손 놓아 줘도 되는데…?"
+      ]
+    },
+    {
+      "id": "yeonha",
+      "name": "연하",
+      "nameEn": "Yeonha",
+      "title": "하늘을 그리는 화원",
+      "role": "ranged",
+      "style": "원거리·기동",
+      "keywords": [
+        "나른함",
+        "섬세함",
+        "뜻밖의 솔직함"
+      ],
+      "palette": {
+        "hair": "#F5D0DE",
+        "outfit": "#F4F9FF",
+        "dark": "#202D49",
+        "accent": "#36CFE8"
+      },
+      "appearance": {
+        "sd": "벚꽃색 긴 머리, 수국 비녀, 머리 위 물고리와 푸른 붓.",
+        "ld": "물결이 비치는 반눈으로 미소 짓는다. 어깨에 걸친 하늘빛 겉옷의 넓은 소매가 물결처럼 흐른다."
+      },
+      "stats": {
+        "hp": 8,
+        "shield": 4,
+        "mp": 90,
+        "speed": 180,
+        "critRate": 0
+      },
+      "startingWeaponId": "crystal_brush",
+      "skill": {
+        "id": "watercolor_garden",
+        "name": "수채화 속 정원",
+        "type": "targetPulse",
+        "cooldown": 8000,
+        "duration": 2000,
+        "damage": 8,
+        "range": 250,
+        "vfxColor": "#36CFE8",
+        "mpCost": 0,
+        "canClearBullets": false,
+        "requiresTargetOnCast": true,
+        "pulseTimesMs": [
+          0,
+          500,
+          1000,
+          1500
+        ],
+        "retargetEachPulse": true,
+        "missingTarget": "skipPulse",
+        "areaRadiusPx": 40,
+        "maxHitsPerEnemyPerPulse": 1,
+        "locksMovement": false,
+        "locksBasic": false,
+        "targeting": "nearest",
+        "hitShape": "targetCenteredCircle",
+        "vfx": "hydrangeaRipple",
+        "description": "매 타격마다 가장 가까운 적을 다시 찾는다. 그 발밑에 물빛 파문이 퍼지고 수국이 피어나 주변을 함께 타격한다."
+      },
+      "mascot": {
+        "id": "goldfish",
+        "name": "금붕어",
+        "species": "물의 정령",
+        "mode": "cosmeticFollow",
+        "cosmeticOnly": true,
+        "hasCollision": false,
+        "targetable": false,
+        "canAttack": false,
+        "offsetPx": [
+          0,
+          -20
+        ],
+        "visual": "금빛 물고기가 연하의 머리 위 물고리를 따라 헤엄친다."
+      },
+      "hubLines": [
+        "하늘색 물감이 다 떨어졌어. …창문을 조금만 열어 줄래?",
+        "금붕어가 자꾸 붓을 따라와. 꽃잎을 먹이로 아나 봐.",
+        "우리 우산 위에만 비를 조금 더 그렸어."
+      ]
+    }
+  ],
+  "weapons": [
+    {
+      "id": "sunshower_parasol",
+      "name": "여우비 장우산",
+      "category": "melee",
+      "rarity": "common",
+      "damage": 12,
+      "fireRate": 2,
+      "intervalMs": 500,
+      "range": 52,
+      "projectileSpeed": 0,
+      "canClearBullets": true,
+      "color": "#EF485C",
+      "description": "우산을 펼쳐 앞쪽을 휘두른다. 베어 낸 적탄은 벚꽃잎으로 흩어진다.",
+      "mpCost": 0,
+      "vfx": "parasolSweep",
+      "kind": "sector",
+      "hitsPerContact": 1,
+      "arcDeg": 120,
+      "activeMs": 150,
+      "maxContactsPerEnemyPerSwing": 1
+    },
+    {
+      "id": "crescent_hairpin",
+      "name": "초승달 비녀",
+      "category": "melee",
+      "rarity": "rare",
+      "damage": 9,
+      "fireRate": 3.333333,
+      "intervalMs": 300,
+      "range": 56,
+      "projectileSpeed": 0,
+      "canClearBullets": true,
+      "color": "#B5A1FA",
+      "description": "비녀 끝에서 반달 모양의 빛이 번져 넓은 부채꼴을 빠르게 벤다.",
+      "mpCost": 2,
+      "vfx": "crescentSlash",
+      "kind": "sector",
+      "hitsPerContact": 1,
+      "arcDeg": 160,
+      "activeMs": 100,
+      "maxContactsPerEnemyPerSwing": 1
+    },
+    {
+      "id": "lotus_fans",
+      "name": "수련 쌍부채",
+      "category": "melee",
+      "rarity": "rare",
+      "damage": 8,
+      "fireRate": 1.818182,
+      "intervalMs": 550,
+      "range": 60,
+      "projectileSpeed": 0,
+      "canClearBullets": true,
+      "color": "#FF87AC",
+      "description": "두 부채를 한 번에 교차한다. 같은 적에게 두 번의 피해를 주고 탄을 걷어 낸다.",
+      "mpCost": 4,
+      "vfx": "crossingFans",
+      "kind": "sector",
+      "hitsPerContact": 2,
+      "arcDeg": 100,
+      "activeMs": 150,
+      "maxContactsPerEnemyPerSwing": 1
+    },
+    {
+      "id": "full_moon_jade",
+      "name": "만월 옥고리",
+      "category": "melee",
+      "rarity": "epic",
+      "damage": 30,
+      "fireRate": 1.176471,
+      "intervalMs": 850,
+      "range": 64,
+      "projectileSpeed": 0,
+      "canClearBullets": true,
+      "color": "#61D9BC",
+      "description": "옥고리를 한 바퀴 돌려 사방의 적을 치고 탄을 지운다.",
+      "mpCost": 6,
+      "vfx": "jadeRing",
+      "kind": "sector",
+      "hitsPerContact": 1,
+      "arcDeg": 360,
+      "activeMs": 200,
+      "maxContactsPerEnemyPerSwing": 1
+    },
+    {
+      "id": "crystal_brush",
+      "name": "청색 수정 붓",
+      "category": "ranged",
+      "rarity": "common",
+      "damage": 7,
+      "fireRate": 2.857143,
+      "intervalMs": 350,
+      "range": 260,
+      "projectileSpeed": 360,
+      "canClearBullets": false,
+      "color": "#36CFE8",
+      "description": "붓끝에 맺힌 푸른 먹방울을 한 발씩 곧게 연사한다.",
+      "mpCost": 0,
+      "vfx": "inkDroplet",
+      "kind": "projectile",
+      "hitsPerContact": 1,
+      "shots": [
+        {
+          "angleDeg": 0,
+          "lateralPx": 0
+        }
+      ],
+      "maxTargetsPerShot": 1,
+      "impactRadiusPx": 0,
+      "impactReplacesDirect": false
+    },
+    {
+      "id": "willow_bow",
+      "name": "버들잎 각궁",
+      "category": "ranged",
+      "rarity": "common",
+      "damage": 12,
+      "fireRate": 2,
+      "intervalMs": 500,
+      "range": 360,
+      "projectileSpeed": 420,
+      "canClearBullets": false,
+      "color": "#A2D870",
+      "description": "버들잎 모양 화살이 일직선으로 날아가 서로 다른 적을 최대 둘까지 맞힌다.",
+      "mpCost": 2,
+      "vfx": "willowArrow",
+      "kind": "projectile",
+      "hitsPerContact": 1,
+      "shots": [
+        {
+          "angleDeg": 0,
+          "lateralPx": 0
+        }
+      ],
+      "maxTargetsPerShot": 2,
+      "impactRadiusPx": 0,
+      "impactReplacesDirect": false
+    },
+    {
+      "id": "paper_swallow",
+      "name": "종이제비 부적",
+      "category": "ranged",
+      "rarity": "rare",
+      "damage": 7,
+      "fireRate": 1.538462,
+      "intervalMs": 650,
+      "range": 225,
+      "projectileSpeed": 290,
+      "canClearBullets": false,
+      "color": "#FFB452",
+      "description": "부적에서 펼쳐진 종이제비 세 마리가 부채꼴로 날아간다.",
+      "mpCost": 5,
+      "vfx": "paperSwallows",
+      "kind": "projectile",
+      "hitsPerContact": 1,
+      "shots": [
+        {
+          "angleDeg": -15,
+          "lateralPx": 0
+        },
+        {
+          "angleDeg": 0,
+          "lateralPx": 0
+        },
+        {
+          "angleDeg": 15,
+          "lateralPx": 0
+        }
+      ],
+      "maxTargetsPerShot": 1,
+      "impactRadiusPx": 0,
+      "impactReplacesDirect": false
+    },
+    {
+      "id": "rain_chime",
+      "name": "오색 유리 풍경",
+      "category": "ranged",
+      "rarity": "epic",
+      "damage": 18,
+      "fireRate": 1.818182,
+      "intervalMs": 550,
+      "range": 300,
+      "projectileSpeed": 340,
+      "canClearBullets": false,
+      "color": "#8A9DFF",
+      "description": "첫 적에 닿으면 오색 물결이 퍼진다. 직격한 적도 폭발 피해만 한 번 받는다.",
+      "mpCost": 5,
+      "vfx": "rainbowSplash",
+      "kind": "projectile",
+      "hitsPerContact": 1,
+      "shots": [
+        {
+          "angleDeg": 0,
+          "lateralPx": 0
+        }
+      ],
+      "maxTargetsPerShot": 1,
+      "impactRadiusPx": 44,
+      "impactReplacesDirect": true
+    }
+  ],
+  "enemies": [
+    {
+      "id": "rain_haechi",
+      "name": "빗방울 해치",
+      "hp": 36,
+      "radiusPx": 12,
+      "movePxS": 76,
+      "minPx": 0,
+      "maxPx": 135,
+      "windupMs": 650,
+      "recoveryMs": 1100,
+      "attack": {
+        "kind": "charge",
+        "damage": 2,
+        "speedPxS": 320,
+        "durationMs": 500,
+        "hitRadiusPx": 12,
+        "maxHits": 1,
+        "name": "물보라 돌진",
+        "telegraph": "발톱을 긁고 바닥에 돌진선을 그린다.",
+        "erasable": false
+      },
+      "appearance": "비늘 기와를 등에 인 작은 해치.",
+      "color": "#5597BF"
+    },
+    {
+      "id": "ink_kingfisher",
+      "name": "먹빛 물총새",
+      "hp": 24,
+      "radiusPx": 9,
+      "movePxS": 55,
+      "minPx": 120,
+      "maxPx": 210,
+      "windupMs": 600,
+      "recoveryMs": 1450,
+      "attack": {
+        "kind": "line",
+        "damage": 2,
+        "speedPxS": 195,
+        "rangePx": 420,
+        "anglesDeg": [
+          0
+        ],
+        "erasable": true,
+        "name": "먹점 한 발",
+        "telegraph": "부리 끝에 먹방울을 모으고 가느다란 조준선을 비춘다."
+      },
+      "appearance": "검은 먹으로 꼬리를 그린 물총새.",
+      "color": "#6355B8"
+    },
+    {
+      "id": "fan_butterfly",
+      "name": "접부채 나비",
+      "hp": 28,
+      "radiusPx": 10,
+      "movePxS": 46,
+      "minPx": 90,
+      "maxPx": 165,
+      "windupMs": 800,
+      "recoveryMs": 1850,
+      "attack": {
+        "kind": "fan",
+        "damage": 1,
+        "speedPxS": 145,
+        "rangePx": 310,
+        "anglesDeg": [
+          -30,
+          -15,
+          0,
+          15,
+          30
+        ],
+        "erasable": true,
+        "name": "비단비",
+        "telegraph": "날개의 다섯 눈무늬에 빛이 차오른다."
+      },
+      "appearance": "날개를 접었다 펴는 비단 나비.",
+      "color": "#C35794"
+    },
+    {
+      "id": "mist_lantern",
+      "name": "물안개 연등",
+      "hp": 32,
+      "radiusPx": 11,
+      "movePxS": 0,
+      "minPx": 0,
+      "maxPx": 600,
+      "windupMs": 1000,
+      "recoveryMs": 2200,
+      "attack": {
+        "kind": "ground",
+        "damage": 3,
+        "radiusPx": 34,
+        "maxHits": 1,
+        "name": "솟는 물꽃",
+        "telegraph": "발밑의 붉은 연꽃 문양이 닫히면 물기둥이 솟는다.",
+        "erasable": false
+      },
+      "appearance": "연잎 위 한자리에 떠 있는 붉은 등.",
+      "color": "#EB6756"
+    }
+  ],
+  "boss": {
+    "id": "unseul",
+    "name": "물거울 이무기 운슬",
+    "appearance": "구름 갈기를 두른 흰 이무기. 날씨의 조각을 머금은 여의주가 이마 위에 떠 있다. 두 번째 국면에는 갈기가 주홍빛 노을로 물든다.",
+    "hp": 600,
+    "radiusPx": 24,
+    "spawnPx": [
+      360,
+      144
+    ],
+    "baseMovePxS": 0,
+    "phase2AtOrBelowHp": 300,
+    "transition": "finishCurrentThenUpgradeOnce",
+    "cycle": [
+      "pearl_rain",
+      "current_rush",
+      "sky_bloom"
+    ],
+    "patterns": [
+      {
+        "id": "pearl_rain",
+        "name": "여의주 소나기",
+        "kind": "radial",
+        "damage": 1,
+        "erasable": true,
+        "rangePx": 560,
+        "baseDeg": 0,
+        "volleyTimeOrigin": "firstVolley",
+        "recoveryAfter": "lastVolley",
+        "phase1": {
+          "windupMs": 900,
+          "volleyTimesMs": [
+            0
+          ],
+          "shotsPerVolley": 12,
+          "offsetsDeg": [
+            0
+          ],
+          "speedPxS": 145,
+          "recoveryMs": 1400
+        },
+        "phase2": {
+          "windupMs": 800,
+          "volleyTimesMs": [
+            0,
+            400
+          ],
+          "shotsPerVolley": 16,
+          "offsetsDeg": [
+            0,
+            11.25
+          ],
+          "speedPxS": 165,
+          "recoveryMs": 1250
+        },
+        "telegraph": "여의주가 빛나며 물방울이 날아갈 방향으로 가는 빛줄기가 퍼진다.",
+        "vfxColor": "#F36993"
+      },
+      {
+        "id": "current_rush",
+        "name": "물살 가르기",
+        "kind": "charge",
+        "lockAt": "windupStart",
+        "damage": 3,
+        "hitRadiusPx": 24,
+        "maxHits": 1,
+        "phase1": {
+          "windupMs": 850,
+          "speedPxS": 420,
+          "durationMs": 500,
+          "recoveryMs": 1400
+        },
+        "phase2": {
+          "windupMs": 700,
+          "speedPxS": 500,
+          "durationMs": 500,
+          "recoveryMs": 1200
+        },
+        "telegraph": "수면에 긴 주홍색 물길을 고정한 뒤 그 길을 따라 돌진한다.",
+        "vfxColor": "#FA704B",
+        "erasable": false
+      },
+      {
+        "id": "sky_bloom",
+        "name": "하늘연꽃",
+        "kind": "ground",
+        "lockAt": "eachWindupStart",
+        "damage": 2,
+        "maxHitsPerBlast": 1,
+        "gapAfterBlastMs": 0,
+        "phase1": {
+          "windupPerBlastMs": 800,
+          "radiusPx": 34,
+          "blasts": 2,
+          "recoveryMs": 1200
+        },
+        "phase2": {
+          "windupPerBlastMs": 700,
+          "radiusPx": 40,
+          "blasts": 3,
+          "recoveryMs": 1050
+        },
+        "telegraph": "폭발할 때마다 새 위치에 보랏빛 꽃잎이 모이고 물기둥이 솟는다.",
+        "vfxColor": "#A469DE",
+        "erasable": false
+      }
+    ],
+    "clearVisual": "여의주에서 날씨의 조각이 풀려나고, 맑아진 운슬은 물거울 아래로 헤엄쳐 돌아간다.",
+    "repeatCycle": true,
+    "phaseCheck": "patternStart",
+    "onHpZero": "clearImmediately"
+  },
+  "dungeon": {
+    "id": "mirror_labyrinth",
+    "name": "수면 아래 거울 미궁",
+    "theme": "수면 아래에 거꾸로 비친 수상도시. 징검돌과 거울 회랑 위로 여우비가 거슬러 오르고, 처마 끝 풍경에 날씨의 조각이 매달려 있다.",
+    "normalCountOptions": [
+      3,
+      4
+    ],
+    "normalCountWeights": [
+      1,
+      1
+    ],
+    "treasureAfterNormal": 2,
+    "routeSteps": [
+      {
+        "dir": "E",
+        "weight": 1,
+        "doorPx": [
+          464,
+          144
+        ]
+      },
+      {
+        "dir": "N",
+        "weight": 1,
+        "doorPx": [
+          240,
+          16
+        ]
+      }
+    ],
+    "stepSelection": "independent",
+    "returnAllowed": false,
+    "doorInteractRangePx": 36,
+    "spawnPx": [
+      240,
+      144
+    ],
+    "bossRoomPlayerPx": [
+      88,
+      144
+    ],
+    "normalEnemySlotsPx": [
+      [
+        72,
+        56
+      ],
+      [
+        408,
+        232
+      ],
+      [
+        72,
+        232
+      ],
+      [
+        408,
+        56
+      ]
+    ],
+    "slotOrder": "shuffleWithoutReplacement",
+    "entryGraceMs": 500,
+    "lockExitUntilAllDead": true,
+    "normalRosters": [
+      [
+        "rain_haechi",
+        "ink_kingfisher",
+        "ink_kingfisher"
+      ],
+      [
+        "rain_haechi",
+        "rain_haechi",
+        "fan_butterfly"
+      ],
+      [
+        "rain_haechi",
+        "ink_kingfisher",
+        "fan_butterfly",
+        "mist_lantern"
+      ],
+      [
+        "rain_haechi",
+        "fan_butterfly",
+        "fan_butterfly",
+        "mist_lantern"
+      ]
+    ],
+    "killAllForClear": true,
+    "zone": 1,
+    "objective": "운슬의 여의주에 엉킨 날씨를 풀고 날씨의 조각을 찻집으로 가져온다.",
+    "roomNames": {
+      "start": "찻잔에 비친 선착장",
+      "normal": "거울 회랑",
+      "treasure": "비단 우산 정자",
+      "boss": "하늘이 잠긴 연못"
+    },
+    "order": [
+      "start",
+      "normalUntilTreasure",
+      "treasure",
+      "remainingNormals",
+      "boss"
+    ],
+    "bossId": "unseul",
+    "rosterSelection": "firstNInOrder",
+    "enemyAI": {
+      "distance": "center",
+      "freezeOnWindup": true,
+      "freezeOnRecovery": true,
+      "lockAt": "windupStart",
+      "moveUntilInBand": true,
+      "ifTooClose": "retreatIfPossibleElseWindup",
+      "maxRetreatMs": 600,
+      "wallStop": "stopChargeAndStartRecovery",
+      "zeroDirectionFallback": "positiveX",
+      "noContactDamage": true
+    },
+    "loot": {
+      "starterLocked": true,
+      "maxLootWeapons": 1,
+      "manualSwitch": false,
+      "insufficientMp": "useStarterForThisAttack",
+      "mpCostPerAttack": true,
+      "equipOnInteract": true,
+      "replaceDestroysOld": true,
+      "interactRangePx": 36,
+      "defaultFloorPositionPx": [
+        240,
+        96
+      ],
+      "normalDropChance": 0.35,
+      "normalPool": [
+        {
+          "id": "willow_bow",
+          "weight": 40
+        },
+        {
+          "id": "crescent_hairpin",
+          "weight": 20
+        },
+        {
+          "id": "lotus_fans",
+          "weight": 20
+        },
+        {
+          "id": "paper_swallow",
+          "weight": 20
+        }
+      ],
+      "treasurePool": [
+        {
+          "id": "crescent_hairpin",
+          "weight": 20
+        },
+        {
+          "id": "lotus_fans",
+          "weight": 20
+        },
+        {
+          "id": "paper_swallow",
+          "weight": 20
+        },
+        {
+          "id": "full_moon_jade",
+          "weight": 20
+        },
+        {
+          "id": "rain_chime",
+          "weight": 20
+        }
+      ],
+      "allowDuplicates": true,
+      "treasureDropChance": 1,
+      "rollsPerRoom": 1,
+      "discardFloorItemsOnRoomExit": true,
+      "keepEquippedAcrossRooms": true,
+      "discardEquippedLootOnReturn": true
+    }
+  },
+  "upgrades": [
+    {
+      "id": "dew_tea",
+      "name": "이슬차 우리기",
+      "target": "characters.*.stats.hp",
+      "mode": "add",
+      "maxLevel": 5,
+      "costs": [
+        8,
+        12,
+        16,
+        20,
+        24
+      ],
+      "perLevel": 1,
+      "description": "모든 출격자의 최대 HP가 늘어난다."
+    },
+    {
+      "id": "mirror_polish",
+      "name": "물거울 닦기",
+      "target": "meta.rules.damage.shieldDelayMs",
+      "mode": "add",
+      "maxLevel": 5,
+      "costs": [
+        8,
+        10,
+        14,
+        18,
+        22
+      ],
+      "perLevel": -250,
+      "description": "방어막이 처음 회복될 때까지 기다리는 시간이 짧아진다. 이후 회복 간격은 그대로다."
+    },
+    {
+      "id": "hydrangea_tea",
+      "name": "수국 찻잔 빚기",
+      "target": "characters.*.stats.mp",
+      "mode": "add",
+      "maxLevel": 2,
+      "costs": [
+        8,
+        8
+      ],
+      "perLevel": 5,
+      "description": "모든 출격자의 최대 MP가 늘어난다."
+    }
+  ],
+  "dialogues": {
+    "hubEnter": [
+      {
+        "id": "tea_for_two",
+        "when": {},
+        "lines": [
+          {
+            "speakerId": "soha",
+            "text": "어라, 비 그쳤네? 이제 손 놓아 줘도 되는데."
+          },
+          {
+            "speakerId": "yeonha",
+            "text": "아직 안 그쳤어. 우리 우산 위에 조금 더 그렸거든."
+          }
+        ]
+      },
+      {
+        "id": "fox_portrait",
+        "when": {},
+        "lines": [
+          {
+            "speakerId": "yeonha",
+            "text": "소하야, 꼬리 좀 가만히. 초상화가 자꾸 달라져."
+          },
+          {
+            "speakerId": "soha",
+            "text": "그럼 예쁘다는 말부터 그만해 줘야지."
+          }
+        ]
+      }
+    ],
+    "characterSelect": [
+      {
+        "id": "select_soha",
+        "when": {
+          "characterId": "soha"
+        },
+        "lines": [
+          {
+            "speakerId": "soha",
+            "text": "오늘은 내가 다녀올게. 물거울에 내 얼굴 잘 나오지?"
+          },
+          {
+            "speakerId": "yeonha",
+            "text": "응. 방금 윙크 연습한 것까지 다 봤어."
+          }
+        ]
+      },
+      {
+        "id": "select_yeonha",
+        "when": {
+          "characterId": "yeonha"
+        },
+        "lines": [
+          {
+            "speakerId": "yeonha",
+            "text": "오늘은 내가 내려갈래. 갖고 싶은 색 있어?"
+          },
+          {
+            "speakerId": "soha",
+            "text": "음, 네가 웃을 때 볼에 번지는 그 색?"
+          },
+          {
+            "speakerId": "yeonha",
+            "text": "…그건 벌써 여기 있는데."
+          }
+        ]
+      }
+    ],
+    "beforeDeparture": [
+      {
+        "id": "depart_soha",
+        "when": {
+          "characterId": "soha"
+        },
+        "lines": [
+          {
+            "speakerId": "soha",
+            "text": "내 얼굴에 정신 팔려서 출구 놓치면 안 돼?"
+          },
+          {
+            "speakerId": "yeonha",
+            "text": "그럼 꼬리만 보고 있을게."
+          },
+          {
+            "speakerId": "soha",
+            "text": "아, 거기가 더 솔직한데…!"
+          }
+        ]
+      },
+      {
+        "id": "depart_yeonha",
+        "when": {
+          "characterId": "yeonha"
+        },
+        "lines": [
+          {
+            "speakerId": "yeonha",
+            "text": "다녀올게. 보고 싶어도 물에 뛰어들진 마."
+          },
+          {
+            "speakerId": "soha",
+            "text": "누가 보고 싶대? …그러니까 빨리 와."
+          }
+        ]
+      }
+    ],
+    "return": [
+      {
+        "id": "clear_sunshower",
+        "when": {
+          "outcome": "clear"
+        },
+        "lines": [
+          {
+            "speakerId": "soha",
+            "text": "조각을 다 풀어 줬는데 왜 찻집 앞만 비가 오지?"
+          },
+          {
+            "speakerId": "yeonha",
+            "text": "우산 하나로 집까지 가려면 이 정도는 와야지."
+          },
+          {
+            "speakerId": "soha",
+            "text": "…오늘은 네가 한 수 위네."
+          }
+        ]
+      },
+      {
+        "id": "defeat_tea",
+        "when": {
+          "outcome": "defeat"
+        },
+        "lines": [
+          {
+            "speakerId": "yeonha",
+            "text": "다시 가기 전에, 차부터 한 잔 할까?"
+          },
+          {
+            "speakerId": "soha",
+            "text": "좋아. 오늘 건 좀 달게 부탁해."
+          },
+          {
+            "speakerId": "yeonha",
+            "text": "응. 네 잔엔 꿀을 한 숟갈 더 넣었어."
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <!-- 실제 제목은 main.ts 가 JSON(meta.title / meta.titleEn)에서 설정한다 -->
+    <title>Loading…</title>
+    <style>
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #070b16;
+      }
+      #app {
+        position: fixed;
+        inset: 0;
+        overflow: hidden;
+      }
+      #game-container {
+        position: absolute;
+        inset: 0;
+      }
+      #game-container canvas {
+        display: block;
+        image-rendering: pixelated;
+      }
+      #ui-layer {
+        position: absolute;
+        left: 0;
+        top: 0;
+        transform-origin: 0 0;
+        pointer-events: none;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app">
+      <div id="game-container"></div>
+      <div id="ui-layer"></div>
+    </div>
+    <noscript>JavaScript 를 활성화해야 플레이할 수 있습니다.</noscript>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
