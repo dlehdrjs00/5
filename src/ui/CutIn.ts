@@ -1,0 +1,84 @@
+/**
+ * 스킬 컷인 — 월드 영역을 가로지르는 띠 + 포트레이트 + 캐릭터명 + 스킬명(스킬 색).
+ *
+ * - durationMs(meta.rules.run.skillCutInMs) 안에 등장 20% / 유지 60% / 퇴장 20%.
+ * - cutInPausesGame: false → 클릭을 가로채지 않고(pointer-events: none) 게임 진행을 막지 않는다.
+ * - 연달아 호출되면 이전 컷인을 즉시 치우고 새로 시작한다.
+ */
+import type { CutInInfo } from './uiTypes';
+import { h } from './dom';
+import { UI_TEXT } from './strings';
+
+/** 애니메이션 종료 후 요소를 치우기까지의 여유(ms) */
+const CLEANUP_SLACK_MS = 40;
+
+export class SkillCutIn {
+  private readonly root: HTMLElement;
+  private current: { el: HTMLElement; timer: number } | null = null;
+  private destroyed = false;
+
+  constructor(parent: HTMLElement) {
+    this.root = h('div', { className: 'ss-cutin-layer', attrs: { 'aria-hidden': 'true' } });
+    parent.appendChild(this.root);
+  }
+
+  play(info: CutInInfo): void {
+    if (this.destroyed) return;
+    this.stop();
+    const duration = Math.max(0, Math.round(info.durationMs));
+    if (duration <= 0) return;
+
+    const face = h('div', { className: 'ss-cutin__face' });
+    if (info.portraitUrl) {
+      face.appendChild(
+        h('img', { className: 'ss-cutin__img', attrs: { src: info.portraitUrl, alt: '', draggable: 'false' } }),
+      );
+    } else {
+      face.classList.add('is-empty');
+      face.textContent = Array.from(info.characterName.trim())[0] ?? '';
+    }
+
+    const el = h(
+      'div',
+      { className: 'ss-cutin', style: { '--cut-color': info.color, '--cut-ms': `${duration}ms` } },
+      [
+        h('div', { className: 'ss-cutin__band' }),
+        h('div', { className: 'ss-cutin__streaks' }),
+        h('div', { className: 'ss-cutin__content' }, [
+          face,
+          h('div', { className: 'ss-cutin__text' }, [
+            h('div', { className: 'ss-cutin__who' }, [
+              h('span', { className: 'ss-cutin__tag', text: UI_TEXT.cutInTag }),
+              h('span', { className: 'ss-cutin__name', text: info.characterName }),
+            ]),
+            h('div', { className: 'ss-cutin__skill', text: info.skillName }),
+          ]),
+        ]),
+      ],
+    );
+    this.root.appendChild(el);
+    const timer = window.setTimeout(() => {
+      if (this.current && this.current.el === el) this.stop();
+    }, duration + CLEANUP_SLACK_MS);
+    this.current = { el, timer };
+  }
+
+  /** 재생 중인 컷인을 즉시 치운다 */
+  stop(): void {
+    if (!this.current) return;
+    window.clearTimeout(this.current.timer);
+    this.current.el.remove();
+    this.current = null;
+  }
+
+  get playing(): boolean {
+    return this.current !== null;
+  }
+
+  destroy(): void {
+    if (this.destroyed) return;
+    this.stop();
+    this.destroyed = true;
+    this.root.remove();
+  }
+}

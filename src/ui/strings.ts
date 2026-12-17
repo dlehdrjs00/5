@@ -1,0 +1,186 @@
+/**
+ * UI 라벨 문자열 모음 — 게임 데이터가 아닌 "화면 고정 문구"만 둔다.
+ *
+ * - 캐릭터·무기·방·통화 이름, 대사, 수치, 색 같은 게임 데이터는 절대 여기에 두지 않는다
+ *   (JSON → 씬이 만든 뷰모델 → UI 컴포넌트 경로로만 흐른다).
+ * - 통합 담당이 필요한 키를 자유롭게 추가할 수 있도록 평범한 객체 리터럴 + `as const` 로 유지한다.
+ * - `{name}` 형태의 자리표시자는 formatText() 로 채운다. 받침에 따른 조사는 josa() 를 쓴다.
+ */
+export const UI_TEXT = {
+  // ── 공통 스탯/단위 ───────────────────────────────────────────────
+  statHp: 'HP',
+  statShield: '방어막',
+  statMp: 'MP',
+  statSpeed: '속도',
+  levelPrefix: 'Lv',
+  maxLevel: '최대',
+  secondsSuffix: '초',
+  separator: ' · ',
+
+  // ── 허브: 캐릭터 카드 ────────────────────────────────────────────
+  status: {
+    selected: '출격 준비',
+    keeper: '찻집 지킴이',
+    candidate: '선택 대기',
+  },
+  selectButton: '선택',
+  selectedButton: '선택됨',
+  weaponLabel: '무기',
+  skillLabel: '스킬',
+  mascotLabel: '마스코트',
+  talkHint: '초상화를 누르면 말을 걸 수 있어요',
+  role: {
+    melee: '근접',
+    ranged: '원거리',
+  },
+
+  // ── 허브: 중앙 열 ────────────────────────────────────────────────
+  destinationLabel: '탐험지',
+  objectiveLabel: '목표',
+  walletLabel: '보유',
+  shopTitle: '강화 상점',
+  shopMaxed: '최대 강화',
+  shopInsufficient: '재화가 부족해요',
+  shopNextCost: '다음 강화 비용',
+  departButton: '출격',
+  /** 출격 키 표시 기본값 (HubView 옵션 departKeyLabel 로 데이터 키 라벨을 넘기면 대체된다) */
+  departKeyDefault: 'E',
+  resetSave: '저장 초기화',
+  resetSaveConfirm: '저장된 진행(재화·강화 단계·대화 기록)을 모두 지우고 처음부터 시작할까요?',
+
+  // ── 허브: 통합 담당용 안내 문구(제안) ─────────────────────────────
+  departHintNeedSelect: '함께 내려갈 캐릭터를 먼저 선택하세요',
+  departHintReady: '준비가 끝나면 출격하세요',
+  departHintBusy: '대화가 끝나면 출격할 수 있어요',
+
+  // ── 대화창 ───────────────────────────────────────────────────────
+  dialogueSkip: '건너뛰기',
+  dialogueSkipKey: 'Esc',
+  dialogueNext: '▼',
+  dialogueCounter: '{index} / {count}',
+
+  // ── 던전 HUD ─────────────────────────────────────────────────────
+  invulnerable: '무적',
+  weaponsTitle: '무기',
+  starterTag: '기본',
+  lootTag: '루팅',
+  lootEmpty: '빈 슬롯',
+  lootEmptyHint: '바닥의 무기를 주우면 여기에 장착돼요',
+  mpCostLabel: 'MP {cost}',
+  mpFree: 'MP 소모 없음',
+  mpShort: 'MP 부족',
+  activeWeapon: '사용 중',
+  skillTitle: '스킬',
+  skillReady: '준비',
+  skillActive: '발동 중',
+  cooldownLabel: '쿨타임',
+  runEarnedLabel: '이번 탐험',
+  roomCounter: '{index} / {count}',
+  enemiesLeft: '남은 적 {count}',
+  roomCleared: '정리 완료',
+  roomPeaceful: '안전',
+  bossPhase: '{phase}페이즈',
+  rarity: {
+    common: '일반',
+    rare: '희귀',
+    epic: '영웅',
+  },
+  roomKind: {
+    start: '시작',
+    normal: '전투',
+    treasure: '보물',
+    boss: '보스',
+  },
+  pipStatus: {
+    done: '지나옴',
+    current: '현재',
+    upcoming: '예정',
+  },
+
+  // ── 던전: 통합 담당용 안내/토스트 문구(제안) ───────────────────────
+  keyHintsTemplate: '{move} 이동 · {attack} 공격 · {skill} 스킬 · {interact} 상호작용',
+  promptDoorOpen: '{key} 다음 방으로',
+  promptDoorLocked: '적을 모두 쓰러뜨리면 문이 열려요',
+  promptPickup: '{key} {weapon} 줍기',
+  promptCombat: '적을 모두 쓰러뜨리세요',
+  toastRoomCleared: '방 정리! {currency} +{amount}',
+  toastLootDropped: '{weapon} 발견',
+  toastLootEquipped: '{weapon} 장착',
+  toastStarterFallback: 'MP 부족 — 기본 무기로 공격',
+  toastSkillCooldown: '스킬 재사용 대기 중',
+  toastSkillNoTarget: '스킬을 쓸 대상이 없어요',
+  toastSkillNoMp: 'MP가 부족해요',
+  toastSkillBusy: '이미 스킬이 발동 중이에요',
+  toastDoorLocked: '문이 아직 잠겨 있어요',
+  toastBossPhase: '{boss}의 기세가 거세졌다!',
+  toastTreasure: '보물 방이다',
+
+  // ── 결과 화면 ────────────────────────────────────────────────────
+  resultEarned: '획득한 {currency}',
+  resultRooms: '정리한 방',
+  resultConfirmKey: 'Enter',
+  resultClearTitle: '탐험 성공',
+  resultDefeatTitle: '탐험 실패',
+  resultClearSubtitle: '무사히 돌아왔다',
+  resultDefeatSubtitle: '쓰러져 돌아왔다',
+  resultButton: '돌아가기',
+
+  // ── 스킬 컷인 ────────────────────────────────────────────────────
+  cutInTag: 'SKILL',
+} as const;
+
+export type UiText = typeof UI_TEXT;
+
+/**
+ * `{key}` 자리표시자를 params 로 채운다. 없는 키는 원문 그대로 둔다.
+ * 예) formatText(UI_TEXT.mpCostLabel, { cost: 4 }) → 'MP 4'
+ */
+export function formatText(template: string, params: Readonly<Record<string, string | number>>): string {
+  return template.replace(/\{(\w+)\}/g, (whole: string, key: string) => {
+    const value = params[key];
+    return value === undefined ? whole : String(value);
+  });
+}
+
+/** 조사 쌍: 앞쪽 = 받침 있음, 뒤쪽 = 받침 없음 ('으로/로' 는 ㄹ 받침도 '로') */
+export type JosaPair = '이/가' | '을/를' | '은/는' | '과/와' | '아/야' | '으로/로' | '이에요/예요';
+
+/** 아라비아 숫자 끝자리의 한국어 읽기 받침 여부 (0 영, 1 일, 3 삼, 6 육, 7 칠, 8 팔) */
+const DIGIT_BATCHIM: Readonly<Record<string, { has: boolean; rieul: boolean }>> = {
+  '0': { has: true, rieul: false },
+  '1': { has: true, rieul: true },
+  '2': { has: false, rieul: false },
+  '3': { has: true, rieul: false },
+  '4': { has: false, rieul: false },
+  '5': { has: false, rieul: false },
+  '6': { has: true, rieul: false },
+  '7': { has: true, rieul: true },
+  '8': { has: true, rieul: true },
+  '9': { has: false, rieul: false },
+};
+
+/** 단어 마지막 글자의 받침 정보 */
+function finalConsonant(word: string): { has: boolean; rieul: boolean } {
+  const trimmed = word.replace(/[\s)\]}"'」』”’.,!?…]+$/u, '');
+  const chars = Array.from(trimmed);
+  const last = chars[chars.length - 1];
+  if (last === undefined) return { has: false, rieul: false };
+  const code = last.codePointAt(0) ?? 0;
+  // 한글 음절: (code - 0xAC00) % 28 이 종성 인덱스 (0 = 없음, 8 = ㄹ)
+  if (code >= 0xac00 && code <= 0xd7a3) {
+    const jong = (code - 0xac00) % 28;
+    return { has: jong !== 0, rieul: jong === 8 };
+  }
+  return DIGIT_BATCHIM[last] ?? { has: false, rieul: false };
+}
+
+/**
+ * 받침에 맞는 조사를 붙인다.
+ * 예) josa('바다', '이/가') → '바다가', josa('찻집', '으로/로') → '찻집으로', josa('물', '으로/로') → '물로'
+ */
+export function josa(word: string, pair: JosaPair): string {
+  const [withBatchim, withoutBatchim] = pair.split('/') as [string, string];
+  const info = finalConsonant(word);
+  if (pair === '으로/로') return word + (info.has && !info.rieul ? withBatchim : withoutBatchim);
+  return word + (info.has ? withBatchim : withoutBatchim);
+}
