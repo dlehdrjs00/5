@@ -3,11 +3,15 @@
  *
  * - characters[0] 은 왼쪽, characters[1] 은 오른쪽 열: 384×512 포트레이트 + 정보 카드 + [선택] 버튼.
  *   포트레이트 클릭 = onTalk (허브 라인).
- * - 가운데 열: 허브 소개, 탐험지·목표, 강화 상점, 출격 버튼(키 표시), 저장 초기화.
- * - dialogueHost: 화면 하단(y 520~704)에 겹치는 대화창 컨테이너.
+ * - 가운데(x 424~856)는 캔버스 배경(창·물거울·찻상·SD 캐릭터)이 보이도록 비워 둔다.
+ *   · 위쪽 현판: 허브 이름·지역 (창 위 들보 자리)
+ *   · 아래 출격 안내(y 520~704): 허브 소개, 탐험지·목표, [출격](키 표시) + [강화 상점](잔액·살 수 있는 수), 안내 문구
+ *   · 강화 상점 서랍: [강화 상점] 으로 열고 닫는다(닫기 버튼·Esc). 저장 초기화는 서랍 아래에 있다.
+ * - dialogueHost: 화면 하단(y 520~704)에 겹치는 대화창 컨테이너 (대화 중에는 출격 안내를 덮는다).
  * - busy = true 면 모든 버튼과 포트레이트 클릭을 막는다.
  * - 게임 데이터는 직접 읽지 않고 HubViewState 만 렌더링한다.
  */
+import type { ReturnOutcome } from '../types/gameData';
 import type { HubCharacterCard, HubCharacterStatus, HubUpgradeRow, HubViewCallbacks, HubViewState } from './uiTypes';
 import { PortraitFrame } from './PortraitFrame';
 import { Memo, button, h, keyCap, memoAttr, memoClass, memoText, setStyle, shardIcon } from './dom';
@@ -18,10 +22,32 @@ export interface HubViewOptions {
   departKeyLabel?: string;
 }
 
+/** 귀환 정산 배너 (허브 입장 시 1회 — 씬이 GameSession.consumePendingReturn 결과로 만든다) */
+export interface HubReturnBanner {
+  outcome: ReturnOutcome;
+  /** 머리표 (예: '귀환 정산') */
+  label: string;
+  /** 예: '탐험 성공' */
+  title: string;
+  /** 예: '소하는 무사히 물거울 찻집으로 돌아왔다' */
+  line: string;
+  currencyName: string;
+  /** 이번 귀환으로 지갑에 들어간 양 */
+  granted: number;
+  /** 예: '보유 16' */
+  wallet: string;
+  /** 예: '정리한 방 4 / 5' */
+  rooms: string;
+  /** 돌아온 캐릭터 강조색 (없으면 기본 테두리) */
+  accent: string | null;
+}
+
 /** 허브 포트레이트 이미지 영역 가로 (192×256 의 2배) */
 const HUB_PORTRAIT_WIDTH = 384;
 /** 레벨 칸(■□) 표시 최대 개수 — 이보다 크면 숫자만 표시 */
 const MAX_LEVEL_PIPS = 10;
+/** 상점 서랍 닫기 키 (대화창 건너뛰기와 같은 Esc) */
+const SHOP_CLOSE_CODE = 'Escape';
 
 /** 상점 레벨 표기 (예: 'Lv 2/5') */
 export function formatUpgradeLevel(level: number, maxLevel: number): string {
@@ -187,6 +213,7 @@ class UpgradeRowView {
   private readonly buyContent: Memo<string>;
   private readonly maxedClass: Memo<boolean>;
   private readonly affordClass: Memo<boolean>;
+  private readonly shortClass: Memo<boolean>;
 
   constructor(parent: HTMLElement, row: HubUpgradeRow, onBuy: (id: string) => void) {
     this.id = row.id;
@@ -232,6 +259,7 @@ class UpgradeRowView {
     });
     this.maxedClass = memoClass(this.el, 'is-maxed');
     this.affordClass = memoClass(this.el, 'is-affordable');
+    this.shortClass = memoClass(this.el, 'is-short');
 
     parent.appendChild(this.el);
   }
@@ -244,7 +272,9 @@ class UpgradeRowView {
     this.description.set(row.description);
     this.effect.set(row.effectText);
     this.buyContent.set(maxed ? 'max' : String(row.nextCost));
-    this.buyBtn.disabled = busy || maxed || !row.canBuy;
+    // 재화가 부족하거나 최대 강화여도 누를 수는 있다 — 씬이 실패 사유(부족분·최대 강화)를 알림으로 보여 준다
+    this.buyBtn.disabled = busy;
+    this.shortClass.set(!maxed && !row.canBuy);
     const tip = maxed
       ? UI_TEXT.shopMaxed
       : row.canBuy
@@ -282,9 +312,29 @@ export class HubView {
   private readonly departHint: Memo<string>;
   private readonly departBtn: HTMLButtonElement;
   private readonly resetBtn: HTMLButtonElement;
+  private readonly shopEl: HTMLElement;
+  private readonly shopToggle: HTMLButtonElement;
+  private readonly shopCloseBtn: HTMLButtonElement;
+  private readonly toggleAmount: Memo<string>;
+  private readonly toggleAmountEl: HTMLElement;
+  private readonly shopBadge: Memo<number>;
+  private readonly shopOpenClass: Memo<boolean>;
+  private readonly affordableClass: Memo<boolean>;
   private readonly busyClass: Memo<boolean>;
   private readonly departReadyClass: Memo<boolean>;
   private readonly choosingClass: Memo<boolean>;
+  private readonly walletAmountEl: HTMLElement;
+  private readonly onKeyDown: (event: KeyboardEvent) => void;
+  private shopOpen = false;
+  private readonly returnEl: HTMLElement;
+  private readonly returnLabelEl: HTMLElement;
+  private readonly returnTitleEl: HTMLElement;
+  private readonly returnLineEl: HTMLElement;
+  private readonly returnAmountEl: HTMLElement;
+  private readonly returnCurrencyEl: HTMLElement;
+  private readonly returnWalletEl: HTMLElement;
+  private readonly returnRoomsEl: HTMLElement;
+  private lastWallet: number | null = null;
   private busy = false;
   private speakerId: string | null = null;
   private destroyed = false;
@@ -292,45 +342,21 @@ export class HubView {
   constructor(parent: HTMLElement, callbacks: HubViewCallbacks, opts: HubViewOptions = {}) {
     this.callbacks = callbacks;
 
-    // ── 가운데 열 ──
+    // ── 위쪽 현판: 허브 이름·지역 (창 위 들보 자리 — 창 안의 하늘·해·무지개를 가리지 않는다) ──
     const hubNameEl = h('h1', { className: 'ss-hub__hub-name' });
     const locationEl = h('span', { className: 'ss-chip ss-hub__location' });
-    const descEl = h('p', { className: 'ss-hub__desc' });
-    const intro = h('section', { className: 'ss-panel ss-hub__intro' }, [
-      h('div', { className: 'ss-hub__intro-head' }, [
+    const top = h('div', { className: 'ss-hub__top' }, [
+      h('section', { className: 'ss-panel ss-hub__intro' }, [
         h('span', { className: 'ss-hub__flower', attrs: { 'aria-hidden': 'true' } }),
         hubNameEl,
         locationEl,
       ]),
-      descEl,
     ]);
 
+    // ── 아래 가운데 출격 안내: 허브 소개 → 탐험지·목표 → [출격][강화 상점] → 안내 문구 ──
+    const descEl = h('p', { className: 'ss-hub__desc' });
     const dungeonNameEl = h('span', { className: 'ss-hub__dest-name' });
     const objectiveEl = h('span', { className: 'ss-hub__objective-text' });
-    const dest = h('section', { className: 'ss-panel ss-hub__dest' }, [
-      h('div', { className: 'ss-hub__dest-head' }, [
-        h('span', { className: 'ss-label', text: UI_TEXT.destinationLabel }),
-        dungeonNameEl,
-      ]),
-      h('p', { className: 'ss-hub__objective' }, [h('span', { className: 'ss-label', text: UI_TEXT.objectiveLabel }), objectiveEl]),
-    ]);
-
-    const walletNameEl = h('span', { className: 'ss-hub__wallet-name' });
-    const walletAmountEl = h('b', { className: 'ss-hub__wallet-amount' });
-    this.upgradesHost = h('div', { className: 'ss-hub__upgrades' });
-    const shop = h('section', { className: 'ss-panel ss-hub__shop' }, [
-      h('div', { className: 'ss-hub__shop-head' }, [
-        h('h2', { className: 'ss-hub__shop-title', text: UI_TEXT.shopTitle }),
-        h('div', { className: 'ss-hub__wallet' }, [
-          h('span', { className: 'ss-label', text: UI_TEXT.walletLabel }),
-          shardIcon(),
-          walletAmountEl,
-          walletNameEl,
-        ]),
-      ]),
-      this.upgradesHost,
-    ]);
-
     this.departBtn = button(
       [
         h('span', { className: 'ss-hub__depart-label', text: UI_TEXT.departButton }),
@@ -339,22 +365,85 @@ export class HubView {
       () => this.callbacks.onDepart(),
       { className: 'ss-btn--primary ss-hub__depart-btn' },
     );
+    this.toggleAmountEl = h('b', { className: 'ss-hub__shop-toggle-amount' });
+    const badgeEl = h('span', { className: 'ss-hub__shop-badge' });
+    this.shopToggle = button(
+      [
+        h('span', { className: 'ss-hub__shop-toggle-label', text: UI_TEXT.shopTitle }),
+        h('span', { className: 'ss-hub__shop-toggle-wallet' }, [shardIcon(), this.toggleAmountEl]),
+        badgeEl,
+      ],
+      () => this.setShopOpen(!this.shopOpen),
+      { className: 'ss-hub__shop-toggle' },
+    );
+    this.shopToggle.setAttribute('aria-expanded', 'false');
     const departHintEl = h('div', { className: 'ss-hub__depart-hint' });
+    const brief = h('section', { className: 'ss-panel ss-hub__brief' }, [
+      descEl,
+      h('div', { className: 'ss-hub__dest-head' }, [
+        h('span', { className: 'ss-label', text: UI_TEXT.destinationLabel }),
+        dungeonNameEl,
+      ]),
+      h('p', { className: 'ss-hub__objective' }, [h('span', { className: 'ss-label', text: UI_TEXT.objectiveLabel }), objectiveEl]),
+      h('div', { className: 'ss-hub__actions' }, [this.departBtn, this.shopToggle]),
+      departHintEl,
+    ]);
+
+    // ── 강화 상점 서랍 (출격 안내 위로 열린다 — 닫혀 있을 때는 배경을 가리지 않는다) ──
+    const walletNameEl = h('span', { className: 'ss-hub__wallet-name' });
+    const walletAmountEl = h('b', { className: 'ss-hub__wallet-amount' });
+    this.walletAmountEl = walletAmountEl;
+    this.upgradesHost = h('div', { className: 'ss-hub__upgrades' });
+    this.shopCloseBtn = button(UI_TEXT.shopClose, () => this.setShopOpen(false), {
+      className: 'ss-btn--ghost ss-btn--small ss-hub__shop-close',
+    });
     this.resetBtn = button(UI_TEXT.resetSave, () => this.confirmReset(), {
       className: 'ss-btn--ghost ss-btn--small ss-hub__reset',
     });
+    this.shopEl = h('section', { className: 'ss-panel ss-hub__shop', attrs: { 'aria-hidden': 'true' } }, [
+      h('div', { className: 'ss-hub__shop-head' }, [
+        h('h2', { className: 'ss-hub__shop-title', text: UI_TEXT.shopTitle }),
+        h('div', { className: 'ss-hub__wallet' }, [
+          h('span', { className: 'ss-label', text: UI_TEXT.walletLabel }),
+          shardIcon(),
+          walletAmountEl,
+          walletNameEl,
+        ]),
+        this.shopCloseBtn,
+      ]),
+      this.upgradesHost,
+      h('div', { className: 'ss-hub__shop-foot' }, [this.resetBtn]),
+    ]);
 
-    const center = h('div', { className: 'ss-hub__center' }, [
-      intro,
-      dest,
-      shop,
-      h('div', { className: 'ss-hub__depart' }, [this.departBtn, departHintEl]),
-      h('div', { className: 'ss-hub__footer' }, [this.resetBtn]),
+    // 귀환 정산 배너 (showReturnBanner 로 채워 보여 준다)
+    this.returnLabelEl = h('span', { className: 'ss-hub__return-label' });
+    this.returnTitleEl = h('strong', { className: 'ss-hub__return-title' });
+    this.returnLineEl = h('p', { className: 'ss-hub__return-line' });
+    this.returnAmountEl = h('b', { className: 'ss-hub__return-amount' });
+    this.returnCurrencyEl = h('span', { className: 'ss-hub__return-currency' });
+    this.returnWalletEl = h('span', { className: 'ss-hub__return-meta' });
+    this.returnRoomsEl = h('span', { className: 'ss-hub__return-meta' });
+    this.returnEl = h('section', { className: 'ss-panel ss-hub__return', attrs: { role: 'status', 'aria-live': 'polite' } }, [
+      h('div', { className: 'ss-hub__return-head' }, [this.returnLabelEl, this.returnTitleEl]),
+      this.returnLineEl,
+      h('div', { className: 'ss-hub__return-grant' }, [
+        shardIcon('ss-shard--large'),
+        this.returnAmountEl,
+        this.returnCurrencyEl,
+      ]),
+      h('div', { className: 'ss-hub__return-foot' }, [this.returnWalletEl, this.returnRoomsEl]),
     ]);
 
     this.columnsHost = h('div', { className: 'ss-hub__columns' });
     this.dialogueHost = h('div', { className: 'ss-hub__dialogue' });
-    this.root = h('div', { className: 'ss-hub' }, [this.columnsHost, center, this.dialogueHost]);
+    this.root = h('div', { className: 'ss-hub' }, [
+      this.columnsHost,
+      top,
+      brief,
+      this.shopEl,
+      this.returnEl,
+      this.dialogueHost,
+    ]);
 
     this.hubName = memoText(hubNameEl);
     this.location = memoText(locationEl);
@@ -367,9 +456,26 @@ export class HubView {
       departHintEl.textContent = text;
       departHintEl.hidden = text === '';
     });
+    this.toggleAmount = memoText(this.toggleAmountEl);
+    this.shopBadge = new Memo<number>((count) => {
+      badgeEl.textContent = String(count);
+      badgeEl.hidden = count <= 0;
+      const tip = count > 0 ? formatText(UI_TEXT.shopAffordable, { count }) : UI_TEXT.shopTitle;
+      if (this.shopToggle.title !== tip) this.shopToggle.title = tip;
+    });
+    this.shopOpenClass = memoClass(this.root, 'is-shop-open');
+    this.affordableClass = memoClass(this.root, 'has-affordable');
     this.busyClass = memoClass(this.root, 'is-busy');
     this.departReadyClass = memoClass(this.root, 'is-depart-ready');
     this.choosingClass = memoClass(this.root, 'is-choosing');
+
+    // Esc: 열린 상점 서랍을 닫는다 (대사 재생 중에는 대화창이 Esc 를 먼저 받아 건너뛰기로 쓴다)
+    this.onKeyDown = (event: KeyboardEvent) => {
+      if (event.code !== SHOP_CLOSE_CODE || !this.shopOpen || this.busy || event.repeat) return;
+      event.preventDefault();
+      this.setShopOpen(false);
+    };
+    window.addEventListener('keydown', this.onKeyDown);
 
     parent.appendChild(this.root);
   }
@@ -386,16 +492,35 @@ export class HubView {
     this.objective.set(state.objective);
     this.walletName.set(state.currencyName);
     this.walletAmount.set(String(state.currency));
+    this.toggleAmount.set(String(state.currency));
+    this.flashWallet(state.currency);
 
     this.syncColumns(state.characters);
     this.syncUpgrades(state.upgrades);
     // 첫 방문(모두 선택 대기)이면 [선택] 버튼을 강조한다
     this.choosingClass.set(state.characters.length > 0 && state.characters.every((c) => c.status === 'candidate'));
 
+    // 지금 살 수 있는 강화 수 → [강화 상점] 배지 (서랍이 닫혀 있어도 알 수 있게)
+    const affordable = state.upgrades.filter((row) => row.canBuy && row.nextCost !== null).length;
+    this.shopBadge.set(affordable);
+    this.affordableClass.set(affordable > 0);
+    this.shopToggle.disabled = state.busy;
+    this.shopCloseBtn.disabled = state.busy;
+
     this.departBtn.disabled = state.busy || !state.canDepart;
     this.departReadyClass.set(state.canDepart && !state.busy);
     this.departHint.set(state.departHint);
     this.resetBtn.disabled = state.busy;
+  }
+
+  /** 강화 상점 서랍을 열고 닫는다 (열면 귀환 정산 배너는 접는다) */
+  setShopOpen(open: boolean): void {
+    if (this.destroyed || this.shopOpen === open) return;
+    this.shopOpen = open;
+    this.shopOpenClass.set(open);
+    this.shopToggle.setAttribute('aria-expanded', String(open));
+    this.shopEl.setAttribute('aria-hidden', String(!open));
+    if (open) this.hideReturnBanner();
   }
 
   /** 말하는 캐릭터 강조: 해당 포트레이트 true, 다른 쪽 false, null 이면 모두 보통 */
@@ -406,9 +531,30 @@ export class HubView {
     }
   }
 
+  /** 귀환 정산 배너를 보여 준다 (hideReturnBanner 를 부를 때까지 유지) */
+  showReturnBanner(banner: HubReturnBanner): void {
+    if (this.destroyed) return;
+    this.returnLabelEl.textContent = banner.label;
+    this.returnTitleEl.textContent = banner.title;
+    this.returnLineEl.textContent = banner.line;
+    this.returnAmountEl.textContent = `+${banner.granted}`;
+    this.returnCurrencyEl.textContent = banner.currencyName;
+    this.returnWalletEl.textContent = banner.wallet;
+    this.returnRoomsEl.textContent = banner.rooms;
+    this.returnEl.dataset.outcome = banner.outcome;
+    setStyle(this.returnEl, '--accent', banner.accent);
+    this.returnEl.classList.add('is-visible');
+  }
+
+  /** 귀환 정산 배너를 서서히 감춘다 */
+  hideReturnBanner(): void {
+    this.returnEl.classList.remove('is-visible');
+  }
+
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    window.removeEventListener('keydown', this.onKeyDown);
     for (const column of this.columns) column.destroy();
     for (const row of this.upgradeRows) row.destroy();
     this.columns = [];
@@ -455,6 +601,20 @@ export class HubView {
       this.upgradesKey = key;
     }
     rows.forEach((row, index) => this.upgradeRows[index]?.update(row, this.busy));
+  }
+
+  /** 지갑 잔액이 바뀌면 숫자(상점 머리·[강화 상점] 버튼)를 한 번 튀게 한다 (늘면 is-gain, 줄면 is-spend) */
+  private flashWallet(amount: number): void {
+    const previous = this.lastWallet;
+    this.lastWallet = amount;
+    if (previous === null || previous === amount) return;
+    const cls = amount > previous ? 'is-gain' : 'is-spend';
+    for (const el of [this.walletAmountEl, this.toggleAmountEl]) {
+      el.classList.remove('is-gain', 'is-spend');
+      // 리플로우 후 다시 붙여 애니메이션을 재시작
+      void el.offsetWidth;
+      el.classList.add(cls);
+    }
   }
 
   private confirmReset(): void {

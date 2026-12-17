@@ -3,8 +3,10 @@
  *
  * - 종류별 색: info(빗물 하늘색) / reward(햇살 금색) / warn(주홍) / boss(수국 자홍).
  * - 최대 4개. 넘치면 가장 오래된 것부터 즉시 사라진다.
- * - 같은 문구·종류가 연달아 오면 새로 쌓지 않고 ×N 으로 합쳐 시간을 연장한다(예: MP 부족 연타).
+ * - 같은 문구·종류의 알림이 아직 떠 있으면 새로 쌓지 않고 그 알림에 ×N 으로 합쳐 시간을 연장한다
+ *   (예: 스킬 쿨타임 연타 — 사이에 다른 알림이 끼어 있어도 합친다).
  * - 클릭을 가로채지 않는다(pointer-events: none).
+ * - setAvoidRect(): 가리면 안 되는 영역(예: 던전의 플레이어)과 겹치는 알림만 흐리게(is-ducked) 한다.
  */
 import type { ToastKind } from './uiTypes';
 import { h } from './dom';
@@ -13,6 +15,14 @@ const MAX_TOASTS = 4;
 const DEFAULT_DURATION_MS = 2200;
 /** CSS 퇴장 전환 시간과 맞춘다 */
 const LEAVE_MS = 280;
+
+/** 알림이 가리지 않아야 할 영역 — UI 레이어 디자인 좌표(= 캔버스 좌표, ScreenLayout 기준) */
+export interface ToastAvoidRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
 
 interface ToastItem {
   readonly el: HTMLElement;
@@ -23,6 +33,8 @@ interface ToastItem {
   hideTimer: number;
   removeTimer: number;
   leaving: boolean;
+  /** 가릴 영역과 겹쳐 흐리게 표시 중 */
+  ducked: boolean;
 }
 
 export class Toasts {
@@ -39,18 +51,18 @@ export class Toasts {
     if (this.destroyed || text === '') return;
     const duration = Math.max(400, durationMs);
 
-    // 직전 알림과 같으면 합친다
-    const last = this.items[this.items.length - 1];
-    if (last && !last.leaving && last.text === text && last.kind === kind) {
-      last.count += 1;
-      last.countEl.textContent = `×${last.count}`;
-      last.countEl.hidden = false;
-      last.el.classList.remove('is-bump');
+    // 같은 알림이 아직 떠 있으면 합친다 (가장 최근 것 우선)
+    const same = this.findAlive(text, kind);
+    if (same) {
+      same.count += 1;
+      same.countEl.textContent = `×${same.count}`;
+      same.countEl.hidden = false;
+      same.el.classList.remove('is-bump');
       // 리플로우 후 다시 붙여 애니메이션을 재시작
-      void last.el.offsetWidth;
-      last.el.classList.add('is-bump');
-      window.clearTimeout(last.hideTimer);
-      last.hideTimer = window.setTimeout(() => this.dismiss(last), duration);
+      void same.el.offsetWidth;
+      same.el.classList.add('is-bump');
+      window.clearTimeout(same.hideTimer);
+      same.hideTimer = window.setTimeout(() => this.dismiss(same), duration);
       return;
     }
 
@@ -61,7 +73,7 @@ export class Toasts {
       h('span', { className: 'ss-toast__text', text }),
       countEl,
     ]);
-    const item: ToastItem = { el, text, kind, countEl, count: 1, hideTimer: 0, removeTimer: 0, leaving: false };
+    const item: ToastItem = { el, text, kind, countEl, count: 1, hideTimer: 0, removeTimer: 0, leaving: false, ducked: false };
     item.hideTimer = window.setTimeout(() => this.dismiss(item), duration);
     this.items.push(item);
     this.root.appendChild(el);
@@ -78,11 +90,46 @@ export class Toasts {
     for (const item of this.items.slice()) this.remove(item);
   }
 
+  /**
+   * 가리면 안 되는 영역을 알려 준다. 그 영역과 겹치는 알림만 흐리게(is-ducked) 해 아래가 비쳐 보이게 하고,
+   * 벗어나면 원래대로 돌린다. null 이면 모두 원래대로. 매 프레임 불러도 된다(떠 있는 알림이 없으면 아무것도 읽지 않는다).
+   */
+  setAvoidRect(rect: ToastAvoidRect | null): void {
+    if (this.destroyed || this.items.length === 0) return;
+    // 알림은 절대 배치된 root 안에 쌓이고(offsetParent = root), root 는 화면(디자인 좌표 원점) 기준으로 놓인다.
+    // offset* 는 레이어의 CSS 배율(transform)과 무관한 디자인 좌표다.
+    const baseX = this.root.offsetLeft;
+    const baseY = this.root.offsetTop;
+    for (const item of this.items) {
+      let ducked = false;
+      if (rect !== null && !item.leaving) {
+        const el = item.el;
+        const left = baseX + el.offsetLeft;
+        const top = baseY + el.offsetTop;
+        ducked =
+          left < rect.x + rect.width && rect.x < left + el.offsetWidth && top < rect.y + rect.height && rect.y < top + el.offsetHeight;
+      }
+      if (item.ducked !== ducked) {
+        item.ducked = ducked;
+        item.el.classList.toggle('is-ducked', ducked);
+      }
+    }
+  }
+
   destroy(): void {
     if (this.destroyed) return;
     this.clear();
     this.destroyed = true;
     this.root.remove();
+  }
+
+  /** 아직 사라지는 중이 아닌 같은 문구·종류의 알림 (가장 최근 것) */
+  private findAlive(text: string, kind: ToastKind): ToastItem | undefined {
+    for (let i = this.items.length - 1; i >= 0; i -= 1) {
+      const item = this.items[i];
+      if (item && !item.leaving && item.text === text && item.kind === kind) return item;
+    }
+    return undefined;
   }
 
   /** 페이드아웃 후 제거 */

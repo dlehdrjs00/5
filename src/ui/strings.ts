@@ -42,6 +42,9 @@ export const UI_TEXT = {
   shopMaxed: '최대 강화',
   shopInsufficient: '재화가 부족해요',
   shopNextCost: '다음 강화 비용',
+  shopClose: '닫기',
+  // [강화 상점] 버튼 배지 설명 ({count} = 지금 살 수 있는 강화 수)
+  shopAffordable: '지금 강화할 수 있는 항목 {count}개',
   departButton: '출격',
   /** 출격 키 표시 기본값 (HubView 옵션 departKeyLabel 로 데이터 키 라벨을 넘기면 대체된다) */
   departKeyDefault: 'E',
@@ -52,6 +55,38 @@ export const UI_TEXT = {
   departHintNeedSelect: '함께 내려갈 캐릭터를 먼저 선택하세요',
   departHintReady: '준비가 끝나면 출격하세요',
   departHintBusy: '대화가 끝나면 출격할 수 있어요',
+  // {selected}/{keeper} 는 '이/가' 조사가 붙은 이름
+  departHintReadyWith: '{selected} 내려가고 {keeper} 찻집을 지켜요',
+  departHintReadySolo: '{selected} 내려갈 준비를 마쳤어요',
+
+  // ── 허브: 강화 효과 문구 ({label} 대상 이름, {current}/{next} 누적 효과) ──
+  // 대상 경로(upgrades[].target)의 마지막 키 → 표시 이름. 없는 키는 업그레이드 이름으로 대신한다
+  upgradeTargets: {
+    hp: '최대 HP',
+    shield: '최대 방어막',
+    mp: '최대 MP',
+    speed: '이동 속도',
+    shieldDelayMs: '방어막 회복 대기',
+    shieldTickMs: '방어막 회복 간격',
+    cooldown: '스킬 재사용 대기',
+  },
+  upgradeEffectFirst: '강화하면 {label} {next}',
+  upgradeEffectNext: '{label} {current} (다음 {next})',
+  upgradeEffectMaxed: '{label} {current} (최대 강화)',
+
+  // ── 허브: 알림 (구매·출격·귀환 정산) ─────────────────────────────
+  toastBuySuccess: '{name} 강화! {level}',
+  // {currency} 는 '이/가' 조사가 붙은 이름
+  toastBuyShort: '{currency} {amount}개 부족해요',
+  // {name} 은 '은/는' 조사가 붙은 이름
+  toastBuyMaxed: '{name} 이미 최대 강화예요',
+  toastBuyUnavailable: '지금은 강화할 수 없어요',
+  returnBannerLabel: '귀환 정산',
+  // {name} 은 '은/는', {hub} 는 '으로/로' 조사가 붙은 이름
+  returnClearLine: '{name} 무사히 {hub} 돌아왔다',
+  returnDefeatLine: '{name} 쓰러졌지만 {hub} 돌아왔다',
+  returnWallet: '보유 {wallet}',
+  returnRooms: '정리한 방 {cleared} / {total}',
 
   // ── 대화창 ───────────────────────────────────────────────────────
   dialogueSkip: '건너뛰기',
@@ -114,6 +149,24 @@ export const UI_TEXT = {
   toastDoorLocked: '문이 아직 잠겨 있어요',
   toastBossPhase: '{boss}의 기세가 거세졌다!',
   toastTreasure: '보물 방이다',
+  // 키 표기: 안내 문구 속 키캡, 마우스 공격 표기, 같은 동작의 대체 키 구분자
+  keyCap: '[{key}]',
+  keyMouse: '클릭',
+  keyAltJoin: '/',
+  // 바닥 무기 안내 ({weapon} 은 교체일 때 '으로/로' 조사가 붙은 이름)
+  promptPickupDetail: '{key} {weapon} 줍기 · {rarity} · {cost}',
+  promptSwapDetail: '{key} {weapon} 교체 · {rarity} · {cost}',
+  // 방 정리 보상 (MP 회복량이 있을 때 / 통화가 없을 때 / 둘 다 없을 때)
+  toastRoomClearedMp: '방 정리! {currency} +{amount} · MP +{mp}',
+  toastRoomClearedMpOnly: '방 정리! MP +{mp}',
+  toastRoomClearedPlain: '방 정리!',
+  // {boss} 는 '을/를' 조사가 붙은 이름
+  toastBossCleared: '{boss} 물리쳤다! {currency} +{amount}',
+  toastLootSwapped: '{old} 대신 {weapon} 장착',
+  toastSkillNotInCombat: '전투 중에만 쓸 수 있어요',
+  // 방 입장 안내: {note} = 던전 이름(시작) / '{kind} 방'(전투) / 보물 방 문구 / 보스 이름
+  toastRoomEnter: '{room} · {note}',
+  roomKindNote: '{kind} 방',
 
   // ── 결과 화면 ────────────────────────────────────────────────────
   resultEarned: '획득한 {currency}',
@@ -123,6 +176,16 @@ export const UI_TEXT = {
   resultDefeatTitle: '탐험 실패',
   resultClearSubtitle: '무사히 돌아왔다',
   resultDefeatSubtitle: '쓰러져 돌아왔다',
+  // {name} 은 '은/는', {hub} 는 '으로/로' 조사가 붙은 이름
+  resultClearSubtitleNamed: '{name} 무사히 {hub} 돌아왔다',
+  resultDefeatSubtitleNamed: '{name} 쓰러졌지만 {hub} 돌아왔다',
+  // 패배 결과 flavor 첫 줄: {room} = 쓰러진 방 이름
+  resultDefeatWhere: '{room}에서 발걸음이 멈췄다.',
+  // 귀환 정산 보존 안내(보존율 reward.deathRetention / clearRetention 적용 결과).
+  // KeepAll·KeepNone 의 {currency} 는 '은/는' 조사가 붙은 이름, KeepSome 은 조사 없는 이름
+  resultKeepAll: '모은 {currency} 하나도 잃지 않았다.',
+  resultKeepSome: '모은 {currency} 중 {kept}개를 챙겼다.',
+  resultKeepNone: '모은 {currency} 모두 흩어졌다.',
   resultButton: '돌아가기',
 
   // ── 스킬 컷인 ────────────────────────────────────────────────────

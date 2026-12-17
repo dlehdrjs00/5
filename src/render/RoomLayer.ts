@@ -6,10 +6,11 @@
  * - 보스 방: 가장자리 1칸이 출렁이는 물(tileWater) 띠, 그 안쪽 1칸은 물가(tileRim).
  *   시작 방: 아래쪽 가장자리가 물(선착장), 보물 방: 연등 장식.
  * - 출구 문: view.room.plan.exit 가 있으면 doorPx 중심에 doorClosed/doorOpen. 가장 가까운 벽을 향해 회전.
+ *   장식(연등·화분)이 출구 문 자리에 걸리면 문 양옆으로 비켜 놓아 문을 가리지 않는다.
  * - 방 정보(이름·종류·좌표)는 모두 시뮬레이션 계획(RunSimView.room.plan)과 데이터에서 온다.
  */
 import * as Phaser from 'phaser';
-import type { GameData, RoomKindKey } from '../types/gameData';
+import type { GameData, Px2, RoomKindKey } from '../types/gameData';
 import type { RunSimView } from '../sim/simTypes';
 import { TextureKeys } from '../systems/textureKeys';
 import { DEPTH, entityDepth } from './depth';
@@ -22,6 +23,10 @@ const WATER_FLOW_PX_S = 6;
 const DOOR_GLOW_PERIOD_MS = 1400;
 /** 열린 문 빛 기본 배율 */
 const DOOR_GLOW_SCALE = 1.4;
+/** 출구 문 중심에서 이 거리(타일 배수) 안의 장식은 문을 가리므로 비켜 놓는다 (연출 값) */
+const DECOR_DOOR_CLEARANCE_TILES = 2.5;
+/** 문을 피한 장식을 벽을 따라 문 양옆으로 옮기는 거리(타일 배수, 연출 값) */
+const DECOR_DOOR_FLANK_TILES = 3;
 
 type Wall = 'top' | 'bottom' | 'left' | 'right';
 
@@ -99,7 +104,7 @@ export class RoomLayer {
     const plan = view.room.plan;
     this.roomKind = plan.kind;
     this.buildFloor(plan.kind);
-    this.buildDecor(plan.kind);
+    this.buildDecor(plan.kind, plan.exit?.doorPx ?? null);
     if (plan.exit !== null) this.buildDoor(plan.exit.doorPx[0], plan.exit.doorPx[1], view.room.exitOpen);
   }
 
@@ -316,19 +321,25 @@ export class RoomLayer {
     this.waterStrips.push({ sprite, fx, fy });
   }
 
-  /** 방 종류별 장식 (모두 바닥 높이의 장식 — 이동을 막지 않는다) */
-  private buildDecor(kind: RoomKindKey): void {
+  /**
+   * 방 종류별 장식 (모두 바닥 높이의 장식 — 이동을 막지 않는다).
+   * exitDoor: 이 방 출구 문 중심(plan.exit.doorPx, 없으면 null) — 문을 가리는 자리의 장식은 문 양옆으로 비켜 놓는다.
+   */
+  private buildDecor(kind: RoomKindKey, exitDoor: Readonly<Px2> | null): void {
     const scene = this.scene;
     const T = this.tile;
     if (kind === 'treasure') {
       // 비단 우산 정자: 네 귀퉁이 연등
       const key = textureOr(scene, TextureKeys.hubLantern, { width: 10, height: 20, color: FALLBACK_COLORS.lantern, shape: 'ellipse' });
-      const spots: Array<[number, number]> = [
-        [T * 3, T * 2.5],
-        [this.roomW - T * 3, T * 2.5],
-        [T * 3, this.roomH - T * 1.5],
-        [this.roomW - T * 3, this.roomH - T * 1.5],
-      ];
+      const spots = this.spotsClearOfDoor(
+        [
+          [T * 3, T * 2.5],
+          [this.roomW - T * 3, T * 2.5],
+          [T * 3, this.roomH - T * 1.5],
+          [this.roomW - T * 3, this.roomH - T * 1.5],
+        ],
+        exitDoor,
+      );
       for (const [x, y] of spots) {
         // 보이지 않는 장대에 매달린 등: 윗끝(끈)을 축으로 흔들린다. 깊이는 발치(y) 기준
         const lantern = scene.add.image(x, y, key).setOrigin(0.5, 0);
@@ -348,7 +359,7 @@ export class RoomLayer {
     if (kind === 'start' || kind === 'treasure') {
       // 수국 화분 (가장자리 안쪽 귀퉁이)
       const key = textureOr(scene, TextureKeys.hubHydrangea, { width: 20, height: 16, color: FALLBACK_COLORS.hydrangea, shape: 'ellipse' });
-      const spots: Array<[number, number]> =
+      const spots = this.spotsClearOfDoor(
         kind === 'start'
           ? [
               [T * 2, T * 2],
@@ -357,13 +368,39 @@ export class RoomLayer {
           : [
               [T * 1.5, this.roomH / 2],
               [this.roomW - T * 1.5, this.roomH / 2],
-            ];
+            ],
+        exitDoor,
+      );
       for (const [x, y] of spots) {
         const bush = scene.add.image(x, y, key).setOrigin(0.5, 0.75);
         bush.setDepth(entityDepth(y));
         this.decor.push(bush);
       }
     }
+  }
+
+  /**
+   * 출구 문을 가리는 장식 자리(문 중심에서 DECOR_DOOR_CLEARANCE_TILES 안)는 문이 붙은 벽을 따라
+   * 문 양옆(±DECOR_DOOR_FLANK_TILES)의 두 자리로 나눈다. 문이 없거나 멀면 그대로 둔다.
+   * (예: 보물 방 오른쪽 가운데 수국 화분 ↔ 동쪽 출구 — 문 위아래로 화분 한 쌍이 놓인다)
+   */
+  private spotsClearOfDoor(spots: ReadonlyArray<Readonly<Px2>>, door: Readonly<Px2> | null): Px2[] {
+    const out: Px2[] = [];
+    const clearance = this.tile * DECOR_DOOR_CLEARANCE_TILES;
+    const flank = this.tile * DECOR_DOOR_FLANK_TILES;
+    for (const [x, y] of spots) {
+      if (door === null || Math.hypot(x - door[0], y - door[1]) >= clearance) {
+        out.push([x, y]);
+        continue;
+      }
+      const wall = nearestWall(door[0], door[1], this.roomW, this.roomH);
+      if (wall === 'left' || wall === 'right') {
+        out.push([x, door[1] - flank], [x, door[1] + flank]);
+      } else {
+        out.push([door[0] - flank, y], [door[0] + flank, y]);
+      }
+    }
+    return out;
   }
 
   private buildDoor(x: number, y: number, open: boolean): void {

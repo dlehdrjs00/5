@@ -4,11 +4,12 @@
  * 월드 = 캔버스 ÷ layout.world.zoom (1280×720 ÷ 2 → 640×360). 화면 구성(뒤 → 앞):
  *  - 창밖: 하늘 띠·해·무지개·구름·수상도시 지붕 위로 여우비(vfxRain)가 내린다 (벽의 창 구멍으로만 보인다)
  *  - 뒷벽: 한지 창살 벽(hubWall) + 들보·기둥·굽도리, 가운데 큰 창과 창턱, 창으로 든 햇살
- *  - 마루(hubFloor): 가운데 큰 물거울(hubMirror) — 출발 준비가 된 선택 캐릭터가 곁에 선다
- *    (거울빛 = 선택 캐릭터 palette.accent), 오른쪽 찻상(hubTeaTable)+찻김 곁을 남는 캐릭터(keeper)가 지킨다
+ *  - 마루(hubFloor): 가운데 큰 물거울(hubMirror) — 출발 준비가 된 선택 캐릭터가 왼쪽 곁에 선다
+ *    (거울빛 = 선택 캐릭터 palette.accent), 거울 오른쪽 찻상(hubTeaTable)+찻김 앞을 남는 캐릭터(keeper)가 지킨다
  *  - 소품: 들보에 매달려 흔들리는 청사초롱(hubLantern), 벽 밑·마루 끝의 수국(hubHydrangea)
  *  - 앞쪽 연못(hubWater): 수면 아래로 거울 미궁(던전 바닥·문)이 거꾸로 비치고, 여우비가 떨어져 물무늬·반짝임
- * DOM UI 가 좌우 포트레이트(384×512)와 하단 대화창을 덮으므로 핵심(창·거울)은 가운데 위쪽에 모은다.
+ * DOM UI 가 좌우 포트레이트(384×512)와 하단(대화창·출격 안내)을 덮으므로 핵심(창·거울·찻상·두 캐릭터)은
+ * 두 포트레이트 사이 가운데 위쪽(월드 x ≈ W×0.32~0.68, 하단 안내 위)에 모은다.
  *
  * - 모든 배치는 월드 크기와 rules.tilePx 비율로 계산한다 (게임 규칙 수치가 아닌 표시용 배치 값).
  * - 캐릭터·마스코트·색은 데이터(hub.selectableIds, characters[].palette/stats/mascot)에서 읽는다.
@@ -328,13 +329,14 @@ export class HubBackdrop {
     const mirrorSize = frameSize(this.scene, TextureKeys.hubMirror, 64, 48);
     const halfW = (mirrorSize.w * MIRROR_SCALE) / 2;
     const halfH = (mirrorSize.h * MIRROR_SCALE) / 2;
-    const mirrorX = Math.round(W / 2);
+    // 거울은 창 가운데에서 한 칸 왼쪽 — 오른쪽에 찻상이 포트레이트에 가리지 않고 들어갈 자리를 낸다
+    const mirrorX = Math.round(W / 2) - T;
     const mirrorBase = wallBottom + Math.round(floorH * 0.62);
     const mirrorCy = mirrorBase - MIRROR_LEG_PX - halfH;
 
     const tableSize = frameSize(this.scene, TextureKeys.hubTeaTable, 48, 32);
-    const tableX = Math.round(W / 2 + W * 0.23);
-    const tableBase = wallBottom + Math.round(floorH * 0.45);
+    const tableX = Math.round(W / 2 + W * 0.125);
+    const tableBase = wallBottom + Math.round(floorH * 0.36);
     const tableHalfW = tableSize.w / 2;
 
     return {
@@ -361,14 +363,16 @@ export class HubBackdrop {
         { x: W - Math.round(W * 0.2), y: pondTop + 6 },
         { x: W - Math.round(T * 1.5), y: pondTop + 4 },
       ],
-      mirrorSpot: { x: Math.round(mirrorX - halfW - 18), y: mirrorBase + 2, facingLeft: false },
-      keeperSpot: { x: Math.round(tableX + tableHalfW + 14), y: tableBase + 6, facingLeft: true },
+      mirrorSpot: { x: Math.round(mirrorX - halfW - 10), y: mirrorBase + 2, facingLeft: false },
+      // 찻상 바로 앞 (찻상 오른쪽은 포트레이트에 가리므로 앞쪽에 선다)
+      keeperSpot: { x: tableX + 12, y: tableBase + 16, facingLeft: true },
       sideSpots: [
-        { x: Math.round(tableX - tableHalfW - 14), y: tableBase + 8, facingLeft: false },
-        { x: tableX - 12, y: tableBase + 30, facingLeft: false },
-        { x: tableX + 16, y: tableBase + 32, facingLeft: true },
+        { x: tableX - 14, y: tableBase + 18, facingLeft: false },
+        { x: tableX - 2, y: tableBase + 34, facingLeft: false },
+        { x: tableX + 22, y: tableBase + 36, facingLeft: true },
       ],
-      frontLaneY: Math.min(pondTop - 14, mirrorBase + 20),
+      // 하단 출격 안내(캔버스 y 520~) 위로 지나가게 거울 받침 바로 앞
+      frontLaneY: Math.min(pondTop - 14, mirrorBase + 14),
     };
   }
 

@@ -476,9 +476,10 @@
   filter: drop-shadow(2px 2px 0 var(--ss-shadow));
 }
 
+/* 말하는 쪽은 살짝 앞으로 (확대하지 않고 들어 올려 2배 정수 배율을 유지한다) */
 .ss-portrait[data-speaking='true'] {
   z-index: 2;
-  transform: scale(1.03);
+  transform: translateY(-4px);
   filter: brightness(1.08);
 }
 
@@ -770,27 +771,42 @@
   color: var(--accent);
 }
 
-/* 가운데 열 */
-.ss-hub__center {
+/*
+ * 가운데(x 424~856)는 캔버스 배경(창·물거울·찻상·SD 캐릭터·여우비)이 보이도록 비워 둔다.
+ * 위쪽 현판(창 위 들보 자리) + 아래 출격 안내(대화창 자리) + 필요할 때만 여는 강화 상점 서랍.
+ */
+.ss-hub {
+  animation: ss-hub-fade-in 280ms steps(4, end) backwards;
+}
+
+@keyframes ss-hub-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+/* 위쪽 현판 (허브 이름·지역) — 창 안 하늘·해·무지개를 가리지 않게 창틀 위에 건다 */
+.ss-hub__top {
   position: absolute;
   left: 424px;
   width: 432px;
-  top: 12px;
-  bottom: 16px;
+  top: 2px;
   display: flex;
-  flex-direction: column;
-  gap: 10px;
+  justify-content: center;
   pointer-events: none;
 }
 
 .ss-hub__intro {
-  padding: 12px 18px 14px;
-}
-
-.ss-hub__intro-head {
+  --px-bd: #8fb6e8;
+  --px-bg: rgba(12, 19, 43, 0.86);
   display: flex;
   align-items: center;
   gap: 10px;
+  height: 36px;
+  padding: 0 12px 0 14px;
 }
 
 /* 픽셀 수국 장식 */
@@ -834,23 +850,32 @@
 }
 
 .ss-hub__location {
-  margin-left: auto;
+  flex: none;
+}
+
+/* 아래 가운데 출격 안내 — 대화창과 같은 자리(y 520~704)라 대화 중에는 대화창이 덮는다 */
+.ss-hub__brief {
+  --px-bd: #8fb6e8;
+  --px-bg: rgba(12, 19, 43, 0.9);
+  position: absolute;
+  left: 424px;
+  width: 432px;
+  top: 520px;
+  height: 184px;
+  padding: 8px 14px;
+  display: flex;
+  flex-direction: column;
 }
 
 .ss-hub__desc {
-  margin-top: 8px;
-  color: var(--ss-ink-soft);
+  color: var(--ss-muted);
   word-break: keep-all;
-}
-
-.ss-hub__dest {
-  padding: 10px 18px 12px;
-  --px-bd: #8fb6e8;
 }
 
 .ss-hub__dest-head {
   display: flex;
   align-items: baseline;
+  margin-top: 4px;
 }
 
 .ss-hub__dest-name {
@@ -860,7 +885,6 @@
 
 .ss-hub__objective {
   display: flex;
-  margin-top: 4px;
   color: var(--ss-ink-soft);
   word-break: keep-all;
 }
@@ -869,16 +893,112 @@
   flex: none;
 }
 
-.ss-hub__shop {
-  padding: 10px 14px 12px;
+.ss-hub__actions {
+  display: flex;
+  gap: 8px;
+  margin-top: auto;
+}
+
+/* [강화 상점] 버튼 — 잔액과 지금 살 수 있는 강화 수(배지)를 함께 보여 준다 */
+.ss-hub__shop-toggle {
   --px-bd: #c9b8ff;
+  --px-bg: #29275a;
+  flex: none;
+  width: 156px;
+  height: 44px;
+  gap: 8px;
+  padding: 6px 10px;
+}
+
+.ss-hub__shop-toggle:hover:not(:disabled) {
+  --px-bd: #ffffff;
+  --px-bg: #3a357a;
+}
+
+.ss-hub.is-shop-open .ss-hub__shop-toggle:not(:disabled) {
+  --px-bd: var(--ss-gold-light);
+  --px-bg: #3a357a;
+}
+
+.ss-hub__shop-toggle-wallet {
+  display: inline-flex;
+  align-items: center;
+}
+
+.ss-hub__shop-toggle-wallet .ss-shard {
+  margin: 0 5px 0 0;
+}
+
+.ss-hub__shop-toggle-amount {
+  color: var(--ss-gold);
+  font-weight: 700;
+}
+
+.ss-hub__shop-toggle:disabled .ss-hub__shop-toggle-amount {
+  color: inherit;
+}
+
+.ss-hub__shop-badge {
+  position: absolute;
+  right: -6px;
+  top: -8px;
+  min-width: 18px;
+  padding: 0 4px;
+  line-height: 18px;
+  text-align: center;
+  font-weight: 700;
+  color: var(--ss-dark-ink);
+  background: var(--ss-gold);
+  box-shadow: 0 0 0 2px var(--ss-dark-ink);
+}
+
+.ss-hub.has-affordable:not(.is-busy):not(.is-shop-open) .ss-hub__shop-toggle {
+  animation: ss-depart-glow 1800ms steps(6, end) infinite;
+}
+
+/* 강화 상점 서랍 — 출격 안내 바로 위(아래 끝 y 512)로 열린다. 닫혀 있으면 배경을 가리지 않는다 */
+.ss-hub__shop {
+  --px-bd: #c9b8ff;
+  --px-bg: rgba(10, 16, 38, 0.95);
+  position: absolute;
+  left: 424px;
+  width: 432px;
+  bottom: 208px;
+  padding: 10px 14px 8px;
+  z-index: 20;
+  visibility: hidden;
+  opacity: 0;
+  transform: translateY(8px);
+  transition:
+    opacity 150ms steps(3, end),
+    transform 150ms steps(3, end),
+    visibility 0s linear 150ms;
+}
+
+.ss-hub.is-shop-open .ss-hub__shop {
+  visibility: visible;
+  opacity: 1;
+  transform: none;
+  transition:
+    opacity 150ms steps(3, end),
+    transform 150ms steps(3, end);
 }
 
 .ss-hub__shop-head {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  gap: 8px;
   margin-bottom: 8px;
+}
+
+.ss-hub__shop-close {
+  flex: none;
+}
+
+.ss-hub__shop-foot {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 6px;
 }
 
 .ss-hub__shop-title {
@@ -902,6 +1022,7 @@
   display: flex;
   align-items: center;
   gap: 2px;
+  margin-left: auto;
   color: var(--ss-muted);
 }
 
@@ -1005,21 +1126,19 @@
   height: 36px;
 }
 
-.ss-hub__upgrade.is-maxed .ss-hub__buy:disabled {
+/* 최대 강화: 눌러도 강화되지 않고 안내만 뜬다 */
+.ss-hub__upgrade.is-maxed .ss-hub__buy {
   --px-bd: color-mix(in srgb, var(--ss-good) 55%, transparent);
+  --px-bg: #11283a;
+  --px-hi: transparent;
   color: var(--ss-good);
-}
-
-.ss-hub__depart {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 6px;
-  pointer-events: none;
+  cursor: default;
 }
 
 .ss-hub__depart-btn {
-  height: 52px;
+  flex: 1;
+  min-width: 0;
+  height: 44px;
 }
 
 .ss-hub.is-depart-ready .ss-hub__depart-btn {
@@ -1027,23 +1146,21 @@
 }
 
 .ss-hub__depart-hint {
+  height: 18px;
+  margin-top: 4px;
+  overflow: hidden;
   text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--ss-muted);
-}
-
-.ss-hub__footer {
-  display: flex;
-  justify-content: center;
-  pointer-events: none;
 }
 
 .ss-hub.is-busy .ss-hub__columns .ss-portrait__frame {
   cursor: default;
 }
 
-/* 대화 중에는 대화창 위로 비죽 나오는 출격 영역을 감춘다 */
-.ss-hub:has(.ss-dialogue.is-active) .ss-hub__depart,
-.ss-hub:has(.ss-dialogue.is-active) .ss-hub__footer {
+/* 대화 중에는 같은 자리의 출격 안내를 감춘다 (대화창 뒤로 비치지 않게) */
+.ss-hub:has(.ss-dialogue.is-active) .ss-hub__brief {
   visibility: hidden;
 }
 
@@ -1060,6 +1177,136 @@
   height: 184px;
   pointer-events: none;
   z-index: 40;
+}
+
+/* 재화가 부족한 강화: 누를 수는 있지만(부족분 안내) 비활성처럼 보인다 */
+.ss-hub__upgrade.is-short .ss-hub__buy:not(:disabled) {
+  --px-bd: #3a4775;
+  --px-bg: #141c39;
+  --px-hi: transparent;
+  color: #6b7aa6;
+  filter: drop-shadow(2px 2px 0 rgba(3, 5, 13, 0.6));
+}
+
+.ss-hub__upgrade.is-short .ss-hub__buy:not(:disabled) .ss-shard {
+  filter: saturate(0.3) brightness(0.75);
+}
+
+.ss-hub__wallet-amount.is-gain,
+.ss-hub__wallet-amount.is-spend,
+.ss-hub__shop-toggle-amount.is-gain,
+.ss-hub__shop-toggle-amount.is-spend {
+  animation: ss-pop 240ms steps(3, end);
+}
+
+/* 허브 알림은 현판 바로 아래 (창 위쪽) — 아래쪽 상점 서랍·출격 안내와 겹치지 않게 */
+.ss-screen[data-screen='hub'] .ss-toasts {
+  top: 48px;
+}
+
+/* 출격: 캔버스가 어두워지는 동안 허브 UI 도 함께 사라진다 */
+.ss-screen[data-screen='hub'] > * {
+  transition: opacity 320ms steps(4, end);
+}
+
+.ss-screen[data-screen='hub'].is-leaving > * {
+  opacity: 0;
+}
+
+/* 귀환 정산 배너 (허브 입장 시 1회) — 창 앞에 크게 띄운다 */
+.ss-hub__return {
+  --rs: var(--ss-gold);
+  --px-bd: var(--rs);
+  --px-bg: rgba(9, 14, 34, 0.94);
+  position: absolute;
+  left: 440px;
+  top: 88px;
+  width: 400px;
+  padding: 12px 18px 12px;
+  z-index: 30;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateY(-8px);
+  transition:
+    opacity 200ms steps(4, end),
+    transform 200ms steps(4, end),
+    visibility 0s linear 200ms;
+}
+
+.ss-hub .ss-hub__return {
+  pointer-events: none;
+}
+
+.ss-hub__return[data-outcome='defeat'] {
+  --rs: #a9bcff;
+}
+
+.ss-hub__return.is-visible {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  transition:
+    opacity 200ms steps(4, end),
+    transform 200ms steps(4, end);
+}
+
+.ss-hub__return-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ss-hub__return-label {
+  padding: 0 6px;
+  font-weight: 700;
+  letter-spacing: 1px;
+  color: var(--ss-dark-ink);
+  background: var(--rs);
+}
+
+.ss-hub__return-title {
+  font-size: 24px;
+  line-height: 30px;
+  font-weight: 700;
+  color: var(--rs);
+  text-shadow: 2px 2px 0 var(--ss-shadow);
+}
+
+.ss-hub__return-line {
+  margin-top: 4px;
+  color: var(--ss-ink-soft);
+  word-break: keep-all;
+}
+
+.ss-hub__return-grant {
+  display: flex;
+  align-items: center;
+  margin-top: 8px;
+}
+
+.ss-hub__return-amount {
+  margin-right: 8px;
+  font-size: 36px;
+  line-height: 36px;
+  font-weight: 700;
+  color: var(--ss-gold);
+  text-shadow: 2px 2px 0 var(--ss-shadow);
+}
+
+.ss-hub__return.is-visible .ss-hub__return-amount {
+  animation: ss-pop 240ms steps(3, end) 200ms both;
+}
+
+.ss-hub__return-currency {
+  font-weight: 700;
+  color: var(--ss-gold-light);
+}
+
+.ss-hub__return-foot {
+  display: flex;
+  gap: 14px;
+  margin-top: 6px;
+  color: var(--ss-muted);
 }
 
 /* ───────────────────────── 던전 HUD ───────────────────────── */
@@ -1479,9 +1726,8 @@
   color: var(--ss-ink);
 }
 
-/* 준비 완료: 가운데 반짝임 */
-.ss-skill[data-state='ready'] .ss-skill__core::before,
-.ss-skill[data-state='active'] .ss-skill__core::before {
+/* 준비 완료: 가운데 반짝임 (발동 중에는 쿨타임이 이미 흐르므로 숫자만 보이고, 링 맥동·상태 문구로 표시한다) */
+.ss-skill[data-state='ready'] .ss-skill__core::before {
   content: '';
   width: 14px;
   height: 14px;
@@ -1837,6 +2083,11 @@
   z-index: 30;
 }
 
+/* 보스 HP 바(월드 상단 안쪽)가 떠 있으면 그 아래로 내려 겹치지 않게 한다 */
+.ss-screen:has(.ss-boss:not([hidden])) .ss-toasts {
+  top: calc(var(--world-y, 72px) + 80px);
+}
+
 .ss-toast {
   --tc: var(--ss-rain);
   --px-bd: var(--tc);
@@ -1848,10 +2099,17 @@
   padding: 6px 16px 6px 12px;
   color: var(--ss-ink);
   filter: drop-shadow(2px 2px 0 var(--ss-shadow));
-  animation: ss-toast-in 160ms steps(4, end) both;
+  /* backwards: 등장 애니메이션이 끝난 뒤에는 정적 스타일(is-ducked / is-leaving 의 opacity·transform)이 적용되게 한다.
+     (both/forwards 면 마지막 키프레임 opacity 1 이 계속 덮어써 퇴장 페이드가 보이지 않는다) */
+  animation: ss-toast-in 160ms steps(4, end) backwards;
   transition:
     opacity 280ms steps(4, end),
     transform 280ms steps(4, end);
+}
+
+/* 플레이어 등 가리면 안 되는 대상과 겹치면 흐리게 (Toasts.setAvoidRect) — is-leaving 보다 앞에 둬 퇴장이 우선 */
+.ss-toast.is-ducked {
+  opacity: 0.3;
 }
 
 .ss-toast--reward {
@@ -2192,6 +2450,8 @@
   background: rgba(255, 255, 255, 0.03);
   box-shadow: inset 2px 0 0 var(--rs);
   word-break: keep-all;
+  /* 이야기 문장과 보존 안내를 줄바꿈('\n')으로 나눠 보여 준다 */
+  white-space: pre-line;
 }
 
 .ss-result__foot {
