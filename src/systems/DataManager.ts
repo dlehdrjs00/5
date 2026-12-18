@@ -9,6 +9,9 @@
  *        "지원하지 않는 값" 으로 거부한다. (읽는 코드가 없거나 구별되는 동작이 없어 조용히 무시되던 값.
  *        목록은 docs/IMPLEMENTATION_SPEC.md §3.1)
  *      - 저장·정산 수량(업그레이드 비용·레벨, saveDefault, 보상 금액)은 0 이상 안전 정수(Number.isSafeInteger)만 받는다.
+ *      - 정의 id 는 객체 키로 쓸 수 없는 예약 이름(SaveManager 의 UNSAFE_KEYS 와 Object.prototype 이 물려주는 이름)을 받지 않는다.
+ *        통화·업그레이드·캐릭터 id 는 저장 레코드의 키가 되므로, 검증을 통과한 데이터는 SaveManager 가 거부하지 않는다.
+ *      - dungeon.normalCountOptions 의 값은 0..MAX_NORMAL_ROOMS 정수만 받는다 (HUD 가 감당하는 구현 지원 범위).
  *      - 규칙 간 검사: tickOrder ↔ 우선순위 플래그, defaultKeys 형식·중복·InputManager 보조 키 충돌·허브 보조 키 가림,
  *        공격 한 주기 시간 > 0 등.
  *   2) 교차 참조 검사: 무기/적/캐릭터/패턴 id 참조, saveDefault 키 집합과 초기 레벨(levelStart), 업그레이드 target 경로,
@@ -98,6 +101,7 @@ import type {
 } from '../types/gameData';
 import { buildHubKeyMap, findHubKeyGaps, hubKeyActionFor, type HubKeyAction, type HubKeyLayoutName } from './hubKeys';
 import { buildBindings, INPUT_ACTIONS, type InputAction } from './InputManager';
+import { UNSAFE_KEYS } from './SaveManager';
 import { buildRunData, resolvePath } from './UpgradeApplier';
 
 // ---------------------------------------------------------------------------
@@ -344,8 +348,40 @@ function str(nonEmpty: boolean): Validator<string> {
 
 /** 자유 텍스트 (빈 문자열 허용) */
 const text = (): Validator<string> => str(false);
-/** id·이름·대사처럼 비어 있으면 안 되는 텍스트 */
+/** 이름·대사·다른 정의를 가리키는 id 참조처럼 비어 있으면 안 되는 텍스트 (정의 id 는 idText) */
 const nonEmptyText = (): Validator<string> => str(true);
+
+/**
+ * 정의 id 로 쓸 수 없는 예약 이름인가.
+ * 데이터 id 는 일반 객체의 키가 된다 — 저장 레코드(economy 의 통화·업그레이드 id, hub.hubLineCursors 의 캐릭터 id)와
+ * 조회용 레코드(업그레이드 레벨·구매 결과). 그래서 객체 키로 쓰면 안 되는 이름은 id 로 받지 않는다.
+ * - SaveManager 가 저장 레코드 키로 거부하는 이름(UNSAFE_KEYS): 통화·업그레이드 id 면 SaveManager 생성자가,
+ *   캐릭터 id 면 허브 대사 커서 쓰기가 RangeError 를 던진다. 같은 집합을 가져다 쓰므로 부팅 검증을 통과한 데이터는
+ *   SaveManager 가 거부하지 않는다.
+ * - Object.prototype 이 물려주는 이름(toString·valueOf·hasOwnProperty 등): 레코드에 그 키가 없어도 record[id] 가
+ *   상속 속성을 돌려주므로 '없으면 기본값'(record[id] ?? 기본값) 조회와 in 연산이 틀어진다.
+ */
+function isReservedIdName(name: string): boolean {
+  return UNSAFE_KEYS.has(name) || name in Object.prototype;
+}
+
+/** 예약 이름 문제 문구의 이유 (SaveManager 가 거부하는 이름은 그 집합에서 그대로 읽는다) */
+const RESERVED_ID_REASON = `id 는 저장·조회 레코드의 키가 될 수 있어 ${[...UNSAFE_KEYS].join('·')} 와 Object.prototype 이 물려주는 이름(toString·valueOf·hasOwnProperty 등)은 받지 않는다`;
+
+/**
+ * 정의 id (meta·허브·통화·캐릭터·스킬·마스코트·무기·적·보스·보스 패턴·던전·업그레이드·대사): 비어 있지 않고 예약 이름이 아닌 텍스트.
+ * 다른 정의를 가리키는 참조(hub.selectableIds, startingWeaponId, 루팅 풀의 id, normalRosters, bossId, boss.cycle,
+ * 대사 화자·조건)는 nonEmptyText 로만 보고 대상이 있는지는 교차 참조 검사가 확인한다 — 예약 이름은 그 이름을 정의한 자리에서
+ * 한 번만 보고한다.
+ */
+function idText(): Validator<string> {
+  const base = nonEmptyText();
+  return makeValidator<string>((value, path, out) => {
+    if (!base.check(value, path, out)) return false;
+    if (typeof value !== 'string' || !isReservedIdName(value)) return true;
+    return report(out, path, `객체 키로 쓸 수 없는 예약 이름입니다 — ${RESERVED_ID_REASON} (받은 값: ${describe(value)})`);
+  });
+}
 
 const HEX_COLOR_PATTERN = /^#[0-9A-Fa-f]{6}$/;
 
@@ -901,7 +937,7 @@ const rulesSchema = obj<Rules>(
 );
 
 const metaSchema = obj<Meta>({
-  id: nonEmptyText(),
+  id: idText(),
   version: nonEmptyText(),
   title: nonEmptyText(),
   titleEn: text(),
@@ -928,7 +964,7 @@ const dialoguePolicySchema = obj<DialoguePolicy>({
 });
 
 const economySchema = obj<Economy>({
-  currency: obj<CurrencyDef>({ id: nonEmptyText(), name: nonEmptyText() }),
+  currency: obj<CurrencyDef>({ id: idText(), name: nonEmptyText() }),
   /**
    * 보상 금액(start/normalClear/bossClear/treasure/perKill)은 런 동안 shardsEarned 에 그대로 더해지는 조각 수다.
    * 조각은 정수로만 저장·표시되므로(HUD·방 정리 알림은 누계를 그대로 보여 주고, 정산 때 GameSession 이 0 이상 안전 정수로
@@ -969,7 +1005,7 @@ const economySchema = obj<Economy>({
 const SELECTABLE_CHARACTER_COUNT = 2;
 
 const hubSchema = obj<Hub>({
-  id: nonEmptyText(),
+  id: idText(),
   name: nonEmptyText(),
   location: text(),
   description: text(),
@@ -1018,7 +1054,7 @@ const statsSchema = obj<CharacterStats>({
 /** SkillBase 공통 필드 (dash / targetPulse 변형에 펼쳐 넣는다) */
 function skillBaseShape() {
   return {
-    id: nonEmptyText(),
+    id: idText(),
     name: nonEmptyText(),
     cooldown: nonNegative(),
     duration: nonNegative(),
@@ -1084,7 +1120,7 @@ const skillSchema = tagged<SkillDef, 'type'>('type', { dash: dashSkillSchema, ta
 const MASCOT_COSMETIC_REASON = '마스코트는 캐릭터를 따라다니는 장식(cosmeticOnly)만 구현되어 있다';
 
 const mascotSchema = obj<MascotDef>({
-  id: nonEmptyText(),
+  id: idText(),
   name: nonEmptyText(),
   species: text(),
   mode: lit('cosmeticFollow'),
@@ -1097,7 +1133,7 @@ const mascotSchema = obj<MascotDef>({
 });
 
 const characterSchema = obj<CharacterDef>({
-  id: nonEmptyText(),
+  id: idText(),
   name: nonEmptyText(),
   nameEn: text(),
   title: text(),
@@ -1120,7 +1156,7 @@ const characterSchema = obj<CharacterDef>({
 /** WeaponBase 공통 필드 (category/kind 는 변형별 리터럴로 검사) */
 function weaponBaseShape() {
   return {
-    id: nonEmptyText(),
+    id: idText(),
     name: nonEmptyText(),
     rarity: oneOf<Rarity>(RARITIES),
     damage: nonNegative(),
@@ -1249,7 +1285,7 @@ const enemyAttackSchema = tagged<EnemyAttackDef, 'kind'>('kind', {
 
 const enemySchema = obj<EnemyDef>(
   {
-    id: nonEmptyText(),
+    id: idText(),
     name: nonEmptyText(),
     hp: positive(),
     radiusPx: positive(),
@@ -1319,7 +1355,7 @@ const groundPhaseSchema = obj<GroundPatternPhase>({
 });
 
 const radialPatternSchema = obj<RadialPatternDef>({
-  id: nonEmptyText(),
+  id: idText(),
   name: nonEmptyText(),
   kind: lit('radial'),
   damage: nonNegative(),
@@ -1335,7 +1371,7 @@ const radialPatternSchema = obj<RadialPatternDef>({
 });
 
 const chargePatternSchema = obj<ChargePatternDef>({
-  id: nonEmptyText(),
+  id: idText(),
   name: nonEmptyText(),
   kind: lit('charge'),
   lockAt: lit('windupStart'),
@@ -1353,7 +1389,7 @@ const GROUND_PHASE_KEYS = ['phase1', 'phase2'] as const;
 
 const groundPatternSchema = obj<GroundPatternDef>(
   {
-    id: nonEmptyText(),
+    id: idText(),
     name: nonEmptyText(),
     kind: lit('ground'),
     lockAt: lit('eachWindupStart'),
@@ -1385,7 +1421,7 @@ const bossPatternSchema = tagged<BossPatternDef, 'kind'>('kind', {
 
 const bossSchema = obj<BossDef>(
   {
-    id: nonEmptyText(),
+    id: idText(),
     name: nonEmptyText(),
     appearance: text(),
     hp: positive(),
@@ -1425,6 +1461,49 @@ function requireDrawablePool(pool: readonly WeightedId[], path: string, reason: 
 
 const routeStepSchema = obj<RouteStepDef>({ dir: nonEmptyText(), weight: nonNegative(), doorPx: px2() });
 const weightedIdSchema = obj<WeightedId>({ id: nonEmptyText(), weight: nonNegative() });
+
+/**
+ * 한 런의 일반 방 수(dungeon.normalCountOptions 의 각 값)로 지원하는 최댓값 — 게임 수치가 아니라 HUD 가 감당하는 구현 지원 범위다.
+ * HUD 상단 바는 방마다 진행 핍을 하나씩 그린다. 방 수는 dungeon.order 를 펼친 것이라 일반 방 N개면 최대 N + 3개다
+ * (시작 + 보물 + 보스 + 일반 N — order 는 토큰 중복을 받지 않는다). 보스 방에서는 핍 줄과 보스 HP 바가 상단 바의 진행 영역을 나눠 쓴다.
+ * 디자인 해상도 1280×720(동봉 roomSizePx 480×288 기준, DOM UI 는 늘 이 해상도로 배치하고 창 크기에 맞춰 통째로 확대·축소한다)에서
+ * src/ui/ui.css 의 치수로 계산하고 브라우저에서 잰 값:
+ * - 진행 영역 680px = 상단 바 안쪽 1232px − 방 이름 블록 320px − 획득 조각 블록 200px − 간격 16px × 2
+ * - 보스 방의 핍 줄 = 84 + 28N px (핍 22px × (N + 2) + 보스 핍 28px + 핍 사이 6px × (N + 2)),
+ *   보스 바 = 680 − 14(간격) − 핍 줄 = 582 − 28N px, 바 머리줄 안쪽 = 보스 바 − 24px(좌우 padding 12px)
+ * - 동봉 데이터의 바 머리줄에 필요한 폭 246px (보스 이름 106 + 페이즈 칩 60 + HP 글자 "600 / 600" 64 + 간격 16)
+ * - N = 10 → 머리줄 안쪽 278px(여유 32px), N = 11 → 250px(여유 4px), N = 12 → 222px(HP 글자가 바 밖으로 24px 넘친다),
+ *   N ≥ 13 → 넘친 HP 글자가 획득 조각 블록 자리까지 들어간다.
+ * - 보스 방이 아닌 방의 핍 줄(100 + 36N px)은 N = 16(676px)까지 진행 영역에 들어가고 17(712px)부터 넘친다 — 먼저 걸리는 쪽은 보스 바다.
+ * 그래서 조금 더 긴 보스 이름에도 여유가 남는 10 을 상한으로 둔다 (방은 모두 13개 이하).
+ * 동봉 방 크기 기준의 상한이다 — 디자인 해상도의 폭이 방 폭 W 에서 2W + 320px 라 진행 영역은 2W − 280px 이고,
+ * 방 폭을 줄이면 같은 N 에서도 보스 바가 좁아진다 (방 폭 440 으로 재면 N = 10 에서 보스 바 222px). 이 조합은 따로 검사하지 않는다.
+ * 이 상한 덕분에 planDungeon 이 만드는 방 슬롯 수도 작게 묶인다 (1e9 같은 값으로 런 시작이 멈추지 않는다).
+ */
+export const MAX_NORMAL_ROOMS = 10;
+
+/** 일반 방 수 지원 범위의 문제 문구용 이유 */
+const NORMAL_ROOM_COUNT_REASON = `HUD 상단 바는 방마다 진행 핍을 하나씩 그리고 보스 방에서는 그 옆에 보스 HP 바를 둔다 — 일반 방이 ${MAX_NORMAL_ROOMS}개를 넘으면 보스 바가 좁아져 이름·HP 글자가 넘친다`;
+
+/** 지원하는 일반 방 수인가: 0..MAX_NORMAL_ROOMS 정수 (교차 검사의 방어적 읽기용 — 구조 검사의 normalRoomCount 와 같은 기준) */
+function isSupportedNormalRoomCount(value: unknown): value is number {
+  return isNonNegativeSafeInteger(value) && value <= MAX_NORMAL_ROOMS;
+}
+
+/**
+ * dungeon.normalCountOptions 의 한 값: 0 이상 정수이면서 MAX_NORMAL_ROOMS 이하.
+ * 상한이 안전 정수보다 훨씬 작으므로 2^53·1e21 처럼 Number.isInteger 로는 정수지만 안전 정수가 아닌 값도 같은 문구로 거부한다.
+ * 0 은 받는다 (일반 방 없이 시작 → 보물 → 보스로 이어지는 런).
+ */
+function normalRoomCount(): Validator<number> {
+  const base = nonNegativeInt();
+  return makeValidator<number>((value, path, out) => {
+    if (!base.check(value, path, out)) return false;
+    return isSupportedNormalRoomCount(value)
+      ? true
+      : report(out, path, unsupportedValue(`0~${MAX_NORMAL_ROOMS}`, NORMAL_ROOM_COUNT_REASON, describe(value)));
+  });
+}
 
 const enemyAiSchema = obj<EnemyAIRules>({
   distance: lit('center'),
@@ -1477,10 +1556,10 @@ const lootSchema = obj<LootRules>(
 
 const dungeonSchema = obj<DungeonDef>(
   {
-    id: nonEmptyText(),
+    id: idText(),
     name: nonEmptyText(),
     theme: text(),
-    normalCountOptions: list(nonNegativeInt(), { min: 1 }),
+    normalCountOptions: list(normalRoomCount(), { min: 1 }),
     normalCountWeights: list(nonNegative(), { min: 1 }),
     treasureAfterNormal: nonNegativeInt(),
     routeSteps: list(routeStepSchema, {
@@ -1542,7 +1621,7 @@ const dungeonSchema = obj<DungeonDef>(
 
 const upgradeSchema = obj<UpgradeDef>(
   {
-    id: nonEmptyText(),
+    id: idText(),
     name: nonEmptyText(),
     target: nonEmptyText(),
     mode: lit('add'),
@@ -1571,7 +1650,7 @@ const dialogueConditionSchema = obj<DialogueCondition>({
 });
 
 const dialogueEntrySchema = obj<DialogueEntry>({
-  id: nonEmptyText(),
+  id: idText(),
   when: dialogueConditionSchema,
   lines: list(dialogueLineSchema, { min: 1 }),
 });
@@ -1680,8 +1759,10 @@ function checkHubRefs(
   const currencyId = stringFieldOf(fieldOf(economy, 'currency'), 'id');
   const levelStart = fieldOf(fieldOf(economy, 'shop'), 'levelStart');
   checkSaveDefaultKeys(saveDefault, currencyId, upgrades, out);
-  // 값 형식(0 이상 안전 정수)은 구조 검사(dict(nonNegativeSafeInt()))가 보고하므로 여기서는 키와 레벨 규칙만 본다
-  if (currencyId !== null && !Object.hasOwn(saveDefault, currencyId)) {
+  // 값 형식(0 이상 안전 정수)은 구조 검사(dict(nonNegativeSafeInt()))가 보고하므로 여기서는 키와 레벨 규칙만 본다.
+  // 예약 이름 id 는 그 id 를 정의한 자리에서 구조 검사(idText)가 보고하므로 "키가 없습니다" 를 덧붙이지 않는다
+  // ("__proto__" 는 JSON 을 객체 리터럴로 옮기는 번들러를 거치면 자기 속성으로 남지 않아, 키를 적어 두어도 없다고 보인다).
+  if (currencyId !== null && !Object.hasOwn(saveDefault, currencyId) && !isReservedIdName(currencyId)) {
     report(out, 'hub.economy.saveDefault', `통화 id ${quote(currencyId)} 키가 없습니다`);
   }
   upgrades.forEach((upgrade, index) => {
@@ -1692,7 +1773,7 @@ function checkHubRefs(
       return;
     }
     if (!Object.hasOwn(saveDefault, id)) {
-      report(out, 'hub.economy.saveDefault', `업그레이드 id ${quote(id)} 키가 없습니다`);
+      if (!isReservedIdName(id)) report(out, 'hub.economy.saveDefault', `업그레이드 id ${quote(id)} 키가 없습니다`);
       return;
     }
     const level = saveDefault[id];
@@ -1889,7 +1970,8 @@ function normalRoomEnemyCount(rosterSizes: readonly number[], rooms: number): nu
  * 0 으로 버린다 — 금액마다 안전 정수여도 누계가 넘으면 많이 벌수록 한 조각도 받지 못한다.
  * 상한 = start + treasure × 보물 방 수 + bossClear × 보스 방 수 + normalClear × n + perKill × (일반 방 n개의 적 수 + 보스 방 수).
  * n 은 가중치와 관계없이 normalCountOptions 의 최댓값이고, 일반 방은 order 토큰과 관계없이 n개 모두 있다고 크게 어림한다.
- * 보물·보스 방 수는 dungeon.order 의 토큰 수다. 구조가 망가진 값이 있으면 건너뛴다 (구조 검사가 보고).
+ * 보물·보스 방 수는 dungeon.order 의 토큰 수다. 구조가 망가진 값(보상 금액, 지원 범위 0..MAX_NORMAL_ROOMS 를 벗어난 일반 방 수)이
+ * 있으면 건너뛴다 (구조 검사가 보고 — 같은 원인을 넘친 누계로 한 번 더 보고하지 않는다).
  * 강화 적용 사본에도 실행되므로 보상 금액을 올리는 강화의 최대 레벨도 이 상한으로 확인된다.
  */
 function checkRunRewardLimit(root: unknown, out: string[]): void {
@@ -1903,7 +1985,7 @@ function checkRunRewardLimit(root: unknown, out: string[]): void {
 
   const dungeon = fieldOf(root, 'dungeon');
   const counts = elementsOf(fieldOf(dungeon, 'normalCountOptions'));
-  if (counts.length === 0 || !counts.every(isNonNegativeSafeInteger)) return;
+  if (counts.length === 0 || !counts.every(isSupportedNormalRoomCount)) return;
   const order = elementsOf(fieldOf(dungeon, 'order'));
   const treasureRooms = order.filter((token) => token === 'treasure').length;
   const bossRooms = order.filter((token) => token === 'boss').length;

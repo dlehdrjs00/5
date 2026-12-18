@@ -1385,7 +1385,9 @@
   outline-offset: 0;
 }
 
-/* 상호작용 키 출격을 아직 받지 않을 때(입력 가드·귀환 정산 배너·열린 서랍) 출격 키캡을 흐리게 */
+/* 상호작용 키 출격을 아직 받지 않을 때(입력 가드·귀환 정산 배너·연타 직후 조용한 구간·열린 서랍) 출격 키캡을 흐리게.
+   선택한 캐릭터가 없거나 대사·연출 중일 때도 data-depart-key 는 wait 지만, 그때는 출격 버튼이 disabled 라
+   이 규칙(:not(:disabled))이 아니라 비활성 버튼의 키캡 색(.ss-btn--primary:disabled .ss-key)으로 보인다 */
 .ss-screen[data-screen='hub'][data-depart-key='wait'] .ss-hub__depart-btn:not(:disabled) .ss-key {
   opacity: 0.45;
 }

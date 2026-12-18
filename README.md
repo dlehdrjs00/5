@@ -56,6 +56,8 @@ npm run test:watch # 테스트 감시 모드
 
 - 서랍 상태(닫힘·열림)마다 데이터 키(`defaultKeys` 의 이동·공격·상호작용 키)를 먼저 묶고, 허브 보조 키
   (`src/systems/hubKeys.ts` 의 `HUB_AUX_KEYS`: `←`/`→`, `Q`, `Esc`, `↑`/`↓`, `Enter`·`NumpadEnter`)는 데이터 키와 겹치지 않는 것만 더합니다.
+- 숫자패드 `Enter` 도 강화 확정 키입니다. 본체 `Enter` 와 같은 동작에 함께 묶여 있는 동안에는 키캡을 `Enter` 하나로 보여 줍니다
+  (`src/scenes/hubViewModel.ts` 의 `HUB_KEYCAP_TWINS`).
 - 대사가 나오는 동안에는 대화창이 키를 먼저 받으므로 허브 키는 동작하지 않습니다.
 - 대화(`J`)와 강화(`E`·`Enter`) 확정은 허브가 조작 가능해진 뒤 0.7초(`HUB_INPUT_GUARD.settleMs`) 동안 받지 않습니다.
   선택·서랍 열기/닫기·고르기는 바로 동작합니다.
@@ -69,7 +71,8 @@ npm run test:watch # 테스트 감시 모드
    위 조건 때문에 버려진 입력도 시각을 남기므로 `E` 를 계속 누르면 출격하지 않고, 손을 멈췄다가 다시 누르면 출격합니다.
    키를 누르고 있을 때의 자동 반복은 입력으로 치지 않습니다.
 
-출격 버튼 클릭은 이 규칙 없이 바로 출격합니다. 출격 키캡이 흐리면 아직 `E` 출격을 받지 않는 상태이고, 선택한 캐릭터가 없으면 안내만 뜹니다.
+출격 버튼 클릭은 이 규칙 없이 바로 출격합니다. 출격 키캡이 흐리면 위 조건 때문에 아직 `E` 출격을 받지 않는 상태입니다.
+선택한 캐릭터가 없으면(첫 방문·저장 초기화 직후) 출격 버튼이 비활성이고(키캡도 비활성 색) `E` 는 선택 안내만 띄웁니다.
 
 ### 대화창 · 결과 화면
 
@@ -87,7 +90,10 @@ npm run test:watch # 테스트 감시 모드
 **키 바꾸기** — `meta.rules.defaultKeys` 를 고치면 던전·허브·대화창·결과 화면의 키가 함께 바뀝니다.
 쓸 수 있는 키(`KeyboardEvent.code` 허용 목록)와 제외 키, 허브 보조 키를 가리는 조합(예: `interact`·`attack`·`move[1]`·`move[3]` 을
 `KeyQ` 로 두면 허브에서 상점을 열 키가 없어 부팅 검증에서 거부)은 [명세 §3.1](docs/IMPLEMENTATION_SPEC.md) 에 있습니다.
-숫자패드 연산 키(`NumpadAdd` 등)도 쓸 수 있지만, 지금은 키캡·힌트에 코드 이름이 그대로(예: `NumpadAdd`) 표시됩니다.
+숫자패드 키도 쓸 수 있고, 키캡·힌트에는 본체의 같은 글자 키와 구분되게 `Num` 으로 시작하는 라벨로 표시됩니다(`src/systems/InputManager.ts` 의 `keyLabel`):
+`Num0`~`Num9`, `Num+`(`NumpadAdd`), `Num-`(`NumpadSubtract`), `Num*`(`NumpadMultiply`), `Num/`(`NumpadDivide`), `Num.`(`NumpadDecimal`),
+`NumEnter`(`NumpadEnter`). 본체 `Enter` 는 `Enter` 입니다. 데이터 키가 본체 `Enter` 를 다른 동작에 쓰면(예: `attack` 을 `Enter` 로) 허브 서랍의 강화 키캡은
+남은 숫자패드 `Enter` 를 `NumEnter` 로 보여 줍니다(강화 `E`·`NumEnter`, 대화 `Enter`).
 
 ## 게임 흐름
 
@@ -128,8 +134,12 @@ npm run test:watch # 테스트 감시 모드
 '게임 데이터를 불러오지 못했습니다' 화면에 `경로: 설명` 목록을 보여 줍니다(개발자 도구 콘솔에도 출력).
 
 - 구조: 필수 키, 알 수 없는 키(오타 포함), 타입, 범위
+- 정의 id: 객체 키로 쓸 수 없는 예약 이름은 id 로 받지 않음 — `__proto__`·`prototype`·`constructor` 와 `toString`·`valueOf` 처럼
+  `Object.prototype` 이 물려주는 이름(통화·강화·캐릭터 id 는 저장 데이터의 키가 됩니다)
 - 교차 참조: 캐릭터·무기·적·보스 패턴·강화·대사의 id 와 규칙 간 일치(`tickOrder` ↔ 플래그, 공격 한 주기 > 0 등)
 - 지원 값 고정: 구현되지 않은 값은 '지원하지 않는 값' 오류(예: `dungeon.returnAllowed`, 0 또는 1 만 받는 횟수·칸 수)
+- 일반 전투 방 수: `dungeon.normalCountOptions` 의 각 값은 0 이상 `MAX_NORMAL_ROOMS`(`src/systems/DataManager.ts`, 지금 10) 이하 정수.
+  게임 수치가 아니라 HUD 상단 바(방마다 진행 핍 + 보스 HP 바)가 감당하는 범위이고, 근거는 명세 §3.1 '일반 방 수 상한'에 있습니다
 - 저장·정산 수량: 0 이상 안전 정수와 한 런 보상 누계 상한
 - 강화 적용 사본: 업그레이드를 레벨별로 적용한 런 데이터도 같은 규칙으로 다시 검사
 - 키: `defaultKeys` 허용 목록·중복·보조 키 충돌, 허브 보조 키 가림
@@ -149,6 +159,8 @@ npm run test:watch # 테스트 감시 모드
   창 크기에 따라 프레임보다 조금 작게 가운데에 놓일 수 있습니다(`public/assets/README.md` §3·§5-1).
 - **연출 이름**: `weapons[].vfx`·`skill.vfx`·대시 스킬 `clearVfx` 는 `src/systems/textureKeys.ts` 의 목록에 있는 이름만 전용 연출로 그리고,
   모르는 이름은 부팅 때 콘솔 경고를 남긴 뒤 기본 연출로 그립니다.
+- **빌드 산출물**: Vite 는 `public/` 을 그대로 복사하므로 교체 안내 문서 `public/assets/README.md` 도 `npm run build` 때
+  `dist/assets/README.md` 로 함께 나갑니다. 게임은 이 파일을 읽지 않으므로 해롭지 않고, 배포물에서 빼려면 빌드 뒤 `dist/assets/README.md` 만 지우면 됩니다.
 
 ## 디버그
 
@@ -169,12 +181,16 @@ __SUNSHOWER__.resetSave()                 // 저장 초기화 후 허브로
 
 - `cmd` 는 `teleportPlayer`·`setPlayerHp` 도 받습니다(`src/sim/simTypes.ts` 의 `SimDebugCommand`).
 - `grantCurrency` 는 소수를 내림하고 음수·비정상 값은 0 으로 보며, 잔액은 안전 정수 상한(`Number.MAX_SAFE_INTEGER` = 2^53 − 1)에서 멈춥니다.
-- 자동 조종은 집을 수 있는지와 관계없이 첫 바닥 무기로 향하므로, `dungeon.loot.maxLootWeapons` 가 0 이거나 `equipOnInteract` 가 false 인
-  데이터에서는 바닥 무기 앞에서 멈출 수 있습니다.
+- 자동 조종은 장착할 수 있는 바닥 무기만 주우러 갑니다. `dungeon.loot.equipOnInteract` 가 false 이거나 `maxLootWeapons` 가 0 이면
+  바닥 무기를 지나쳐 문으로 가고, `replaceDestroysOld` 가 false(바꾼 무기를 그 자리에 내려놓음)면 루팅 무기가 없을 때만 줍습니다.
+  동봉 데이터에서는 예전과 같이 떨어진 무기를 줍습니다.
 - E2E 자동화: 허브 화면 `.ss-screen[data-screen="hub"]` 의 `data-phase`(`arriving` | `idle` | `dialogue` | `departing` | `leaving`)로
-  진행 단계를, `data-depart-key`(`ready` | `wait`)로 지금 `E` 출격을 받는지를 알 수 있습니다. `E` 로 출격하려면 `ready` 를 기다린 뒤
-  `E` 를 한 번 누르세요. 이미 `E` 를 눌렀다면 마지막 입력 뒤 0.4초가 지나야 `ready` 가 되므로, `E` 를 계속 누르면서 기다리면
-  `ready` 가 오지 않습니다(의도한 동작). 출격 버튼 `.ss-hub__depart-btn` 클릭에는 가드가 없습니다.
+  진행 단계를, `data-depart-key`(`ready` | `wait`)로 지금 `E` 를 한 번 누르면 출격 절차가 시작되는지를 알 수 있습니다.
+  `ready` 는 위 '출격 키 규칙'을 모두 만족하고 **선택한 캐릭터가 있을 때만** 됩니다. 한 번도 출격하지 않은 저장(첫 방문·저장 초기화 직후)은
+  허브에 들어올 때 선택이 없어 계속 `wait` 이므로 먼저 캐릭터를 고르세요(`.ss-hub__col[data-character="<id>"] .ss-hub__select` 클릭 또는 `A`/`D`).
+  `E` 로 출격하려면 `ready` 를 기다린 뒤 `E` 를 한 번 누르세요. 이미 `E` 를 눌렀다면 마지막 입력 뒤 0.4초가 지나야 `ready` 가 되므로,
+  `E` 를 계속 누르면서 기다리면 `ready` 가 오지 않습니다(의도한 동작). 출격 버튼 `.ss-hub__depart-btn` 클릭에는 가드가 없습니다
+  (선택한 캐릭터가 없으면 버튼이 비활성입니다).
 
 ## 디렉토리 구조
 
@@ -194,14 +210,14 @@ src/
     autopilot.ts             #   디버그 자동 조종 입력 (DebugBridge.autopilot 일 때 DungeonScene 이 사용)
     testSupport.ts           #   테스트 전용 보조 (게임 코드는 import 금지 — tests/contracts.imports.test.ts)
   systems/                   # 데이터·저장·세션·에셋·입력
-    DataManager.ts           #   JSON 검증(교차 참조·지원 값 고정·안전 정수·강화 적용 사본·키 충돌) + 동결
+    DataManager.ts           #   JSON 검증(교차 참조·지원 값 고정·안전 정수·예약 이름 id·강화 적용 사본·키 충돌) + 동결
     SaveManager.ts           #   localStorage 저장 (읽기-수정-쓰기 transact, 정산 대기 결과, 손상 백업, 다른 탭 변경 알림)
     GameSession.ts           #   선택·지킴이·강화·출격·런 결과 기록·귀환 정산 (싱글톤)
     UpgradeApplier.ts        #   "characters.*.stats.hp" 같은 경로로 런 사본에 강화 적용
     Economy.ts DialogueManager.ts
     hubKeys.ts               #   허브 키 배치 순수 모듈 (데이터 키 + 허브 UI 보조 키 → 서랍 닫힘(room)/열림(shop) 배치,
                              #   키가 빈 동작 찾기 findHubKeyGaps). 게임 데이터 타입만 가져와 DataManager·hubViewModel 이 함께 씀
-    InputManager.ts          #   DOM 키보드(event.code)/마우스 입력 → InputSnapshot, keyLabel
+    InputManager.ts          #   DOM 키보드(event.code)/마우스 입력 → InputSnapshot, 키 표시 라벨(keyLabel)
     AssetManifest.ts AssetLoader.ts PlaceholderTextureFactory.ts placeholderArt.ts TextureBridge.ts textureKeys.ts
     DebugBridge.ts           #   ?debug=1 디버그 API (window.__SUNSHOWER__)
   render/                    # Phaser 렌더링 (시뮬레이션 상태를 그리기만 함)
@@ -212,7 +228,7 @@ src/
     colors.ts depth.ts textures.ts
   scenes/                    # BootScene → HubScene ⇄ DungeonScene
     BootScene.ts HubScene.ts DungeonScene.ts sceneKeys.ts sceneData.ts
-    hubViewModel.ts          #   세션 상태 → 허브 화면 상태, 키 해석·출격 가드, 입장 대사 문맥, 저장 알림 (순수 함수)
+    hubViewModel.ts          #   세션 상태 → 허브 화면 상태, 키 해석·출격 가드·키캡, 입장 대사 문맥, 저장 알림 (순수 함수)
     dungeonViewModel.ts      #   시뮬레이션 상태 → HUD·토스트·컷인·결과, 결과 확인 키, 런 결과 1회 기록 (순수 함수)
   ui/                        # DOM UI: 허브 화면, HUD, VN 대화창, LD 포트레이트, 토스트, 스킬 컷인, 결과 화면
     UIRoot.ts HubView.ts HudView.ts DialogueBox.ts PortraitFrame.ts Toasts.ts CutIn.ts ResultOverlay.ts
@@ -250,23 +266,28 @@ sunshower_mvp.json ──▶ DataManager(검증·동결) ──▶ GameSession(�
 
 ## 테스트
 
-`npm test` 는 `tests/` 의 35개 파일을 node 환경에서 실행합니다.
+`npm test` 는 `tests/` 의 38개 파일을 node 환경에서 실행합니다.
 
 - **계약·코드 경계**: `contracts`(틱/시간 변환, 기하, 시드 난수, 레이아웃), `contracts.imports`(게임 코드(src/)는 테스트 보조 모듈
   `src/sim/testSupport.ts` 를 어떤 형태로도 import 하지 않음 — 정적 검사)
 - **데이터 검증**: `data.validation`(동봉 JSON, 구조·교차 참조·지원 값 고정·규칙 간 일치), `data.keys`(`defaultKeys` 허용 목록, 허브 보조 키 가림),
   `data.safeIntegers`(0 이상 안전 정수 경계와 SaveManager·Economy 기준 일치, 한 런 보상 누계 상한), `data.supportedValues`(0/1 지원 값의 실제 동작),
-  `data.upgradeCopies`(강화 적용 사본 — 공격 간격 강화는 통과, `fireRate` 는 원본만 검사)
+  `data.upgradeCopies`(강화 적용 사본 — 공격 간격 강화는 통과, `fireRate` 는 원본만 검사),
+  `data.reservedIds`(정의 id 의 예약 이름 거부, SaveManager 기준과 직접 비교, 자기 속성 `__proto__` 키 거부),
+  `data.roomCount`(일반 방 수 0~`MAX_NORMAL_ROOMS` 경계, 일반 방 0개·상한 런 완주, 상한의 근거인 HUD 치수 산식 감시)
 - **데이터 계층**: `data.upgrades`(와일드카드 경로 강화 적용), `data.economy`(상점 규칙·귀환 지급액), `data.dialogue`(대사 순환 매칭·허브 라인),
   `data.save`(저장 키·손상 복구·저장 실패·값 검증), `data.save.sync`(여러 탭 읽기-수정-쓰기, storage 이벤트 알림, transact, 원본 백업),
   `data.session`(지킴이/기본 선택, 출격, 정산 1회 지급), `data.session.persist`(정산 대기 결과의 영속과 새로고침 뒤 정산),
   `systems.hubKeys`(허브 키 배치 모듈의 순수성·재수출, `findHubKeyGaps`)
 - **시뮬레이션**: `sim.plan`(결정론, 던전 계획), `sim.player`(근접 1회 접촉, MP 부족 시 기본 무기, 대상 없음 → 발사 안 함, 휘두르기 탄 제거),
   `sim.skill`(대시·펄스 재탐색), `sim.defense`(방어막 회복 타이밍, 피격 무적·동시 피격 최고 피해 1건), `sim.enemy`(적 AI), `sim.boss`(보스 패턴·2페이즈 전환),
-  `sim.room`(방 정리·취소, 상호작용 거리, 루팅 추첨, RNG 소비 순서), `sim.tickOrder`(단계 순서를 바꾸면 결과가 달라짐), `sim.autopilot`(자동 조종 모듈 경계)
+  `sim.room`(방 정리·취소, 상호작용 거리, 루팅 추첨, RNG 소비 순서), `sim.tickOrder`(단계 순서를 바꾸면 결과가 달라짐),
+  `sim.autopilot`(자동 조종 모듈 경계, `dungeon.loot` 규칙을 바꾼 데이터에서도 런 완주 — 집을 수 없는 무기 앞에 멈추거나 교체를 되풀이하지 않음)
 - **통합 흐름**: `integration.runFlow`(강화 구매 → 출격 런, 귀환 뒤 루팅 무기 폐기)
-- **뷰모델·씬**: `scene.hubViewModel`(허브 화면 상태·상점 표기·대사 화자·귀환 정산), `scene.hubKeys`(허브 키 배치, 확정 키 가드 경계, 출격 키 조용한 구간,
-  허브 대사 진행 키, HubScene 연결 원문 검사), `scene.hubArrival`(귀환 대사 문맥, '정리한 전투 방' 라벨, 저장 알림, 다른 탭 변경),
+- **뷰모델·씬**: `scene.hubViewModel`(허브 화면 상태·상점 표기·대사 화자·귀환 정산), `scene.hubKeys`(허브 키 배치, 키캡 묶음(Enter/NumpadEnter),
+  확정 키 가드 경계, 출격 키 조용한 구간, `data-depart-key` 와 선택한 캐릭터, 허브 대사 진행 키, HubScene 연결·출격 키캡 CSS 원문 검사),
+  `systems.keyLabel`(허용 키의 표시 라벨 — 숫자패드 `Num` 라벨, 겹치는 라벨은 Shift 한 쌍뿐, 허브 키캡에 보이는 키 = 그 동작의 키, 던전 키 안내),
+  `scene.hubArrival`(귀환 대사 문맥, '정리한 전투 방' 라벨, 저장 알림, 다른 탭 변경),
   `scene.dungeonViewModel`(HUD 상태·토스트·컷인·결과, 결과 확인 키), `scene.dungeonRunEnd`(런 결과를 결과 화면 전에 정확히 1회 기록),
   `scene.dungeonHudCss`(보스 HP 바 위치, HUD 초상화 축소 렌더링)
 - **렌더·에셋**: `render.renderMath`(안전 영역, 적 HP 바·마스코트·힌트 자리, 피격 플래시 > 무적 깜박임과 깜박임 위상, 픽셀아트 배율),

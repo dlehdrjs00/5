@@ -193,7 +193,7 @@ tests/*.test.ts                                          (각 담당 — 목록�
 
 ### 2.14 바닥 아이템 장착
 - 사거리: 플레이어 중심 ↔ 아이템 거리 `<= loot.interactRangePx`, 가장 가까운 것.
-- `equipOnInteract` → `lootWeaponId = item.weaponId`, 기존 루팅 무기는 파괴(`replaceDestroysOld`, 바닥에 떨구지 않음). 기본 무기 고정(`starterLocked`), 수동 교체 없음. `lootEquipped` 이벤트.
+- `equipOnInteract` → `lootWeaponId = item.weaponId`. 기존 루팅 무기는 `replaceDestroysOld` 가 true 면 파괴하고(바닥에 떨구지 않음), false 면 집은 자리에 바닥 아이템으로 내려놓는다(`src/sim/rooms.ts` `equipFloorItem` — 그 자리에서 다시 상호작용하면 내려놓은 무기와 다시 바뀐다). 기본 무기 고정(`starterLocked`), 수동 교체 없음. `lootEquipped` 이벤트.
 - `maxLootWeapons` 는 0 또는 1 이다(§3.1). 1 = 루팅 무기 슬롯 1칸(위 동작). 0(또는 `equipOnInteract` false)이면 `src/sim/rooms.ts` 의 `nearestFloorItem` 이 바닥 무기를 돌려주지 않아 `getInteraction` 에 줍기 안내가 없고, 상호작용으로 장착되지 않으며, 문 상호작용을 막지 않는다. 드롭은 드롭 확률대로 일어나고 HUD 루팅 슬롯은 비어 있다.
 
 ### 2.15 일반 적 AI (`dungeon.enemyAI`)
@@ -248,7 +248,7 @@ export class RunSimulation implements RunSimView {
 // src/sim/DungeonPlanner.ts
 export function planDungeon(data: GameData, rng: Rng, seed: number): DungeonPlan;
 ```
-- 계획: `normalCount = normalCountOptions[rng.weightedIndex(normalCountWeights)]`, `order` 토큰 전개
+- 계획: `normalCount = normalCountOptions[rng.weightedIndex(normalCountWeights)]`(각 값은 0..`MAX_NORMAL_ROOMS` — §3.1, 0 이면 일반 방 없이 시작 → 보물 → 보스), `order` 토큰 전개
   (`normalUntilTreasure` = 일반 0..min(treasureAfterNormal, N)−1, `remainingNormals` = 나머지), 일반 방 i 의 로스터 = `normalRosters[i % len]`(firstNInOrder),
   보스 방 제외 모든 방의 출구 = `routeSteps` 가중 독립 추첨. 이름 = `roomNames[kind]`.
 - RNG 소비 순서(결정론): 생성자에서 계획 → 방 입장 시 슬롯 셔플/보물 추첨 → 정리 시 루팅 추첨.
@@ -261,6 +261,7 @@ export function planDungeon(data: GameData, rng: Rng, seed: number): DungeonPlan
 export class DataError extends Error { readonly problems: readonly string[]; constructor(message: string, problems?: readonly string[]) }
 export function formatDataProblems(problems: readonly string[]): string;
 export function validateGameData(raw: unknown): string[];   // 문제 목록(빈 배열 = 정상). 교차참조·강화 적용 사본까지 검사 (§3.1)
+export const MAX_NORMAL_ROOMS = 10;                         // dungeon.normalCountOptions 각 값의 지원 상한 — 게임 수치가 아니라 HUD 가 감당하는 범위 (§3.1)
 export function deepFreeze<T>(value: T): T;
 export class DataManager {
   static get(): DataManager;            // JSON import 로 1회 생성(검증 실패 시 console.error + DataError)
@@ -295,11 +296,12 @@ export interface SaveManagerOptions {
 export type SaveStorageKind = 'injected' | 'localStorage' | 'memory';
 export const SAVE_FORMAT_VERSION = 1;
 export const SAVE_BACKUP_SUFFIX = '.backup';
+export const UNSAFE_KEYS: ReadonlySet<string>;               // 저장 레코드 키로 쓸 수 없는 이름(__proto__·prototype·constructor) — 부팅 검증의 정의 id 규칙도 가져다 쓴다 (§3.1)
 export function saveKeyFor(metaId: string): string;          // `${metaId}.save.v1`
 export function backupKeyFor(storageKey: string): string;    // `${storageKey}.backup`
 export class MemoryStorage implements StorageLike { clear(): void; get size(): number }
 export class SaveManager {
-  constructor(opts: SaveManagerOptions);         // saveDefault 가 0 이상 안전 정수가 아니거나 예약 키면 RangeError
+  constructor(opts: SaveManagerOptions);         // saveDefault 값이 0 이상 안전 정수가 아니거나 키가 예약 이름(UNSAFE_KEYS)이면 RangeError — 부팅 검증(§3.1)이 먼저 거부한다
   readonly storageKey: string; readonly storageKind: SaveStorageKind;
   get data(): SaveData;                          // 동결된 스냅샷 (변경은 메서드로만)
   get loadIssues(): readonly string[]; get saveDefault(): Readonly<Record<string, number>>;
@@ -383,7 +385,7 @@ export class GameSession {
 **값 규칙**: economy 값(지갑·업그레이드 레벨), 대사 커서, 정산 대기 결과의 수량은 모두 0 이상 안전 정수만 유효하다.
 - 로드: economy 의 소수는 내림, 안전 정수를 넘거나 음수·비숫자면 기본값. 대사 커서(`dialogueCursors`·`hubLineCursors`)는 비정상 값(소수 포함)이면 그 항목을 지운다. `pendingReturn` 은 형태가 하나라도 틀리면 결과 전체를 버리고(null), 수량의 소수는 내림한다. 고친 내용은 모두 `loadIssues` 와 console.warn 으로 남는다.
 - 쓰기: 인자가 규칙을 어기면 `RangeError`(형태가 틀리면 `TypeError`)이고 아무것도 바뀌지 않는다. `addNumber` 는 delta 가 안전 정수가 아니거나 결과가 0..`Number.MAX_SAFE_INTEGER` 밖이면 `RangeError`.
-- 저장 레코드의 키로 쓰이는 이름에 `__proto__`·`prototype`·`constructor` 는 쓸 수 없다. 통화·업그레이드 id(= `saveDefault` 키)가 이 이름이면 SaveManager 생성자가 `RangeError` 를 던지는데, 부팅 검증(§3.1)은 아직 이 이름을 거부하지 않아, 데이터 오류 화면 대신 허브 씬이 세션을 만들 때(`GameSession.get()`) 예외가 난다. 커서 키도 같다(쓰기는 `RangeError`, 로드 때는 그 항목을 지움).
+- 저장 레코드의 키로 쓰이는 이름에 `__proto__`·`prototype`·`constructor`(SaveManager 가 내보내는 `UNSAFE_KEYS`)는 쓸 수 없다. 저장 레코드의 키가 되는 데이터 문자열은 통화·업그레이드 id(= `saveDefault` 키 = `economy` 키)와 캐릭터 id(`hubLineCursors` 키)뿐이고(`dialogueCursors` 의 키는 코드의 고정 카테고리 목록이다), 부팅 검증(§3.1 '정의 id 의 예약 이름')이 이 이름의 id 를 데이터 오류(`DataError`)로 먼저 거부한다 — 검증을 통과한 데이터는 SaveManager 가 거부하지 않는다. SaveManager 의 거부는 2차 방어선으로 남는다: `saveDefault` 의 키면 생성자가, 커서 쓰기의 키면 `updateHub`·`transact` 가 `RangeError` 를 던지고, 저장소에서 읽은 커서 키면 그 항목을 지운다.
 - 상점 비용도 0 이상 안전 정수여야 한다. 아니면 `getNextUpgradeCost` 가 null 이라 구매가 `noCost` 로 거부된다. 귀환 정산액은 지갑이 `Number.MAX_SAFE_INTEGER` 를 넘지 않도록 자른다. `finishRun` 의 수량은 소수면 내림, 음수·비정상·안전 정수 초과면 0 으로 정규화한다.
 
 **저장 동시성**: 모든 변경(`setNumber`·`addNumber`·`updateEconomy`·`updateHub`·`save`·`transact`)은 저장소 최신 원문 기준의 읽기-수정-쓰기다. 쓰기 직전에 저장소 원문을 읽어 마지막으로 읽거나 쓴 원문과 다르면(다른 탭의 변경) 먼저 다시 읽고 그 위에 변경을 적용해 `setItem` 을 한 번 한다. 계산이 필요한 변경(강화 구매, 귀환 정산, 출격 선정산, `finishRun`, 디버그 `grantCurrency`)은 `transact` 레시피로 최신 스냅샷에서 계산하며, 레시피 안에서 저장을 다시 바꾸거나 `load()`·`reset()` 을 부르면 Error 다. 같은 키의 window `'storage'` 이벤트(또는 key null)를 받으면 다시 읽고 `onExternalChange` 구독자에게 동기로 알린다(구독자 오류는 console.error 로 격리). 여러 탭이 같은 계정 저장을 공유한다.
@@ -399,11 +401,17 @@ export class GameSession {
 
 ### 3.1 데이터 검증 규칙 (`validateGameData`)
 부팅(`DataManager.get()`)에서 한 번 검사하고, 문제가 있으면 `DataError` 로 멈춘다. 문제는 `경로: 설명` 형식이다.
-검사 순서: ① 구조(필수 키·알 수 없는 키·타입·범위·지원 값·규칙 간 검사) → ② 교차 참조 → ③ 원본 전용 검사(설명용 사본 `weapons[].fireRate`) → ④ ①~③ 이 모두 통과하면 강화 적용 사본을 ①·② 로 다시 검사.
+검사 순서: ① 구조(필수 키·알 수 없는 키·타입·범위·정의 id 의 예약 이름·지원 값·규칙 간 검사) → ② 교차 참조 → ③ 원본 전용 검사(설명용 사본 `weapons[].fireRate`) → ④ ①~③ 이 모두 통과하면 강화 적용 사본을 ①·② 로 다시 검사.
 
-**알 수 없는 키**: 모든 객체는 `src/types/gameData.ts` 에 선언된 키만 허용한다(오타 키도 오류). `hub.economy.saveDefault` 의 키 집합은 {통화 id} ∪ {업그레이드 id} 와 같아야 한다.
+**알 수 없는 키**: 모든 객체는 `src/types/gameData.ts` 에 선언된 키만 허용한다(오타 키도 오류). `hub.economy.saveDefault` 의 키 집합은 {통화 id} ∪ {업그레이드 id} 와 같아야 한다. 검사는 객체의 자기 속성만 본다 — `__proto__`·`constructor`·`toString` 같은 이름도 자기 속성 키로 들어 있으면(`JSON.parse` 는 `"__proto__"` 도 자기 속성으로 만든다) 다른 선언되지 않은 키와 똑같이 거부한다. 다만 JSON 을 자바스크립트 객체 리터럴로 옮기는 번들러를 거치면 — 동봉 JSON 을 읽는 Vite 의 JSON import 가 그렇다(최상위 섹션의 JSON 이 10,000자를 넘지 않을 때이고, 지금 동봉 JSON 은 모든 섹션이 해당한다) — 섹션 안에 적은 `"__proto__": 값` 키는 검증 전에 자기 속성에서 사라진다(값이 객체면 그 객체의 프로토타입이 된다). 검증과 `DataManager` 의 깊은 복사(`structuredClone`)가 모두 자기 속성만 다루므로 게임 동작은 달라지지 않지만, 그렇게 적은 키는 '알 수 없는 키' 오류로 잡히지 않는다.
 
-**지원 값 고정**: 아래 값은 현재 구현이 표에 적은 값의 동작만 가진다(읽는 코드가 없거나, 한 값만 가정하거나, 횟수·칸 수처럼 0 과 1 만 서로 다른 동작을 가진다). 다른 값은 `지원하지 않는 값(현재 구현은 X 만 지원): 이유` 오류다(두 값이면 X = `0 또는 1`).
+**정의 id 의 예약 이름**: 정의 id — `meta.id`, `hub.id`, `hub.economy.currency.id`, `characters[].id`·`skill.id`·`mascot.id`, `weapons[].id`, `enemies[].id`, `boss.id`, `boss.patterns[].id`, `dungeon.id`, `upgrades[].id`, `dialogues.<카테고리>[].id` — 는 객체 키로 쓸 수 없는 예약 이름을 받지 않는다. 예약 이름 = SaveManager 가 저장 레코드 키로 거부하는 이름(`UNSAFE_KEYS`: `__proto__`·`prototype`·`constructor`) ∪ `Object.prototype` 이 물려주는 이름(`name in Object.prototype`: `toString`·`toLocaleString`·`valueOf`·`hasOwnProperty`·`isPrototypeOf`·`propertyIsEnumerable`·`__defineGetter__`·`__defineSetter__`·`__lookupGetter__`·`__lookupSetter__` 와 `constructor`·`__proto__`). `proto`·`Constructor`·`tostring`·`toJSON`·`then`·`length`·`name` 처럼 닮은 이름은 받는다. 문제는 그 id 를 정의한 자리 한 건이다(예: `upgrades[1:constructor].id: 객체 키로 쓸 수 없는 예약 이름입니다 — id 는 저장·조회 레코드의 키가 될 수 있어 __proto__·prototype·constructor 와 Object.prototype 이 물려주는 이름(toString·valueOf·hasOwnProperty 등)은 받지 않는다 (받은 값: "constructor")`).
+- 이유: id 는 일반 객체의 키가 된다. 통화·업그레이드 id 는 `saveDefault`·저장 `economy` 의 키이고(업그레이드 id 는 강화 레벨·구매 결과 조회 레코드의 키이기도 하다), 캐릭터 id 는 저장 `hub.hubLineCursors` 의 키다. `UNSAFE_KEYS` 의 이름이면 SaveManager 가 `RangeError` 를 던지고(통화·업그레이드 id 는 생성자, 캐릭터 id 는 허브 대사 커서 쓰기), `Object.prototype` 이 물려주는 이름이면 레코드에 그 키가 없어도 `record[id]` 가 상속 속성을 돌려줘 "없으면 기본값"(`record[id] ?? 기본값`) 조회가 틀어진다. 저장에 쓰이지 않는 id(무기·적·보스 패턴 등)에도 같은 규칙을 적용해 어떤 id 든 객체 키로 안전하게 쓸 수 있게 한다.
+- 한 기준: 검증기는 SaveManager 가 내보낸 `UNSAFE_KEYS` 를 그대로 가져다 쓰고 기준은 그보다 넓다. 그래서 부팅 검증을 통과한 데이터는 SaveManager 가 거부하지 않는다(§3 '값 규칙').
+- 저장 레코드의 키가 되는 문자열과 검사: `economy` 의 키 = 통화 id·업그레이드 id(이 규칙 + `saveDefault` 키 집합 검사), `hub.hubLineCursors` 의 키 = 캐릭터 id(이 규칙), `hub.dialogueCursors` 의 키 = 대사 카테고리(데이터 문자열이 아니라 코드의 고정 목록 `DIALOGUE_CATEGORIES` 이고, `dialogues` 의 키는 '알 수 없는 키' 검사가 그 목록으로 묶는다). `lastKeeperId`·`lastSelectedId`·`pendingReturn` 의 id 는 키가 아니라 값이다.
+- 참조(`hub.selectableIds`, `startingWeaponId`, 루팅 풀의 `id`, `normalRosters`, `dungeon.bossId`, `boss.cycle`, 대사의 `speakerId`·`when.characterId`)에는 이 규칙을 따로 적용하지 않는다. 정의되지 않은 이름을 가리키면 교차 참조 검사가 `존재하지 않는 … id` 로 보고하므로 같은 원인을 두 번 보고하지 않는다. 예약 이름 id 에는 `hub.economy.saveDefault: … 키가 없습니다` 도 덧붙이지 않는다(위의 번들러 경로에서는 `"__proto__"` 키를 적어 두어도 없다고 보이기 때문이다).
+
+**지원 값 고정**: 아래 값은 현재 구현이 표에 적은 값의 동작만 가진다(읽는 코드가 없거나, 한 값만 가정하거나, 횟수·칸 수처럼 0 과 1 만 서로 다른 동작을 가지거나, 화면이 감당하는 범위가 정해져 있다). 다른 값은 `지원하지 않는 값(현재 구현은 X 만 지원): 이유` 오류다(두 값이면 X = `0 또는 1`, 범위면 X = `0~10`).
 
 | 경로 | 지원 값 | 이유 |
 |---|---|---|
@@ -425,6 +433,7 @@ export class GameSession {
 | line 공격 `anglesDeg` | [0] | 탄은 fan 과 같이 `anglesDeg` 항목마다 나가지만 line 의 예고선(`aimLine`)은 조준 방향 한 줄만 그린다 — 각도 오프셋·여러 갈래는 갈래마다 예고선(`fanRays`)을 그리는 kind `fan` 을 쓴다 |
 | `boss.baseMovePxS` | 0 | 보스는 돌진 패턴으로만 이동 |
 | `dungeon.returnAllowed`, `dungeon.killAllForClear` | false, true | 되돌아가는 문 없음, 모든 적 처치로만 정리 |
+| `dungeon.normalCountOptions` 의 각 값 | 0~10 정수 (`MAX_NORMAL_ROOMS` = 10) | HUD 상단 바는 방마다 진행 핍을 하나씩 그리고 보스 방에서는 그 옆에 보스 HP 바를 둔다 — 일반 방이 10개를 넘으면 보스 바가 좁아져 이름·HP 글자가 넘친다. 게임 수치가 아니라 HUD 가 감당하는 구현 지원 범위다(근거는 아래 '일반 방 수 상한') |
 | `dungeon.zone` | 1 | 구역 번호를 읽는 코드가 없어(진행·표시 모두) 다른 값은 조용히 무시된다 — MVP 던전은 1구역 하나뿐. 값을 열어 두면 바꿔도 아무 일이 없으므로 고정하고, 구역 진행·표시를 구현할 때 함께 연다 |
 | `dungeon.loot.maxLootWeapons` | 0 또는 1 | 루팅 무기 슬롯 1칸(1) 또는 슬롯 없음(0: 바닥 무기를 집을 수 없다 — 상호작용 안내·강조·장착이 없고 문 상호작용을 막지 않는다. 드롭은 `normalDropChance`·`treasureDropChance` 대로 일어나므로 바닥 무기를 없애려면 드롭 확률도 0). 2칸 이상은 미구현 |
 | `dungeon.loot.starterLocked` / `manualSwitch` | true / false | 기본 무기 고정, 수동 전환 없음 |
@@ -445,7 +454,8 @@ export class GameSession {
 - 움직이는 적(`movePxS > 0`)은 `maxPx − minPx ≥ movePxS / tickHz` (좁으면 밴드를 건너뛰며 공격하지 못한다).
 - `saveDefault[업그레이드 id] === shop.levelStart` (새 저장의 처음 레벨), 그리고 `≤ upgrades[].maxLevel`.
 - 0 이상 안전 정수(`Number.isSafeInteger`, 2^53 − 1 = 9007199254740991 이하): 저장·정산에서 정수로 쌓이는 수량 — `upgrades[].costs` 각 값, `upgrades[].maxLevel`, `hub.economy.saveDefault` 의 모든 값(통화·업그레이드 레벨), `hub.economy.shop.levelStart`, 보상 금액 `hub.economy.reward.start`·`normalClear`·`bossClear`·`treasure`·`perKill`. 2^53·1e21 처럼 `Number.isInteger` 로는 정수지만 안전 정수가 아닌 값도 `안전 정수 상한(…) 이하여야 합니다` 로 거부한다. 소비자 기준과 같다: SaveManager 는 saveDefault 위반을 생성자 `RangeError` 로, Economy(`getNextUpgradeCost`)는 그런 비용을 구매 불가(`noCost`)로, GameSession 은 안전 정수를 넘는 런 결과를 0 으로 다룬다 — 부팅 검증에서 먼저 `DataError` 로 거부한다. 보존율 `deathRetention`·`clearRetention` 은 정산 때 곱한 뒤 내림하는 비율이라 0 이상 실수다.
-- 한 런 보상 누계 상한(`hub.economy.reward`): 시뮬레이션은 보상 금액을 런 동안 그대로 더하므로(start 로 시작, 보물 방 입장 treasure, 전투 방 정리 normalClear/bossClear, 적·보스 처치 perKill) `start + treasure × 보물 방 수 + bossClear × 보스 방 수 + normalClear × N + perKill × (일반 방 N개의 로스터 적 수 + 보스 방 수)` 가 2^53 − 1 이하여야 한다. N = `normalCountOptions` 의 최댓값(가중치와 무관), 일반 방 i 의 로스터 = `normalRosters[i % 개수]`, 보물·보스 방 수 = `dungeon.order` 의 토큰 수. 강화 적용 사본에도 적용되므로 보상 금액 강화의 최대 레벨도 이 상한으로 확인된다.
+- 일반 방 수 상한: `dungeon.normalCountOptions` 의 각 값은 0 이상 `MAX_NORMAL_ROOMS`(= 10, `src/systems/DataManager.ts`) 이하 정수여야 한다. 게임 수치가 아니라 HUD 가 감당하는 구현 지원 범위다. 방은 `dungeon.order` 를 펼친 것이라 일반 방 N개면 최대 N + 3개(시작·보물·보스 + 일반 N, `order` 는 토큰 중복을 받지 않는다)이고, HUD 상단 바는 방마다 진행 핍을 하나씩 그리며 보스 방에서는 핍 줄과 보스 HP 바가 진행 영역을 나눠 쓴다. 디자인 해상도 1280×720(동봉 `roomSizePx` 480×288)에서 `src/ui/ui.css` 치수로 계산하고 브라우저에서 잰 값: 진행 영역 680px(상단 바 안쪽 1232 − 방 이름 블록 320 − 획득 조각 블록 200 − 간격 16 × 2), 보스 방의 핍 줄 84 + 28N px(핍 22 × (N + 2) + 보스 핍 28 + 핍 사이 6 × (N + 2)), 보스 바 582 − 28N px(680 − 간격 14 − 핍 줄), 바 머리줄 안쪽 = 보스 바 − 24px. 동봉 데이터의 머리줄(보스 이름 106 + 페이즈 칩 60 + HP 글자 `600 / 600` 64 + 간격 16)에는 246px 가 필요하다 — N = 10 이면 278px(여유 32), N = 11 이면 250px(여유 4), N = 12 면 222px 라 HP 글자가 바 밖으로 24px 넘치고, N ≥ 13 이면 넘친 글자가 획득 조각 블록 자리까지 들어간다. 보스 방이 아닌 방의 핍 줄(100 + 36N px)은 N = 16(676px)까지 들어가고 17(712px)부터 넘친다. 그래서 조금 더 긴 보스 이름에도 여유가 남는 10 이 상한이다(방은 모두 13개 이하). 0 은 받는다(일반 방 없이 시작 → 보물 → 보스). 정수가 아니면 `정수여야 합니다`, 음수면 `0 이상이어야 합니다`, 10 을 넘으면 — 1e9, 2^53·1e21 처럼 안전 정수가 아닌 값도 — `dungeon.normalCountOptions[i]: 지원하지 않는 값(현재 구현은 0~10 만 지원): HUD 상단 바는 … (받은 값: 11)` 한 건으로 거부한다. 강화 적용 사본에도 적용된다(`dungeon.normalCountOptions.*` 를 올리는 강화가 상한을 넘기면 그 레벨에서 거부). 이 상한으로 `planDungeon` 이 만드는 방 수도 작게 묶여 1e9 같은 값으로 런 시작이 멈추지 않는다. 위 치수 계산은 `tests/data.roomCount.test.ts` 가 `ui.css`·`src/config/layout.ts` 에서 다시 계산해 확인한다(머리줄에 필요한 246px 는 브라우저에서 잰 값이다). 상한은 동봉 방 크기 기준이다 — 디자인 해상도의 폭은 `roomSizePx[0] × 2 + 320`(`src/config/layout.ts`)이라 방 폭 W 에서 진행 영역은 2W − 280px 이고, `roomSizePx` 를 줄이면 같은 N 에서도 보스 바가 좁아진다(방 폭 440 으로 재면 진행 영역 600px, N = 10 에서 보스 바 222px·머리줄 안쪽 198px 라 HP 글자가 넘친다. N = 4 는 보스 바 390px 로 들어간다). 검증은 방 크기와 일반 방 수의 조합을 따로 보지 않는다.
+- 한 런 보상 누계 상한(`hub.economy.reward`): 시뮬레이션은 보상 금액을 런 동안 그대로 더하므로(start 로 시작, 보물 방 입장 treasure, 전투 방 정리 normalClear/bossClear, 적·보스 처치 perKill) `start + treasure × 보물 방 수 + bossClear × 보스 방 수 + normalClear × N + perKill × (일반 방 N개의 로스터 적 수 + 보스 방 수)` 가 2^53 − 1 이하여야 한다. N = `normalCountOptions` 의 최댓값(가중치와 무관), 일반 방 i 의 로스터 = `normalRosters[i % 개수]`, 보물·보스 방 수 = `dungeon.order` 의 토큰 수. 강화 적용 사본에도 적용되므로 보상 금액 강화의 최대 레벨도 이 상한으로 확인된다. 보상 금액이나 일반 방 수가 구조 검사에서 이미 거부된 데이터(예: 지원 범위를 넘는 `normalCountOptions`)에는 이 검사를 하지 않는다 — 같은 원인을 넘친 누계로 한 번 더 보고하지 않는다.
 - `weapons[].fireRate` 는 `1000 / intervalMs` 와 같아야 한다(오차 0.005) — 원본 데이터에만 적용하는 원본 전용 검사다. `fireRate` 는 런타임이 읽지 않는 설명용 사본이고 공격 간격은 `intervalMs` 로만 정해진다. 업그레이드(mode add)는 실제 값만 바꾸고 사본은 그대로 두므로 강화 적용 사본에는 이 검사를 하지 않는다 — 강화로 바뀐 공격 간격은 `fireRate` 에 반영되지 않는다(1000 / intervalMs 는 레벨에 선형이 아니어서 fireRate 강화로 맞출 수도 없다). 예: `weapons.*.intervalMs` 를 레벨마다 −20 하는 강화는 통과하고, `intervalMs` 를 0 이하로 만드는 강화는 사본 검사에서 `upgrades[i:id] Lv n 적용 후 weapons[j:id].intervalMs: 0보다 커야 합니다 …` 로 거부된다.
 - 강화 적용 사본: 위 검사(구조·교차·원본 전용)가 모두 통과하면 `buildRunData` 로 업그레이드마다 단독 Lv 1..maxLevel(다른 업그레이드 Lv 0), 이어서 전부 maxLevel 을 적용한 사본을 구조·교차 검사로 다시 확인한다(원본 전용 검사는 하지 않는다). 음수 `shieldDelayMs`, 0 이하 HP·`intervalMs`, 소수 보상 금액, 한 런 보상 상한 초과 같은 강화 결과를 부팅 때 잡는다. 문제는 `upgrades[1:mirror_polish] Lv 4 적용 후 meta.rules.damage.shieldDelayMs: …` 처럼 조합을 앞에 붙여 보고한다(업그레이드별 첫 실패 레벨만). 같은 값을 반대 부호로 바꾸는 중간 조합은 따로 확인하지 않는다.
 
@@ -502,8 +512,9 @@ export const INPUT_ACTIONS: readonly InputAction[];
 export interface InputBindings { codes: Record<InputAction, string[]>; mouseAttack: boolean }  // codes 첫 항목 = 기본 키
 export interface InputManagerOptions { pointerTarget?: HTMLElement | null }                   // 마우스 공격을 받을 요소(캔버스)
 export function buildBindings(rules: Rules): InputBindings;  // defaultKeys + 보조(Space·마우스 좌클릭=공격, ShiftLeft/ShiftRight=스킬)
-export function keyLabel(code: string): string;  // 'KeyJ'→'J', 'Digit1'→'1', 'Numpad1'→'Num1', 'ShiftLeft'→'Shift', 'Enter'·'NumpadEnter'→'Enter',
-                                                 // 'Escape'→'Esc', 화살표→'←'·'↑'·'→'·'↓', 그 밖(F1·NumpadAdd 등)은 코드 그대로
+export function keyLabel(code: string): string;  // 'KeyJ'→'J', 'Digit1'→'1', 'ShiftLeft'→'Shift', 'Enter'→'Enter', 'Escape'→'Esc', 화살표→'←'·'↑'·'→'·'↓',
+                                                 // 숫자패드는 'Num' 을 붙인다: 'Numpad1'→'Num1', 'NumpadAdd'→'Num+', 'NumpadSubtract'→'Num-', 'NumpadMultiply'→'Num*',
+                                                 // 'NumpadDivide'→'Num/', 'NumpadDecimal'→'Num.', 'NumpadEnter'→'NumEnter'. 표에 없는 코드(F1 등 허용 목록 밖)는 코드 그대로
 export function isEditableTarget(target: EventTarget | null): boolean;  // input·textarea·select·contenteditable 이면 게임 입력 아님
 export class InputManager {
   constructor(rules: Rules, opts?: InputManagerOptions);
@@ -553,6 +564,7 @@ export function snapPixelScale(desiredPx: number, texturePx: number, zoom: numbe
 ```
 - 키보드는 DOM `keydown/keyup` 의 `event.code` 로 처리(Phaser 키보드 미사용, window 버블 단계), `event.repeat` 는 엣지로 치지 않음, 바인딩된 게임 키만 preventDefault, Ctrl·Meta·Alt 조합과 편집 가능한 요소(`isEditableTarget`)의 키는 무시, 창 blur·문서 숨김 시 reset.
 - 마우스 좌클릭은 `pointerTarget`(캔버스) 의 pointerdown/up.
+- 키 라벨(`keyLabel`): `defaultKeys` 로 쓸 수 있는 키(§3.1 허용 목록)는 모두 라벨이 있다. 숫자패드 키는 본체의 같은 글자 키와 구분되게 `Num` 으로 시작하고(숫자패드 Enter = `NumEnter`, 본체 Enter = `Enter`), 코드 이름이 그대로 라벨인 허용 키는 Enter·Space 뿐이다. 서로 다른 허용 키의 라벨은 겹치지 않는다 — 예외는 ShiftLeft·ShiftRight(둘 다 `Shift`)이고, 둘은 InputManager 가 스킬 보조 키로 늘 함께 묶으며 다른 동작의 키로는 검증이 거부한다(§3.1). 표에 없는 코드는 그대로 돌려주며, 표의 자기 속성만 보므로 `constructor` 같은 이름에도 문자열을 돌려준다. 허브 키캡(§7), 던전의 하단 키 안내·상호작용 안내·스킬 키캡·월드 상호작용 힌트, 결과 화면 키캡이 모두 이 라벨을 쓴다(`tests/systems.keyLabel.test.ts`).
 - 던전 카메라: `cameras.main.setViewport(world.x, world.y, world.width, world.height).setZoom(world.zoom).centerOn(roomW/2, roomH/2)`, `pixelArt:true`. 월드 뷰포트가 방과 같은 크기라 방 밖은 화면 밖이다.
 - 안전 영역(`roomSafeArea`, `RoomLayer.safeArea`) = 방 사각형 − 위쪽 벽 앞단(`WALL_FRONT_LIP_PX`, 타일보다 높지 않게). 적 HP 바·마스코트·상호작용 힌트는 이 안으로 들인다.
 - 위쪽 벽 앞단: RoomLayer 가 위쪽 가장자리 줄과 같은 텍스처(테두리, 위 벽이 물 띠인 방은 물)의 윗부분 `WALL_FRONT_LIP_PX` 를 `DEPTH.wallFront`(모든 엔티티 앞, HP 바·연출 뒤)에 한 번 더 그려 위 벽에 붙은 머리를 가린다. 위 벽에 출구 문이 있으면 문 폭만큼 비운다. 좌우·아래 벽은 그대로.
@@ -615,7 +627,7 @@ export class PortraitFrame {
   setAccent(accent: string): void; setHint(text: string): void; destroy(): void;
 }
 // src/ui/HubView.ts
-export interface HubKeyCaps {   // 키캡 라벨 (빈 배열 = 그 자리에 키캡 없음)
+export interface HubKeyCaps {   // 키캡 라벨 (빈 배열 = 그 자리에 키캡 없음). 씬이 hubKeyCaps(buildHubKeyMap(rules), keyLabel) 로 만든다 — 규칙은 §7 '키캡'
   selectPrev: readonly string[]; selectNext: readonly string[]; talk: readonly string[]; openShop: readonly string[];
   closeShop: readonly string[]; shopPrev: readonly string[]; shopNext: readonly string[]; buy: readonly string[];
 }
@@ -652,7 +664,7 @@ export class ResultOverlay {
 - LD 포트레이트: 3:4 프레임(이미지 영역 = `width × width·4/3`), `<img>` + `image-rendering: pixelated`. `pixelScale: 'auto'` 는 맞춤 배율이 `PORTRAIT_PIXEL_SCALE.autoIntegerMinFit` 이상일 때만 기기 픽셀 정수 배율(`computePortraitFit` → `snapPortraitFit`, 왼쪽 위를 기기 픽셀 경계에 맞추고 남는 여백은 프레임 배경)로 그리고 `onLayerChange`·transitionend 때 다시 맞춘다. 그 밖은 `object-fit: contain` 으로 꽉 채운다. 허브 384×512(192×256 원본의 2배) = 정수 배율, 결과 화면 192×256(1배) = 꽉 채움.
 - 예외: 던전 HUD 초상화(`HudView` 의 `HUD_PORTRAIT_WIDTH`, 96×128 = 0.5배 축소)는 최근접 축소가 1px 선을 버리므로 `.ss-hud__portrait .ss-portrait__img { image-rendering: auto; }` 로 부드럽게 줄인다. 스킬 컷인(`.ss-cutin__img`, 192×256)은 pixelated.
 - 던전 HUD 영역: 좌 패널 x∈[0, world.x), 우 패널 x∈[world.x+world.width, width), 상단 y∈[0, world.y), 하단 y∈[world.y+world.height, height). HUD 는 월드 영역을 덮지 않는다.
-- 보스 HP 바: 보스가 있으면 상단 바 가운데, 진행 핍 오른쪽(`.ss-hud__progress` 안, 보스가 있는 동안 `.ss-hud.has-boss` 로 핍 간격을 줄인다). 이름·페이즈·HP·2페이즈 임계선(`boss.phase2AtOrBelowHp`)을 보여 준다.
+- 보스 HP 바: 보스가 있으면 상단 바 가운데, 진행 핍 오른쪽(`.ss-hud__progress` 안, 보스가 있는 동안 `.ss-hud.has-boss` 로 핍 간격을 줄인다). 이름·페이즈·HP·2페이즈 임계선(`boss.phase2AtOrBelowHp`)을 보여 준다. 핍 줄과 보스 바가 진행 영역을 나눠 쓰므로 일반 방 수는 `MAX_NORMAL_ROOMS` 까지만 지원한다(§3.1 '일반 방 수 상한').
 - 토스트: 월드 영역 상단 중앙(`--world-y` + 64px)에 쌓인다. 보스 바가 상단 바 안에 있으므로 보스 방도 같은 자리다. DungeonScene 은 `setAvoidRect` 로 플레이어와 겹치는 알림만 흐리게 한다.
 - 스킬 컷인은 비차단(`meta.rules.run.cutInPausesGame` false → pointer-events none, 게임 진행 계속), 지속 `meta.rules.run.skillCutInMs`.
 - 대화 진행: 대화창 클릭 또는 진행 키(타자 중이면 전체 표시, 아니면 다음 줄). 기본 진행 키는 `DIALOGUE_DEFAULT_ADVANCE_CODES` 이고, HubScene 은 `hubDialogueAdvanceCodes(rules)` 로 데이터의 상호작용·공격 키를 더해 넘긴다. 건너뛰기: 버튼 / Escape(`skippable` 일 때). 재생 중에는 window keydown 을 capture 단계에서 가로채 씬 입력과 겹치지 않게 한다(keyup 은 막지 않는다).
@@ -666,20 +678,22 @@ export class ResultOverlay {
 ### HubScene
 - 입장: `applyDefaultSelection()` → `consumePendingReturn()`(귀환 정산 1회) → 정산이 있으면 귀환 배너(`buildReturnBanner`) → 페이드 인 → 입장 대사(`pickHubArrival(arrivalDialogueContext(...))`: 귀환이면 이번 런 출격자의 `return` 대사, 아니면 현재 선택의 `hubEnter`) → idle. 배너는 idle 이 된 뒤 `HUB_FX.returnBannerHoldMs` 가 지나면 사라진다.
 - idle: 선택(바뀌면 `characterSelect` 대사), 대화(초상화 클릭·대화 키 → 허브 라인 한 줄), 강화 구매(상점 서랍), 저장 초기화(서랍 아래, 확인 창 → 씬 재시작). 대사·연출 중에는 busy(버튼 비활성)이고 키를 처리하지 않는다.
-- 출격: 상호작용 키 또는 출격 버튼 → 선택이 없으면 안내 토스트(`UI_TEXT.departHintNeedSelect`) → 배너 숨김·서랍 닫기 → `beforeDeparture` 대사 → 페이드 아웃 → `startRun()` → DungeonScene(`{ launch }`). `startRun` 이 실패하면 콘솔 오류 후 idle 로 돌아온다.
+- 출격: 상호작용 키 또는 출격 버튼 → 배너 숨김·서랍 닫기 → `beforeDeparture` 대사 → 페이드 아웃 → `startRun()` → DungeonScene(`{ launch }`). 선택한 캐릭터가 없으면 출격하지 않는다 — 출격 버튼은 비활성이고(`HubViewState.canDepart` false), 상호작용 키는 안내 토스트(`UI_TEXT.departHintNeedSelect`)만 띄운다. `startRun` 이 실패하면 콘솔 오류 후 idle 로 돌아온다.
 - 키보드: window keydown 버블 단계. Ctrl·Meta·Alt 조합, 편집 가능한 요소(`isEditableTarget`), `event.repeat` 는 무시하고 허브 키만 preventDefault 한다. 배치는 `buildHubKeyMap(rules)` = 데이터 키 먼저 + `HUB_AUX_KEYS`.
   - 서랍 닫힘: 이동 왼쪽/오른쪽 키·←/→ = 이전/다음 캐릭터(끝에서 멈춤), 공격 키 = 선택한 캐릭터와 대화, 상호작용 키 = 출격, Q = 서랍 열기.
   - 서랍 열림: 이동 위/아래 키·↑/↓ = 항목 고르기(순환), 상호작용 키·Enter·NumpadEnter = 고른 항목 강화(출격하지 않는다), Q·Esc = 닫기. 선택·대화 키는 그대로 받는다.
+  - 키캡: `hubKeyCaps(map, keyLabel)` 이 동작마다 그 배치에 묶인 키의 라벨을 만든다(선택·대화·서랍 열기 = 닫힌 배치, 닫기·고르기·구매 = 열린 배치. 출격 키캡은 `keyLabel(defaultKeys.interact)`). 같은 라벨은 한 번만 넣고, 묶음 표 `HUB_KEYCAP_TWINS`(`HubKeycapTwin { primary, twins }` — 대표 키 Enter, 짝 NumpadEnter)의 짝 키는 대표 키가 같은 동작에 함께 묶여 있을 때만 키캡을 생략한다. 동봉 데이터의 구매 키캡은 E·Enter 이고, 데이터 키가 본체 Enter 를 가져가면 남은 짝이 자기 라벨로 보인다(`attack` = Enter → 구매 E·NumEnter / 대화 Enter, `attack` = NumpadEnter → 구매 E·Enter / 대화 NumEnter). 불변식: 키캡에 보이는 라벨의 키를 누르면 그 배치에서 그 동작이 실행된다 — `tests/systems.keyLabel.test.ts` 가 `defaultKeys` 의 한 칸을 허용 키 전부로 바꿔 본 유효 데이터 전체에서 확인한다. 불변식은 배치별이다: 닫힌 배치의 키캡(선택·서랍 열기)은 서랍이 열린 동안에도 화면에 남으므로, 이동 위/아래 키를 그 보조 키(←/→·Q)와 같게 둔 데이터에서는 서랍이 열린 동안 그 키가 항목 고르기가 된다.
 - 가드(`HUB_INPUT_GUARD`, 연출 값): idle 진입 후 `settleMs` 동안 출격·대화·구매 키를 버린다. 출격 키는 귀환 배너가 사라질 때까지, 그리고 조용한 구간이 지날 때까지 더 기다린다. 선택·서랍 열고 닫기·고르기 키는 idle 이면 바로 받는다.
 - 조용한 구간(`departQuietMs`): idle 에서 누른 출격 키는 버려져도 시각을 기록하고(`pressHubKey`), 직전 기록에서 `departQuietMs` 가 지난 뒤 새로 누른 출격 키만 출격한다. 결과 화면·대사부터 이어진 연타가 가드와 배너가 끝난 뒤에도 출격으로 새지 않게 하기 위해서다(400ms 는 연타 간격의 2.5배를 넘고 반응을 보고 다시 누르는 간격(약 0.5초)보다 짧은 연출 값 — `HUB_INPUT_GUARD` 주석). 대사·연출 중 키, 자동 반복, 서랍이 열렸을 때의 상호작용 키(구매)는 기록하지 않고, 기록은 `create`·SHUTDOWN 에서 지운다. 출격 버튼(마우스)은 가드 없이 바로 출격한다.
-- `data-depart-key`(ready | wait): `departKeyReady`(서랍 닫힘 + 가드·배너·조용한 구간 통과)를 매 프레임과 키 입력·단계 전환 직후 화면 요소에 쓴다. wait 동안 출격 버튼의 키캡을 흐리게 표시한다.
+- `data-depart-key`(ready | wait): 지금 출격 키를 한 번 누르면 출격 절차가 시작되는가. `departKeyReady`(idle + 서랍 닫힘 + 가드·배너·조용한 구간 통과 + 선택한 캐릭터가 있음)를 매 프레임(`update`)과 키 입력·단계 전환 직후 화면 요소에 쓴다. 선택 여부는 `HubKeyState.hasSelectedCharacter`(선택적 필드, 씬이 `session.selectedCharacterId !== null` 로 채운다. 생략하면 선택 여부를 따지지 않는다)로 받고, 표시(`departKeyReady`)만 본다 — 키 해석(`resolveHubKey`·`pressHubKey`)은 보지 않으므로 선택 없이 누른 출격 키도 가드·배너·조용한 구간을 통과하면 출격 요청이 되어 안내 토스트를 띄우고, 누른 시각은 실행 여부와 관계없이 기록된다(곧바로 캐릭터를 골라도 조용한 구간이 지나야 ready). 첫 방문·저장 초기화 직후처럼 선택이 없으면 계속 wait 다. wait 인데 출격 버튼이 활성일 때(가드·배너·조용한 구간·열린 서랍)는 출격 키캡을 흐리게 표시하고(`ui.css` 의 `:not(:disabled)` 규칙), 선택이 없거나 대사·연출 중이면 버튼이 disabled 라 비활성 버튼의 키캡 색으로 보인다.
 - 대사 진행 키: `hubDialogueAdvanceCodes(rules)`(UI 공용 키 + 상호작용·공격 키).
 - 저장: `session.save.onExternalChange` 를 구독해 다른 탭이 저장을 바꾸면 다시 그린다(SHUTDOWN 에서 구독만 해제하고 `dispose` 는 부르지 않는다). 다시 그릴 때마다 `nextSaveNotices(readSaveStatus(save), log)` 로 저장 불가(`canPersist` false)·저장 데이터 복구(`loadIssues`, `backupKey` 가 있으면 백업 안내 문구) 알림을 페이지 세션당 한 번씩 띄운다. 입장 대사를 고르기 전(`arriving`)에는 확인하지 않는다. 디버그 `DEBUG_EVENTS.saveChanged` 에도 다시 그린다.
-- E2E: 허브 화면 요소(`.ss-screen[data-screen="hub"]`)의 `data-phase`(arriving | idle | dialogue | departing | leaving — idle 이 아니면 입력 무시)와 `data-depart-key`.
+- E2E: 허브 화면 요소(`.ss-screen[data-screen="hub"]`)의 `data-phase`(arriving | idle | dialogue | departing | leaving — idle 이 아니면 입력 무시)와 `data-depart-key`. 키로 출격하는 자동화는 캐릭터를 먼저 고르고(한 번도 출격하지 않은 저장 — 첫 방문·저장 초기화 직후 — 은 허브에 들어올 때 선택이 없어 ready 가 오지 않는다) ready 를 기다린 뒤 출격 키를 한 번 누른다. 출격 버튼 클릭은 가드를 거치지 않는다.
 
 ### DungeonScene
 - 고정 60Hz 누산기 루프: 프레임 delta 를 `MAX_FRAME_DELTA_MS` 로 자르고 1000/tickHz ms 마다 1스텝, 프레임당 최대 `MAX_STEPS_PER_FRAME` 스텝(초과 누적은 버림). 디버그 배속은 누산 delta 와 스텝 상한에 함께 곱한다.
 - 스텝 입력 = 자동 조종(`DebugBridge.autopilot`)이면 `autopilotInput(sim)`(`src/sim/autopilot.ts`), 아니면 `InputManager.sample()`. 스텝이 0번인 프레임에서는 `sample()` 을 부르지 않아 짧은 누름이 다음 스텝까지 남는다.
+- 자동 조종(`autopilotInput`)은 상태 없이 `RunSimView` 만 읽는 디버그 조작이다(같은 뷰 → 같은 입력). 전투 중에는 가장 가까운 적(보스 포함)에게 다가가(원거리 무기는 거리 유지) 공격을 유지하고 주기적으로 스킬을 쓴다. 비전투에서는 주울 바닥 무기가 있으면 첫 바닥 무기로, 없으면 문으로 가 상호작용한다. 주울지는 `wantsFloorItem` 이 정한다: `dungeon.loot.equipOnInteract` 가 true 이고 `maxLootWeapons` ≥ 1 일 때만(시뮬레이션이 바닥 무기를 상호작용 대상으로 보는 조건 — `src/sim/rooms.ts` 의 `nearestFloorItem` 과 같다), 그리고 `replaceDestroysOld` 가 false 면 `player.lootWeaponId === null` 일 때만(내려놓은 무기를 다시 집는 교체가 되풀이되지 않게). 그 밖에는 바닥 무기를 두고 문으로 간다. 동봉 데이터에서는 조건이 늘 참이라 떨어진 무기를 줍는다(`tests/sim.autopilot.test.ts`).
 - 스텝 이벤트: `roomEntered` 면 `renderer.buildRoom` → `renderer.handleEvents` → 토스트(`DungeonToastPolicy`)·컷인·런 종료 처리. 매 프레임 `renderer.render` + `hud.update(buildHudState(...))` + `Toasts.setAvoidRect`.
 - 런 종료: `runEnded` → 스텝 중단·입력 비활성 → 그 자리에서 `GameSession.finishRun`(`RunEndRecorder`, 런마다 정확히 1회)으로 결과를 `hub.pendingReturn` 에 저장 → `RESULT_DELAY_MS` 연출(렌더 계속) → ResultOverlay(`buildResultInfo`, 확인 키 `buildResultConfirmKeys`) → 확인 시 HubScene 전환만 한다. 정산은 허브의 `consumePendingReturn` 이 1회 한다. 결과 화면에서 새로고침하거나 탭을 닫아도 기록이 남아 다음 허브 입장에서 정산된다. 결과 화면 중 디버그 재출격·저장 초기화로 씬이 바뀌면 확인 대기는 세대 번호로 무효가 된다.
 - SHUTDOWN: DebugBridge 해제, InputManager·렌더러·DOM 화면·타이머 정리.
@@ -692,9 +706,9 @@ export class ResultOverlay {
 `vitest.config.ts`: `environment: 'node'`, `tests/**/*.test.ts`. 기대값은 가능한 한 데이터에서 계산한다. Phaser·DOM 이 필요한 씬 연결과 CSS 는 원문을 읽어 확인한다(vitest 는 `*.css` 를 `?raw` 로 불러도 빈 문자열을 주므로 CSS 원문은 `node:fs` 로 읽는다).
 
 - 계약·코드 경계: `tests/contracts.test.ts`(틱/시간 변환, 기하, 시드 난수, 레이아웃), `tests/contracts.imports.test.ts`(§0-7, src/ 는 `src/sim/testSupport.ts` 를 import 하지 않음 — 정적 검사).
-- 데이터 검증(§3.1): `tests/data.validation.test.ts`(동봉 JSON, 구조·교차 참조, 지원 값 고정, tickOrder, saveDefault), `tests/data.keys.test.ts`(`defaultKeys` 허용 목록, 허브 보조 키 가림), `tests/data.safeIntegers.test.ts`(0 이상 안전 정수 경계와 소비자 기준 일치, 한 런 보상 누계 상한), `tests/data.supportedValues.test.ts`(0/1 만 지원하는 값의 실제 동작), `tests/data.upgradeCopies.test.ts`(강화 적용 사본 검사).
+- 데이터 검증(§3.1): `tests/data.validation.test.ts`(동봉 JSON, 구조·교차 참조, 지원 값 고정, tickOrder, saveDefault), `tests/data.keys.test.ts`(`defaultKeys` 허용 목록, 허브 보조 키 가림), `tests/data.safeIntegers.test.ts`(0 이상 안전 정수 경계와 소비자 기준 일치, 한 런 보상 누계 상한), `tests/data.supportedValues.test.ts`(0/1 만 지원하는 값의 실제 동작), `tests/data.upgradeCopies.test.ts`(강화 적용 사본 검사), `tests/data.reservedIds.test.ts`(정의 id 의 예약 이름 거부, SaveManager 기준과 직접 비교, 자기 속성 `__proto__` 키 거부), `tests/data.roomCount.test.ts`(일반 방 수 0..`MAX_NORMAL_ROOMS` 경계, 일반 방 0개·상한 런 완주, HUD 치수 산식 감시).
 - 데이터 계층(§3): `tests/data.upgrades.test.ts`(와일드카드 경로, 레벨 클램프, 런 사본), `tests/data.economy.test.ts`(상점 규칙, 귀환 지급액), `tests/data.dialogue.test.ts`(순환 매칭, 귀환 대사 대체, 허브 라인), `tests/data.save.test.ts`(저장 키·기본값, 손상 복구, 저장 실패·대체 저장소, 값 검증), `tests/data.save.sync.test.ts`(여러 탭 읽기-수정-쓰기, storage 이벤트 알림, `transact`, 원본 백업), `tests/data.session.test.ts`(지킴이·기본 선택, 출격, 정산 1회), `tests/data.session.persist.test.ts`(정산 대기 결과 영속, 새로고침 뒤 정산), `tests/systems.hubKeys.test.ts`(hubKeys 모듈 분리, `findHubKeyGaps`).
-- 시뮬레이션(§2): `tests/sim.plan.test.ts`(결정론, 던전 계획, 초기 상태), `tests/sim.player.test.ts`(근접 1회 접촉, 루팅 무기와 MP, 원거리, 전투 밖 자원 동결, 휘두르기 탄 제거), `tests/sim.skill.test.ts`(대시, 펄스 재탐색), `tests/sim.defense.test.ts`(방어막 회복 타이밍, 피격 무적·최고 피해 1건, 강화 반영 런 사본), `tests/sim.enemy.test.ts`(일반 적 AI, 적 정의 수치), `tests/sim.boss.test.ts`(보스 패턴·2페이즈), `tests/sim.room.test.ts`(방 정리·취소, 상호작용 거리, 루팅 추첨 분포, RNG 소비 순서, 런 종료), `tests/sim.tickOrder.test.ts`(단계 순서를 바꾸면 결과가 바뀜), `tests/sim.autopilot.test.ts`(자동 조종 모듈 경계).
+- 시뮬레이션(§2): `tests/sim.plan.test.ts`(결정론, 던전 계획, 초기 상태), `tests/sim.player.test.ts`(근접 1회 접촉, 루팅 무기와 MP, 원거리, 전투 밖 자원 동결, 휘두르기 탄 제거), `tests/sim.skill.test.ts`(대시, 펄스 재탐색), `tests/sim.defense.test.ts`(방어막 회복 타이밍, 피격 무적·최고 피해 1건, 강화 반영 런 사본), `tests/sim.enemy.test.ts`(일반 적 AI, 적 정의 수치), `tests/sim.boss.test.ts`(보스 패턴·2페이즈), `tests/sim.room.test.ts`(방 정리·취소, 상호작용 거리, 루팅 추첨 분포, RNG 소비 순서, 런 종료), `tests/sim.tickOrder.test.ts`(단계 순서를 바꾸면 결과가 바뀜), `tests/sim.autopilot.test.ts`(자동 조종 모듈 경계, `dungeon.loot` 규칙 변형 — `maxLootWeapons` 0·`equipOnInteract` false·`replaceDestroysOld` false — 에서 런 완주).
 - 통합: `tests/integration.runFlow.test.ts`(강화 구매 → 출격 런, 귀환 뒤 루팅 무기 폐기).
-- 뷰 모델·씬(§7): `tests/scene.hubViewModel.test.ts`(허브 화면 상태, 상점, 화자, 귀환 정산), `tests/scene.hubKeys.test.ts`(키 배치, 확정 키 가드, 조용한 구간, 대사 진행 키, HubScene 연결), `tests/scene.hubArrival.test.ts`(입장 대사 문맥, '정리한 전투 방' 라벨, 저장 알림, 다른 탭 변경), `tests/scene.dungeonViewModel.test.ts`(키 안내, HUD, 토스트, 컷인·결과, 결과 확인 키), `tests/scene.dungeonRunEnd.test.ts`(`RunEndRecorder` 1회 기록), `tests/scene.dungeonHudCss.test.ts`(보스 HP 바 위치, 포트레이트 축소·확대 렌더링).
+- 뷰 모델·씬(§7): `tests/scene.hubViewModel.test.ts`(허브 화면 상태, 상점, 화자, 귀환 정산), `tests/scene.hubKeys.test.ts`(키 배치, 키캡 묶음, 확정 키 가드, 조용한 구간, `data-depart-key` 와 선택한 캐릭터, 대사 진행 키, HubScene 연결·출격 키캡 CSS 관계), `tests/systems.keyLabel.test.ts`(허용 키의 표시 라벨 — §5, 허브 키캡 불변식, 던전 키 표시. 허용 키 목록은 `validateGameData` 로 구한다), `tests/scene.hubArrival.test.ts`(입장 대사 문맥, '정리한 전투 방' 라벨, 저장 알림, 다른 탭 변경), `tests/scene.dungeonViewModel.test.ts`(키 안내, HUD, 토스트, 컷인·결과, 결과 확인 키), `tests/scene.dungeonRunEnd.test.ts`(`RunEndRecorder` 1회 기록), `tests/scene.dungeonHudCss.test.ts`(보스 HP 바 위치, 포트레이트 축소·확대 렌더링).
 - 렌더·에셋(§4~§6): `tests/render.renderMath.test.ts`(안전 영역, HP 바, 마스코트, 힌트 자리, 플래시 > 깜박임, 픽셀 배율), `tests/render.portraitFit.test.ts`(LD 포트레이트 정수 배율·꽉 채움·기기 픽셀 경계), `tests/assets.environmentPalette.test.ts`(데이터 색 → 환경 팔레트, PNG 교체 경로), `tests/assets.vfxNames.test.ts`(연출 이름 목록, 모르는 이름 경고).

@@ -2,6 +2,9 @@
  * 허브 키보드 조작(키 → 허브 동작 배치·해석)과 확정 키 입력 가드 — hubViewModel 의 순수 함수.
  * - 확정 키 가드(idle 뒤 settleMs·귀환 정산 배너)와 출격 키 조용한 구간(departQuietMs): 결과 화면·대사부터 이어진
  *   출격 키 연타는 가드·배너가 끝난 뒤에도 출격하지 않고, 손을 멈췄다가 새로 누른 키만 출격한다.
+ * - 키캡 라벨(hubKeyCaps): 본체 Enter 와 숫자패드 Enter 가 한 동작에 함께 묶이면 Enter 키캡 하나, 따로 묶이면 Enter / NumEnter 로
+ *   구분한다 (HUB_KEYCAP_TWINS). 「키캡에 보이는 라벨의 키를 누르면 그 동작이 실행된다」의 전수 확인은 tests/systems.keyLabel.test.ts.
+ * - data-depart-key(departKeyReady)는 선택한 캐릭터가 있을 때만 ready 다 (키 해석 resolveHubKey·pressHubKey 는 선택 여부를 보지 않는다).
  * - 허브 대사 진행 키(대화창 기본 진행 키 + 데이터 상호작용·공격 키)와 HubScene 연결.
  * 기대 키는 데이터(meta.rules.defaultKeys)와 허브 UI 보조 키 상수(HUB_AUX_KEYS)에서 계산한다.
  */
@@ -15,6 +18,7 @@ import type { HubKeyAction, HubKeyBinding, HubKeyState } from '../src/scenes/hub
 import {
   HUB_AUX_KEYS,
   HUB_INPUT_GUARD,
+  HUB_KEYCAP_TWINS,
   buildHubKeyMap,
   departKeyAllowed,
   departKeyQuiet,
@@ -142,9 +146,13 @@ describe('허브 키 배치: 데이터 키 + 허브 UI 보조 키', () => {
     expect(isHubKey(map, 'Space')).toBe(false);
   });
 
-  it('키캡 라벨: 동작별 대체 키를 표시 라벨로 (같은 라벨은 한 번만 — Enter/NumpadEnter)', () => {
+  it('키캡 라벨: 동작별 대체 키를 표시 라벨로 (대표 키와 함께 묶인 짝 키는 대표 키의 키캡 하나로 — Enter/NumpadEnter)', () => {
     const caps = hubKeyCaps(map, keyLabel);
-    const labels = (codes: readonly string[]): string[] => uniq(codes.map(keyLabel));
+    /** 키캡에 보일 라벨: 같은 동작에 대표 키와 함께 묶인 짝 키(HUB_KEYCAP_TWINS)는 대표 키의 키캡이 대신한다 */
+    const labels = (codes: readonly string[]): string[] => {
+      const folded = HUB_KEYCAP_TWINS.filter((pair) => codes.includes(pair.primary)).flatMap((pair) => pair.twins);
+      return uniq(codes.filter((code) => !folded.includes(code)).map(keyLabel));
+    };
     expect(caps).toEqual({
       selectPrev: labels([LEFT, ...HUB_AUX_KEYS.selectPrev]),
       selectNext: labels([RIGHT, ...HUB_AUX_KEYS.selectNext]),
@@ -155,7 +163,54 @@ describe('허브 키 배치: 데이터 키 + 허브 UI 보조 키', () => {
       shopNext: labels([DOWN, ...HUB_AUX_KEYS.shopNext]),
       buy: labels([keys.interact, ...HUB_AUX_KEYS.buy]),
     });
-    expect(caps.buy.filter((label) => label === keyLabel('Enter'))).toHaveLength(1);
+    // 동봉 데이터의 서랍 구매 키캡은 상호작용 키와 Enter 두 개다 (Enter 키캡이 본체·숫자패드 Enter 를 함께 나타낸다)
+    expect(caps.buy).toEqual([keyLabel(keys.interact), keyLabel('Enter')]);
+    expect(hubKeyCodesOf(map.shop, 'buy')).toEqual(uniq([keys.interact, 'Enter', 'NumpadEnter']));
+  });
+
+  it('키캡 라벨: 데이터 키가 본체 Enter 를 가져가면 남은 숫자패드 Enter 는 NumEnter 로, 반대면 Enter 로 보인다', () => {
+    const interactLabel = keyLabel(keys.interact);
+    const enter = keyLabel('Enter');
+    const numEnter = keyLabel('NumpadEnter');
+    expect(numEnter).not.toBe(enter);
+
+    // attack = Enter: 본체 Enter 는 대화, 구매에는 숫자패드 Enter 만 남는다
+    const attackEnter = buildHubKeyMap(withKeys({ attack: 'Enter' }));
+    expect(hubKeyCaps(attackEnter, keyLabel).buy).toEqual([interactLabel, numEnter]);
+    expect(hubKeyCaps(attackEnter, keyLabel).talk).toEqual([enter]);
+    expect(hubKeyActionFor(attackEnter, 'Enter', true)).toBe('talk');
+    expect(hubKeyActionFor(attackEnter, 'NumpadEnter', true)).toBe('buy');
+
+    // attack = NumpadEnter: 숫자패드 Enter 는 대화, 구매에는 본체 Enter 만 남는다
+    const attackNumEnter = buildHubKeyMap(withKeys({ attack: 'NumpadEnter' }));
+    expect(hubKeyCaps(attackNumEnter, keyLabel).buy).toEqual([interactLabel, enter]);
+    expect(hubKeyCaps(attackNumEnter, keyLabel).talk).toEqual([numEnter]);
+    expect(hubKeyActionFor(attackNumEnter, 'Enter', true)).toBe('buy');
+    expect(hubKeyActionFor(attackNumEnter, 'NumpadEnter', true)).toBe('talk');
+
+    // 이동 키가 Enter 여도 같다: move[0](위) = 서랍 항목 고르기, move[1](왼쪽) = 이전 캐릭터
+    const upEnter = hubKeyCaps(buildHubKeyMap(withKeys({ move: ['Enter', LEFT, DOWN, RIGHT] })), keyLabel);
+    expect(upEnter.buy).toEqual([interactLabel, numEnter]);
+    expect(upEnter.shopPrev).toEqual(uniq(['Enter', ...HUB_AUX_KEYS.shopPrev].map(keyLabel)));
+    const leftEnter = hubKeyCaps(buildHubKeyMap(withKeys({ move: [UP, 'Enter', DOWN, RIGHT] })), keyLabel);
+    expect(leftEnter.buy).toEqual([interactLabel, numEnter]);
+    expect(leftEnter.selectPrev).toEqual(uniq(['Enter', ...HUB_AUX_KEYS.selectPrev].map(keyLabel)));
+
+    // 상호작용 키가 Enter 계열이면 구매에는 두 Enter 가 모두 묶여 Enter 키캡 하나다 (순서와 관계없이)
+    for (const interact of ['Enter', 'NumpadEnter']) {
+      const interactMap = buildHubKeyMap(withKeys({ interact }));
+      expect([...hubKeyCodesOf(interactMap.shop, 'buy')].sort()).toEqual(['Enter', 'NumpadEnter']);
+      expect(hubKeyCaps(interactMap, keyLabel).buy, interact).toEqual([enter]);
+      // 서랍이 닫혀 있으면 데이터 키 하나만 출격이다 (출격 키캡 = 그 키의 라벨)
+      expect(hubKeyCodesOf(interactMap.room, 'depart')).toEqual([interact]);
+    }
+  });
+
+  it('키캡 라벨: 묶음 규칙은 라벨 함수와 무관하다 (코드를 그대로 라벨로 써도 짝 키는 대표 키와 함께일 때만 빠진다)', () => {
+    const identity = (code: string): string => code;
+    expect(hubKeyCaps(map, identity).buy).toEqual([keys.interact, 'Enter']);
+    expect(hubKeyCaps(buildHubKeyMap(withKeys({ attack: 'Enter' })), identity).buy).toEqual([keys.interact, 'NumpadEnter']);
+    expect(hubKeyCaps(map, () => '').buy).toEqual([]);
   });
 });
 
@@ -446,6 +501,79 @@ describe('출격 키 조용한 구간 (HUB_INPUT_GUARD.departQuietMs)', () => {
 });
 
 // ---------------------------------------------------------------------------
+// data-depart-key(departKeyReady)와 선택한 캐릭터
+// ---------------------------------------------------------------------------
+
+describe('data-depart-key(departKeyReady)는 선택한 캐릭터가 있을 때만 ready', () => {
+  /** 가드·배너·조용한 구간·서랍 조건의 조합 (선택 여부 필드 없음) */
+  function baseStates(): HubKeyState[] {
+    const out: HubKeyState[] = [];
+    const nows = [IDLE_AT, IDLE_AT + GUARD - 1, IDLE_AT + GUARD, IDLE_AT + GUARD + QUIET, IDLE_AT + 60_000];
+    for (const idleSinceMs of [null, IDLE_AT]) {
+      for (const nowMs of nows) {
+        for (const shopOpen of [false, true]) {
+          for (const returnBannerVisible of [false, true]) {
+            const base: HubKeyState = { idleSinceMs, nowMs, shopOpen, returnBannerVisible };
+            out.push(base);
+            for (const lastDepartKeyAtMs of [null, nowMs - QUIET, nowMs - QUIET + 1, nowMs]) out.push({ ...base, lastDepartKeyAtMs });
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  it('선택한 캐릭터가 없으면(첫 방문·저장 초기화 직후) 다른 조건을 모두 통과해도 ready 가 아니다', () => {
+    const settled = state();
+    expect(departKeyReady({ ...settled, hasSelectedCharacter: true })).toBe(true);
+    expect(departKeyReady({ ...settled, hasSelectedCharacter: false })).toBe(false);
+    // 오래 기다려도, 출격 키 기록이 없어도 선택 전에는 wait 다
+    expect(departKeyReady({ ...settled, nowMs: IDLE_AT + 60_000, lastDepartKeyAtMs: null, hasSelectedCharacter: false })).toBe(false);
+    for (const base of baseStates()) expect(departKeyReady({ ...base, hasSelectedCharacter: false })).toBe(false);
+  });
+
+  it('선택한 캐릭터가 있으면 기존 조건 그대로다 (가드·정산 배너·조용한 구간·닫힌 서랍), 필드를 생략해도 같다', () => {
+    let ready = 0;
+    for (const base of baseStates()) {
+      const expected = resolveHubKey(map, keys.interact, base) === 'depart';
+      // 같은 값을 조건으로 풀어 쓴 것: 서랍이 닫혀 있고 departKeyAllowed(가드·정산 배너·조용한 구간)를 통과
+      const allowed = departKeyAllowed(base.idleSinceMs, base.nowMs, base.returnBannerVisible, GUARD, base.lastDepartKeyAtMs ?? null, QUIET);
+      expect(!base.shopOpen && allowed, JSON.stringify(base)).toBe(expected);
+      expect(departKeyReady(base), JSON.stringify(base)).toBe(expected);
+      expect(departKeyReady({ ...base, hasSelectedCharacter: true }), JSON.stringify(base)).toBe(expected);
+      if (expected) ready += 1;
+    }
+    // 조합에 ready 와 wait 가 모두 들어 있다
+    expect(ready).toBeGreaterThan(0);
+    expect(ready).toBeLessThan(baseStates().length);
+  });
+
+  it('키 해석은 선택 여부를 보지 않는다 — 선택 없이 누른 출격 키도 출격 요청이 되고(씬이 선택 안내를 띄운다) 누른 시각을 남긴다', () => {
+    for (const base of baseStates()) {
+      for (const code of [keys.interact, keys.attack, LEFT, 'KeyQ', 'Enter']) {
+        const expected = pressHubKey(map, code, base);
+        for (const hasSelectedCharacter of [false, true]) {
+          expect(pressHubKey(map, code, { ...base, hasSelectedCharacter })).toEqual(expected);
+          expect(resolveHubKey(map, code, { ...base, hasSelectedCharacter })).toBe(expected.action);
+        }
+      }
+    }
+    const none = state({ hasSelectedCharacter: false });
+    expect(pressHubKey(map, keys.interact, none)).toEqual({ action: 'depart', lastDepartKeyAtMs: none.nowMs });
+  });
+
+  it('선택 없이 누른 출격 키의 기록 때문에, 곧바로 캐릭터를 골라도 조용한 구간이 지나야 ready 가 된다', () => {
+    const pressedAt = IDLE_AT + GUARD;
+    const press = pressHubKey(map, keys.interact, state({ nowMs: pressedAt, hasSelectedCharacter: false }));
+    const after = (elapsedMs: number): HubKeyState =>
+      state({ nowMs: pressedAt + elapsedMs, lastDepartKeyAtMs: press.lastDepartKeyAtMs, hasSelectedCharacter: true });
+    expect(departKeyReady(after(QUIET - 1))).toBe(false);
+    expect(departKeyReady(after(QUIET))).toBe(true);
+    expect(resolveHubKey(map, keys.interact, after(QUIET))).toBe('depart');
+  });
+});
+
+// ---------------------------------------------------------------------------
 // 허브 대사 진행 키와 HubScene 연결
 // ---------------------------------------------------------------------------
 
@@ -477,5 +605,29 @@ describe('HubScene 연결 (씬은 node 환경에서 만들 수 없어 원문으�
     // 기록을 건너뛰는 직접 해석·옛 판정이 없다
     expect(source).not.toMatch(/resolveHubKey\(/);
     expect(source).not.toMatch(/departKeyAllowed\(/);
+  });
+
+  it('data-depart-key 의 선택 여부는 session.selectedCharacterId 로 채우고, 매 프레임(update) 다시 맞춘다', () => {
+    expect(source).toMatch(/hasSelectedCharacter:\s*this\.session\.selectedCharacterId\s*!==\s*null/);
+    expect(source).toMatch(/override update\([^)]*\): void \{[^}]*this\.syncDepartKeyState\(\);/);
+    // 표시는 departKeyReady(keyState) 하나로 정한다 (키 입력과 같은 상태)
+    expect(source).toMatch(/departKeyReady\(this\.keyState\(\w+\)\)\s*\?\s*'ready'\s*:\s*'wait'/);
+  });
+
+  it('출격 키캡: wait 일 때 흐리게 하는 규칙은 활성 버튼에만 걸리고, 선택이 없거나 대사·연출 중이면 버튼이 비활성이라 비활성 키캡 색으로 보인다', () => {
+    const css = fs.readFileSync(new URL('../src/ui/ui.css', import.meta.url), 'utf8');
+    const view = fs.readFileSync(new URL('../src/ui/HubView.ts', import.meta.url), 'utf8');
+    // wait 표시(흐린 키캡)는 누를 수 있는 출격 버튼에만: 가드·정산 배너·조용한 구간·열린 서랍
+    expect(css).toMatch(
+      /\.ss-screen\[data-screen='hub'\]\[data-depart-key='wait'\]\s+\.ss-hub__depart-btn:not\(:disabled\)\s+\.ss-key\s*\{[^}]*opacity:/,
+    );
+    // data-depart-key 로 비활성 버튼의 키캡까지 건드리는 규칙은 없다
+    const departKeyRules = css.match(/[^{}]*\[data-depart-key=[^{}]*\{/g) ?? [];
+    expect(departKeyRules).toHaveLength(1);
+    // 비활성 버튼의 키캡은 따로 색을 준다
+    expect(css).toMatch(/\.ss-btn--primary:disabled\s+\.ss-key\s*\{[^}]*color:/);
+    // 출격 버튼은 선택한 캐릭터가 없거나(canDepart = false — tests/scene.hubViewModel.test.ts) 대사·연출 중(busy)이면 비활성이다
+    expect(view).toMatch(/this\.departBtn\.disabled\s*=\s*state\.busy\s*\|\|\s*!state\.canDepart/);
+    expect(source).toMatch(/busy:\s*this\.phase\s*!==\s*'idle'/);
   });
 });

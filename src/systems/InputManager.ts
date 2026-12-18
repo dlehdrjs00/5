@@ -71,7 +71,13 @@ export function buildBindings(rules: Rules): InputBindings {
   };
 }
 
-/** 특수 키 코드 → 표시 라벨 */
+/**
+ * 특수 키 코드 → 표시 라벨.
+ * - 숫자패드 키는 본체의 같은 글자 키와 구분되게 'Num' 을 앞에 붙인다 (Numpad0~9 → 'Num0'~'Num9' 는 keyLabel 이 만든다):
+ *   연산 키는 'Num+'·'Num-'·'Num*'·'Num/'·'Num.', 숫자패드 Enter 는 'NumEnter' (본체 Enter 는 'Enter').
+ * - 좌우 한 쌍인 수정 키(Shift·Ctrl·Alt·Meta)는 같은 라벨을 쓴다. 데이터 키로 쓸 수 있는 것은 Shift 뿐이고,
+ *   ShiftLeft·ShiftRight 는 스킬 보조 키(AUX_SKILL_CODES)로 늘 함께 묶인다 — 다른 동작의 키로는 쓸 수 없다(DataManager 가 거부).
+ */
 const SPECIAL_KEY_LABELS: Readonly<Record<string, string>> = {
   Space: 'Space',
   ShiftLeft: 'Shift',
@@ -83,7 +89,12 @@ const SPECIAL_KEY_LABELS: Readonly<Record<string, string>> = {
   MetaLeft: 'Meta',
   MetaRight: 'Meta',
   Enter: 'Enter',
-  NumpadEnter: 'Enter',
+  NumpadEnter: 'NumEnter',
+  NumpadAdd: 'Num+',
+  NumpadSubtract: 'Num-',
+  NumpadMultiply: 'Num*',
+  NumpadDivide: 'Num/',
+  NumpadDecimal: 'Num.',
   Escape: 'Esc',
   Tab: 'Tab',
   Backspace: 'Backspace',
@@ -104,14 +115,19 @@ const SPECIAL_KEY_LABELS: Readonly<Record<string, string>> = {
   Backquote: '`',
 };
 
-/** KeyboardEvent.code → 사람이 읽는 키 이름. 'KeyJ'→'J', 'Digit1'→'1', 'ShiftLeft'→'Shift', 'Space'→'Space' */
+/**
+ * KeyboardEvent.code → 사람이 읽는 키 이름.
+ * 'KeyJ'→'J', 'Digit1'→'1', 'Numpad1'→'Num1', 'NumpadAdd'→'Num+', 'NumpadEnter'→'NumEnter', 'ShiftLeft'→'Shift', 'Space'→'Space'.
+ * meta.rules.defaultKeys 로 쓸 수 있는 키(DataManager 허용 목록)는 모두 라벨이 있고, ShiftLeft·ShiftRight 를 빼면 서로 겹치지 않는다
+ * (tests/systems.keyLabel.test.ts).
+ */
 export function keyLabel(code: string): string {
-  const special = SPECIAL_KEY_LABELS[code];
-  if (special !== undefined) return special;
+  // 자체 속성만 본다 ('constructor' 같은 이름이 Object.prototype 의 값을 돌려주지 않게)
+  if (Object.hasOwn(SPECIAL_KEY_LABELS, code)) return SPECIAL_KEY_LABELS[code] ?? code;
   if (/^Key[A-Z]$/.test(code)) return code.slice(3);
   if (/^Digit[0-9]$/.test(code)) return code.slice(5);
   if (/^Numpad[0-9]$/.test(code)) return `Num${code.slice(6)}`;
-  // 그 외(F1 등)는 코드 그대로
+  // 그 외(F1 등 허용 목록 밖의 키)는 코드 그대로
   return code;
 }
 

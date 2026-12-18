@@ -475,6 +475,12 @@ export interface HubKeyState {
    * 관계없이 기록한다 (pressHubKey 결과). 없거나 null 이면 조용한 구간을 따지지 않는다.
    */
   lastDepartKeyAtMs?: number | null;
+  /**
+   * 출격할 캐릭터를 선택해 두었는가 (씬: session.selectedCharacterId !== null). 화면 표시(departKeyReady)만 본다 —
+   * 키 해석(resolveHubKey·pressHubKey)은 보지 않으므로, 선택 없이 누른 출격 키도 그대로 출격 요청이 되어 씬이 선택 안내를
+   * 띄우고 누른 시각도 기록된다. 넘기지 않으면 선택 여부를 따지지 않는다.
+   */
+  hasSelectedCharacter?: boolean;
 }
 
 /**
@@ -543,15 +549,17 @@ export function pressHubKey(
 }
 
 /**
- * 지금 출격 키를 누르면 출격하는가 — 화면 요소 data-depart-key(ready | wait)와 출격 키캡 표시.
- * idle 이고 서랍이 닫혀 있으며 departKeyAllowed(가드·정산 배너·조용한 구간)를 통과할 때 true.
+ * 지금 출격 키를 한 번 누르면 출격 절차가 시작되는가 — 화면 요소 data-depart-key(ready | wait)와 출격 키캡 표시.
+ * idle 이고 서랍이 닫혀 있으며 departKeyAllowed(가드·정산 배너·조용한 구간)를 통과하고, 출격할 캐릭터를 선택해 두었을 때 true.
+ * 선택한 캐릭터가 없으면(state.hasSelectedCharacter = false — 첫 방문·저장 초기화 직후) 출격 키는 선택 안내만 띄우므로 false 다.
+ * hasSelectedCharacter 를 넘기지 않으면 선택 여부는 따지지 않는다 (그때는 resolveHubKey 가 출격으로 해석하는지와 같다).
  */
 export function departKeyReady(
   state: HubKeyState,
   guardMs: number = HUB_INPUT_GUARD.settleMs,
   quietMs: number = HUB_INPUT_GUARD.departQuietMs,
 ): boolean {
-  if (state.shopOpen) return false;
+  if (state.shopOpen || state.hasSelectedCharacter === false) return false;
   return departKeyAllowed(
     state.idleSinceMs,
     state.nowMs,
@@ -585,11 +593,42 @@ export function stepShopFocus(index: number | null, step: -1 | 1, count: number)
   return (index + step + count) % count;
 }
 
-/** 화면 키캡 라벨 (HubView 옵션 keyCaps). labelOf = KeyboardEvent.code → 표시 라벨 (InputManager.keyLabel) */
+/** 키캡 하나로 묶어 보여 주는 키 (HUB_KEYCAP_TWINS 한 줄) */
+export interface HubKeycapTwin {
+  /** 키캡으로 보이는 대표 키 (KeyboardEvent.code) */
+  readonly primary: string;
+  /** 대표 키와 같은 동작에 함께 묶여 있으면 키캡을 따로 그리지 않는 짝 키 */
+  readonly twins: readonly string[];
+}
+
+/**
+ * 키캡 묶음 표 — 대표 키와 같은 뜻으로 읽히는 짝 키 (본체 Enter 와 숫자패드 Enter).
+ * - 한 동작에 대표 키와 짝이 함께 묶여 있으면 대표 키의 키캡 하나만 보인다 (어느 쪽을 눌러도 같은 동작이다.
+ *   예: 서랍 구매 = 상호작용 키·Enter·NumpadEnter → [E]/[Enter]).
+ * - 대표 키가 그 동작에 없으면(데이터 키가 본체 Enter 를 다른 동작으로 가져간 경우) 짝은 자기 라벨로 보인다
+ *   (예: attack = Enter → 구매 [E]/[NumEnter], 대화 [Enter]) — 같은 라벨로 보이면 다른 동작에 묶인 키를 누르게 된다.
+ */
+export const HUB_KEYCAP_TWINS: readonly HubKeycapTwin[] = [{ primary: 'Enter', twins: ['NumpadEnter'] }];
+
+/** 같은 동작에 대표 키가 함께 묶여 있어 대표 키의 키캡으로 갈음하는 짝 키인가 (codes = 그 동작에 묶인 키) */
+function coveredByPrimaryKeycap(code: string, codes: readonly string[]): boolean {
+  return HUB_KEYCAP_TWINS.some((pair) => pair.twins.includes(code) && codes.includes(pair.primary));
+}
+
+/**
+ * 화면 키캡 라벨 (HubView 옵션 keyCaps). labelOf = KeyboardEvent.code → 표시 라벨 (InputManager.keyLabel).
+ * 동작마다 그 배치(선택·대화·서랍 열기 = room, 서랍 닫기·고르기·구매 = shop)에 묶인 키를 라벨로 바꾼다. 같은 라벨은 한 번만 넣고,
+ * 대표 키와 함께 묶인 짝 키(HUB_KEYCAP_TWINS)는 대표 키의 키캡으로 갈음한다.
+ * 불변식: 키캡에 보이는 라벨의 키를 누르면 그 배치에서 그 동작이 실행된다 — 허브에 묶이는 키는 라벨이 서로 다르고(keyLabel),
+ * 묶어 보이는 짝 키는 대표 키와 같은 동작이기 때문이다. tests/systems.keyLabel.test.ts 가 defaultKeys 의 한 칸을 쓸 수 있는 키
+ * 전부로 하나씩 바꿔 가며(검증을 통과하는 데이터 전부) 확인한다.
+ */
 export function hubKeyCaps(map: HubKeyMap, labelOf: (code: string) => string): HubKeyCaps {
   const labels = (layout: readonly HubKeyBinding[], action: HubKeyAction): string[] => {
+    const codes = hubKeyCodesOf(layout, action);
     const out: string[] = [];
-    for (const code of hubKeyCodesOf(layout, action)) {
+    for (const code of codes) {
+      if (coveredByPrimaryKeycap(code, codes)) continue;
       const label = labelOf(code);
       if (label.length > 0 && !out.includes(label)) out.push(label);
     }

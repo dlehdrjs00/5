@@ -2,8 +2,11 @@
  * 디버그 브리지 자동 조종 전용 입력 생성기.
  * DebugBridge.autopilot 이 켜졌을 때(개발 서버 또는 ?debug=1) DungeonScene 이 플레이어 입력 대신 사용한다.
  *
- * - 게임 규칙이 아니라 시연·회귀 확인용 결정론적 조작이다. 같은 뷰 → 같은 입력.
+ * - 게임 규칙이 아니라 시연·회귀 확인용 결정론적 조작이다. 같은 뷰 → 같은 입력 (상태를 따로 기억하지 않는다).
  * - RunSimView(읽기 전용 뷰)만 읽고 시뮬레이션 상태를 바꾸지 않는다 (내부 상태 접근·테스트 보조 모듈 import 금지).
+ * - 바닥 무기는 시뮬레이션이 실제로 장착해 주고 그 장착이 한 번으로 끝날 때만 주우러 간다 (wantsFloorItem:
+ *   dungeon.loot.equipOnInteract·maxLootWeapons·replaceDestroysOld). 그 밖에는 바닥 무기를 두고 문으로 간다 —
+ *   집을 수 없는 무기 앞에 멈춰 서거나 내려놓은 무기를 끝없이 다시 집지 않는다.
  */
 import { EMPTY_INPUT, type Combatant, type InputSnapshot, type RunSimView } from './simTypes';
 
@@ -26,9 +29,22 @@ const AUTOPILOT_TUNING = Object.freeze({
 });
 
 /**
+ * 바닥 무기를 주우러 갈 것인가 — 상호작용 키가 실제로 장착으로 이어지고, 그 장착이 한 번으로 끝날 때만.
+ * - dungeon.loot.equipOnInteract 가 false 이거나 maxLootWeapons 가 1 미만이면 시뮬레이션이 바닥 무기를 상호작용 대상으로
+ *   보지 않는다 (rooms.ts nearestFloorItem 과 같은 조건). 그 앞에 서서 키를 눌러도 아무 일도 일어나지 않는다.
+ * - replaceDestroysOld 가 false 면 바꾼 무기가 집은 자리에 다시 놓인다. 루팅 무기를 든 채로 주우면 내려놓은 무기를 다음
+ *   입력에 다시 집어 교체가 끝나지 않으므로, 루팅 무기가 없을 때만 줍는다.
+ */
+function wantsFloorItem(view: RunSimView): boolean {
+  const loot = view.data.dungeon.loot;
+  if (!loot.equipOnInteract || loot.maxLootWeapons < 1) return false;
+  return loot.replaceDestroysOld || view.player.lootWeaponId === null;
+}
+
+/**
  * 결정론적 자동 조종 입력 (뷰만 보고 결정).
  * 전투 중: 가장 가까운 적에게 접근(근접) / 거리 유지(원거리) + 공격 유지 + 주기적 스킬.
- * 비전투: 바닥 무기 → 문 순서로 이동해 상호작용.
+ * 비전투: 주울 바닥 무기가 있으면(wantsFloorItem) 첫 바닥 무기로, 없으면 문으로 이동해 상호작용.
  */
 export function autopilotInput(view: RunSimView): InputSnapshot {
   const t = AUTOPILOT_TUNING;
@@ -67,7 +83,7 @@ export function autopilotInput(view: RunSimView): InputSnapshot {
     inp.skillPressed = view.tick % t.skillPeriodTicks === 0;
     return inp;
   }
-  const item = view.floorItems[0];
+  const item = wantsFloorItem(view) ? view.floorItems[0] : undefined;
   if (item !== undefined) {
     const d = moveToward(item.x, item.y, t.lootStopPx);
     inp.interactPressed = d <= t.interactReachPx && view.tick % t.interactPeriodTicks === 0;

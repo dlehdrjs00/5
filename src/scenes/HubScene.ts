@@ -34,7 +34,9 @@
  * 디버그: game.events 의 DEBUG_EVENTS.saveChanged(지갑·강화 변경)를 받으면 화면을 다시 그린다.
  * E2E: 허브 화면 요소(.ss-screen[data-screen="hub"])의 data-phase 로 진행 단계를 노출한다
  *      (arriving | idle | dialogue | departing | leaving — idle 이 아니면 입력을 받지 않는다).
- *      data-depart-key(ready | wait)는 상호작용 키 출격을 지금 받는지(가드·정산 배너·조용한 구간·열린 서랍) 알려 준다.
+ *      data-depart-key(ready | wait)는 상호작용 키를 지금 한 번 누르면 출격 절차가 시작되는지 알려 준다 — idle 이고 서랍이 닫혀 있고
+ *      가드·정산 배너·조용한 구간을 지났으며 선택한 캐릭터가 있을 때 ready, 그 밖에는 wait (첫 방문·저장 초기화 직후처럼
+ *      선택이 없으면 출격 키는 선택 안내만 띄우므로 wait).
  *      강화 상점은 평소 닫혀 있다 — .ss-hub__shop-toggle 로 연 뒤 .ss-hub__upgrade[data-upgrade] .ss-hub__buy 를 누른다.
  *
  * 정리: SHUTDOWN(재시작·던전 전환)·DESTROY 에서 DOM 화면·대화창·알림·키 입력·이벤트 구독(저장 외부 변경 포함)을 모두
@@ -367,7 +369,10 @@ export class HubScene extends Phaser.Scene {
     this.syncDepartKeyState();
   };
 
-  /** 키 해석에 쓰는 지금 허브 상태 (키 입력과 data-depart-key 표시가 같은 값을 본다) */
+  /**
+   * 키 해석에 쓰는 지금 허브 상태 (키 입력과 data-depart-key 표시가 같은 값을 본다).
+   * 선택 여부(hasSelectedCharacter)는 표시(departKeyReady)만 본다 — 선택 없이 누른 출격 키는 requestDepart 가 선택 안내로 답한다.
+   */
   private keyState(view: HubView): HubKeyState {
     return {
       idleSinceMs: this.phase === 'idle' ? this.idleSinceMs : null,
@@ -375,6 +380,7 @@ export class HubScene extends Phaser.Scene {
       shopOpen: view.isShopOpen,
       returnBannerVisible: view.isReturnBannerVisible,
       lastDepartKeyAtMs: this.lastDepartKeyAtMs,
+      hasSelectedCharacter: this.session.selectedCharacterId !== null,
     };
   }
 
@@ -429,8 +435,9 @@ export class HubScene extends Phaser.Scene {
   }
 
   /**
-   * 상호작용 키 출격을 지금 받는지 화면 요소 data-depart-key 로 노출한다 (ready | wait, 바뀔 때만 쓴다).
-   * 매 프레임(update)과 키 입력·단계 전환 직후에 맞춘다 — 조용한 구간은 시간이 지나면 저절로 풀리므로 매 프레임 확인한다.
+   * 상호작용 키를 지금 한 번 누르면 출격 절차가 시작되는지 화면 요소 data-depart-key 로 노출한다 (ready | wait, 바뀔 때만 쓴다).
+   * 매 프레임(update)과 키 입력·단계 전환 직후에 맞춘다 — 조용한 구간은 시간이 지나면 저절로 풀리고, 선택한 캐릭터는
+   * 씬 밖(디버그 브리지의 session)에서도 바뀔 수 있으므로 매 프레임 확인한다.
    */
   private syncDepartKeyState(): void {
     const screen = this.screen;

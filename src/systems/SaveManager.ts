@@ -117,6 +117,14 @@ export const SAVE_FORMAT_VERSION = 1;
 /** 복구할 수 없어 버린 저장 원문을 보관하는 키의 접미사 */
 export const SAVE_BACKUP_SUFFIX = '.backup';
 
+/**
+ * 저장 레코드(economy · 대사 커서)의 키로 쓸 수 없는 이름 — 객체 프로토타입을 오염시킬 수 있는 키.
+ * saveDefault 의 키(생성자)나 커서 쓰기의 키면 RangeError 이고, 저장소에서 읽은 커서 키면 그 항목을 지운다.
+ * 부팅 검증(DataManager 의 id 규칙)이 이 집합을 그대로 가져다 통화·업그레이드·캐릭터 id 에서 먼저 거부하므로,
+ * 검증을 통과한 데이터의 id 가 이 이름이어서 여기서 거부되는 일은 없다 — 이쪽의 거부는 2차 방어선이다.
+ */
+export const UNSAFE_KEYS: ReadonlySet<string> = new Set(['__proto__', 'prototype', 'constructor']);
+
 /** meta.id 로부터 저장 키를 만든다 (예: 'sunshower_mvp' → 'sunshower_mvp.save.v1') */
 export function saveKeyFor(metaId: string): string {
   return `${metaId}.save.v${SAVE_FORMAT_VERSION}`;
@@ -155,9 +163,6 @@ export class MemoryStorage implements StorageLike {
 // ---------------------------------------------------------------------------
 // 내부 헬퍼
 // ---------------------------------------------------------------------------
-
-/** 저장소에서 읽은 키 중 객체 프로토타입을 오염시킬 수 있는 키 */
-const UNSAFE_KEYS: ReadonlySet<string> = new Set(['__proto__', 'prototype', 'constructor']);
 
 /** 런 결과의 수량 필드 */
 const RUN_RESULT_COUNT_KEYS = ['shardsEarned', 'roomsCleared', 'roomsTotal'] as const;
