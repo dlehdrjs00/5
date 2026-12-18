@@ -5,12 +5,14 @@
  * - 활성 시간(startTick ≤ tick < endTick) 동안 칼끝 빛이 호를 따라 쓸고 지나가며 옅어진다.
  * - 활성 시간이 아주 짧은 무기(100ms)도 보이도록 끝난 뒤 잠깐(잔상) 페이드한다.
  * - 무기 vfx 이름으로 모양 변형: crossingFans(양쪽에서 교차), jadeRing(360° 회전 고리),
- *   crescentSlash(초승달 띠). 그 밖의 값은 기본 부채꼴.
+ *   crescentSlash(초승달 띠), parasolSweep(기본 부채꼴). 이름 목록은 textureKeys.ts 의 WeaponVfx 를 공유하고,
+ *   목록에 없는 이름은 기본 부채꼴로 그린다 (부팅 때 AssetLoader 가 경고).
  */
 import * as Phaser from 'phaser';
 import type { GameData } from '../types/gameData';
 import type { RunSimView, SwingState } from '../sim/simTypes';
 import { DEG2RAD } from '../sim/geometry';
+import { WeaponVfx } from '../systems/textureKeys';
 import { DEPTH } from './depth';
 import { RENDER_COLORS, hexToNumber, lightenColor } from './colors';
 
@@ -37,17 +39,16 @@ interface SwingRecord {
   endedAtMs: number | null;
 }
 
+/** 근접 무기 vfx 이름 → 휘두르기 모양 */
+const SWING_STYLE_BY_VFX: ReadonlyMap<string, SwingStyle> = new Map<string, SwingStyle>([
+  [WeaponVfx.parasolSweep, 'sweep'],
+  [WeaponVfx.crossingFans, 'crossing'],
+  [WeaponVfx.jadeRing, 'ring'],
+  [WeaponVfx.crescentSlash, 'crescent'],
+]);
+
 function styleForVfx(vfx: string | undefined): SwingStyle {
-  switch (vfx) {
-    case 'crossingFans':
-      return 'crossing';
-    case 'jadeRing':
-      return 'ring';
-    case 'crescentSlash':
-      return 'crescent';
-    default:
-      return 'sweep';
-  }
+  return (vfx !== undefined ? SWING_STYLE_BY_VFX.get(vfx) : undefined) ?? 'sweep';
 }
 
 export class SwingLayer {

@@ -115,8 +115,8 @@ export function keyLabel(code: string): string {
   return code;
 }
 
-/** 텍스트 입력 중인 요소면 게임 입력으로 처리하지 않는다 */
-function isEditableTarget(target: EventTarget | null): boolean {
+/** 텍스트 입력 중인 요소면 게임 입력으로 처리하지 않는다 (허브 키 처리도 같은 기준을 쓴다) */
+export function isEditableTarget(target: EventTarget | null): boolean {
   if (typeof HTMLElement === 'undefined' || !(target instanceof HTMLElement)) return false;
   if (target.isContentEditable) return true;
   const tag = target.tagName;

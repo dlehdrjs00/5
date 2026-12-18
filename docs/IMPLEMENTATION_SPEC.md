@@ -181,7 +181,7 @@ tests/*.test.ts                                          (각 담당: data.*, si
 - 모든 적/보스는 `entryGraceMs` 동안 'grace'(행동 없음, 피격은 가능).
 - 보물 방(treasure): 비전투. `reward.treasure` 적립, `treasureDropChance` → `treasurePool` 가중 추첨 → 바닥 아이템.
 - 시작/보물 방: phase='peaceful', 출구 즉시 개방. 이벤트: `doorUsed`(이전 방에서 나올 때), `roomEntered`, (전투 방) `combatStarted`.
-- 생성자: 계획 생성 → 0번 방 입장 처리 → `roomEntered` 이벤트를 큐에 넣어 **첫 step() 결과에 포함**. 자원은 `fullAtStart` 로 가득(업그레이드 적용 후 최대치, `applyBeforeRefill`). `shardsEarned = reward.start`.
+- 생성자: 계획 생성 → 0번 방 입장 처리 → `roomEntered` 이벤트를 큐에 넣어 **첫 step() 결과에 포함**. 자원은 `fullAtStart` 로 가득(업그레이드 적용 후 최대치, `applyBeforeRefill`; HP 는 목록에 없어도 항상 최대 — §3.1). `shardsEarned = reward.start`.
 
 ### 2.14 바닥 아이템 장착
 - 사거리: 플레이어 중심 ↔ 아이템 거리 `<= loot.interactRangePx`, 가장 가까운 것.
@@ -248,7 +248,7 @@ export function planDungeon(data: GameData, rng: Rng, seed: number): DungeonPlan
 ```ts
 // src/systems/DataManager.ts
 export class DataError extends Error {}
-export function validateGameData(raw: unknown): string[];   // 문제 목록(빈 배열 = 정상). 교차참조까지 검사
+export function validateGameData(raw: unknown): string[];   // 문제 목록(빈 배열 = 정상). 교차참조·강화 적용 사본까지 검사 (§3.1)
 export class DataManager {
   static get(): DataManager;            // JSON import 로 1회 생성(검증 실패 시 DataError)
   constructor(raw: unknown);            // 검증 → deep freeze
@@ -320,6 +320,49 @@ export class GameSession {
 상점: `costIndex: currentLevel` → `costs[level]`, `levelStart` 초기 레벨, `rejectAtMaxLevel`, `requireFunds`, `buyLevelsAtOnce`.
 업그레이드 적용: `applyAt: runStart`, `applyTo: freshRunCopy`, `mode: add` → `value += perLevel × level`. refill 은 시뮬레이션 생성자에서(`applyBeforeRefill`).
 대사: `cycleMatching` — 카테고리별 커서(초기 `indexStart`)부터 순환 탐색해 `when` 의 모든 키가 일치(`allConditions`; characterId ← selectedCharacterId, outcome ← 컨텍스트)하는 첫 항목, 커서 = 그 인덱스+1. 허브 라인은 캐릭터별 커서(초기 `initialDialogueIndex`).
+
+### 3.1 데이터 검증 규칙 (`validateGameData`)
+부팅(`DataManager.get()`)에서 한 번 검사하고, 문제가 있으면 `DataError` 로 멈춘다. 문제는 `경로: 설명` 형식이다.
+
+**알 수 없는 키**: 모든 객체는 `src/types/gameData.ts` 에 선언된 키만 허용한다(오타 키도 오류). `hub.economy.saveDefault` 의 키 집합은 {통화 id} ∪ {업그레이드 id} 와 같아야 한다.
+
+**지원 값 고정**: 아래 값은 현재 구현이 한 가지 동작만 가진다(읽는 코드가 없거나 한 값만 가정). 다른 값은 `지원하지 않는 값(현재 구현은 X 만 지원)` 오류다.
+
+| 경로 | 지원 값 | 이유 |
+|---|---|---|
+| `meta.rules.interiorObstacles` | false | 방 안 장애물 미구현 |
+| `meta.rules.attacks.enemyOwnerDeathCancelsShots` | false | 발사한 적이 죽어도 적 탄은 남는다 |
+| `meta.rules.attacks.allowBodyOverlap` | true | 몸체 밀어내기 미구현 |
+| `meta.rules.damage.critEnabled`, `characters[].stats.critRate` | false, 0 | 치명타 미구현 |
+| `meta.rules.run.cutInPausesGame` | false | 컷인 중에도 진행 |
+| `hub.solo`, `hub.partySize` | true, 1 | 1인 출격만 구현 |
+| `hub.selectableIds` | 정확히 2명 | 선택되지 않은 1명이 지킴이(`keeper: unselectedCharacter`), 허브 2열 배치 |
+| `hub.economy.accountWide` | true | 재화·강화 레벨은 한 저장(계정)에 기록 |
+| `hub.economy.shop.applyBeforeRefill` | true | 강화 적용 후 `fullAtStart` 충전 |
+| `characters[].mascot.cosmeticOnly` / `hasCollision` / `targetable` / `canAttack` | true / false / false / false | 장식용 따라다니기만 구현 |
+| targetPulse 스킬 `maxHitsPerEnemyPerPulse`, `canClearBullets` | 1, false | 펄스는 순간 판정, 탄 제거는 근접 휘두르기·dash 만 |
+| 원거리 무기 `canClearBullets`, 근접 무기 `projectileSpeed` | false, 0 | 같은 이유 / 근접은 투사체 없음 |
+| charge·ground 공격과 보스 패턴의 `erasable` | false | 탄 제거 대상은 line/fan/radial 투사체뿐 |
+| ground 공격 `maxHits`, 보스 ground `maxHitsPerBlast` | 1 | 폭발은 순간 판정 |
+| line 공격 `anglesDeg` | [0] | 한 발·예고선 한 줄 (여러 갈래는 `fan`) |
+| `boss.baseMovePxS` | 0 | 보스는 돌진 패턴으로만 이동 |
+| `dungeon.returnAllowed`, `dungeon.killAllForClear` | false, true | 되돌아가는 문 없음, 모든 적 처치로만 정리 |
+| `dungeon.zone` | 1 | 진행·표시에 쓰지 않는 설명 값, MVP 는 1구역 |
+| `dungeon.loot.starterLocked` / `maxLootWeapons` / `manualSwitch` | true / 1 / false | 기본 무기 고정, 루팅 슬롯 1칸, 수동 전환 없음 |
+| `dungeon.loot.discardFloorItemsOnRoomExit` / `discardEquippedLootOnReturn` | true / true | 방을 나가거나 귀환하면 항상 폐기 |
+| 캐릭터 기본 무기의 `mpCost` | 0 | MP 부족 시 대신 쓰는 무기(`insufficientMp: useStarterForThisAttack`) |
+
+**규칙 간·교차 검사**
+- `run.skillPriorityOverBasic`, `damage.playerAttacksBeforeEnemyDamage` 는 고정하지 않고 `tickOrder` 와의 일치만 본다: true ⇔ `skill` 이 `basic` 보다, `damageEnemies` 가 `damagePlayer` 보다 앞. 실행 순서는 `tickOrder` 로만 정해진다.
+- `defaultKeys`: KeyboardEvent.code 형식만 허용(KeyA~Z, Digit0~9, Numpad0~9, NumpadEnter, Arrow*, Space, Enter, ShiftLeft/Right, 문장부호 키). Ctrl/Alt/Meta(InputManager 가 무시), Escape(대화 건너뛰기·상점 닫기), Tab·F 키는 쓸 수 없다. 동작끼리 같은 키 금지. InputManager 보조 키(Space = 공격, ShiftLeft/Right = 스킬)는 같은 동작의 기본 키로만 쓸 수 있다.
+- 공격 한 주기 > 0: 적 `windupMs + recoveryMs`, 보스 radial `windupMs + 마지막 volleyTimesMs + recoveryMs`, 보스 charge `windupMs + recoveryMs`, 보스 ground `windupPerBlastMs × blasts + gapAfterBlastMs × (blasts − 1) + recoveryMs`. 돌진 `durationMs` 는 벽에 막히면 첫 틱에 끝나므로 넣지 않는다. 0 이면 한 틱 안에서 공격이 상태 전이 상한까지 반복된다.
+- 움직이는 적(`movePxS > 0`)은 `maxPx − minPx ≥ movePxS / tickHz` (좁으면 밴드를 건너뛰며 공격하지 못한다).
+- `saveDefault[업그레이드 id] === shop.levelStart` (새 저장의 처음 레벨).
+- `weapons[].fireRate` 는 `1000 / intervalMs` 와 같아야 한다(오차 0.005). 공격 간격은 `intervalMs` 로만 정해지는 설명용 사본이다.
+- `upgrades[].costs` 는 0 이상의 정수.
+- 강화 적용 사본: 위 검사가 모두 통과하면 `buildRunData` 로 업그레이드마다 단독 Lv 1..maxLevel(다른 업그레이드 Lv 0), 이어서 전부 maxLevel 을 적용한 사본을 같은 검사로 다시 확인한다. 문제는 `upgrades[1:mirror_polish] Lv 4 적용 후 meta.rules.damage.shieldDelayMs: …` 처럼 조합을 앞에 붙여 보고한다(업그레이드별 첫 실패 레벨만). 같은 값을 반대 부호로 바꾸는 중간 조합은 따로 확인하지 않는다.
+
+**해석**: `run.fullAtStart` 에 `hp` 가 없어도 HP 는 항상 최대로 시작한다(HP 0 은 사망). `shield`·`mp` 는 목록에 있을 때만 최대, 없으면 0 으로 시작한다.
 
 ## 4. 에셋 계층 API (assets 담당)
 

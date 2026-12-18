@@ -1,8 +1,12 @@
 /**
- * 테스트·디버그 도구 전용 보조 함수 (게임 코드에서 사용 금지).
+ * 테스트 전용 보조 함수 (게임 코드에서 import 금지).
  * 시나리오 구성을 위해 RunSimulation 의 내부 상태를 직접 조작한다.
+ * src/ 의 다른 파일이 이 모듈을 어떤 형태로도 import 하지 않는다는 계약은 tests/contracts.imports.test.ts 가 검사한다.
+ *
+ * 디버그 브리지 자동 조종 입력(autopilotInput)은 ./autopilot 에 있다.
+ * 기존 테스트의 import 가 그대로 동작하도록 여기서 다시 내보낼 뿐이며, 게임 코드는 ./autopilot 을 직접 import 한다.
  */
-import type { RoomKindKey } from '../types/gameData';
+import type { EnemyDef, GameData, ProjectileAttackDef, RoomKindKey, TickPhase } from '../types/gameData';
 import { allocUid, type ProjectileInternal, type SimState } from './internalTypes';
 import { spawnEnemyBullet } from './projectiles';
 import { createBoss, createEnemy, enterRoom } from './rooms';
@@ -60,60 +64,8 @@ export function snapshotState(view: RunSimView): string {
   });
 }
 
-/**
- * 결정론적 자동 조종 입력 (뷰만 보고 결정).
- * 전투 중: 가장 가까운 적에게 접근(근접) / 거리 유지(원거리) + 공격 유지 + 주기적 스킬.
- * 비전투: 바닥 무기 → 문 순서로 이동해 상호작용.
- */
-export function autopilotInput(view: RunSimView): InputSnapshot {
-  const p = view.player;
-  const inp = makeInput();
-  const moveToward = (tx: number, ty: number, stopDist: number): number => {
-    const dx = tx - p.x;
-    const dy = ty - p.y;
-    const d = Math.hypot(dx, dy);
-    if (d > stopDist) {
-      inp.moveX = dx / d;
-      inp.moveY = dy / d;
-    }
-    return d;
-  };
-  if (view.room.phase === 'combat') {
-    let best: Combatant | null = null;
-    let bestD = Number.POSITIVE_INFINITY;
-    for (const e of view.enemies) {
-      const d = Math.hypot(e.x - p.x, e.y - p.y);
-      if (e.alive && d < bestD) {
-        best = e;
-        bestD = d;
-      }
-    }
-    if (view.boss !== null && view.boss.alive) {
-      const d = Math.hypot(view.boss.x - p.x, view.boss.y - p.y);
-      if (d < bestD) best = view.boss;
-    }
-    if (best !== null) {
-      const weaponId = view.getNextAttackWeaponId();
-      const melee = view.data.weapons.find((w) => w.id === weaponId)?.category === 'melee';
-      moveToward(best.x, best.y, melee ? best.radius + 20 : 150);
-    }
-    inp.attackHeld = true;
-    inp.skillPressed = view.tick % 90 === 0;
-    return inp;
-  }
-  const item = view.floorItems[0];
-  if (item !== undefined) {
-    const d = moveToward(item.x, item.y, 6);
-    inp.interactPressed = d <= 30 && view.tick % 2 === 0;
-    return inp;
-  }
-  const exit = view.room.plan.exit;
-  if (exit !== null) {
-    const d = moveToward(exit.doorPx[0], exit.doorPx[1], 12);
-    inp.interactPressed = d <= 30 && view.tick % 2 === 0;
-  }
-  return inp;
-}
+/** 디버그 브리지 자동 조종 입력 (구현은 ./autopilot — 기존 테스트 import 호환용 재수출) */
+export { autopilotInput } from './autopilot';
 
 /** 내부 상태 접근 */
 export function simState(sim: RunSimulation): SimState {
@@ -227,10 +179,68 @@ export function spawnEnemyBulletForTest(sim: RunSimulation, o: TestBulletOptions
   });
 }
 
+/** 직선/부채꼴 탄을 쏘는 적 정의와 그 공격 (데이터 순서상 첫 번째) */
+export interface ShooterDefForTest {
+  def: EnemyDef;
+  attack: ProjectileAttackDef;
+}
+
+/** 적 탄 시나리오의 수치(속도·사거리·피해·지우기 가능·종류·색)를 가져올 적 — 데이터에 없으면 예외 */
+export function findShooterDefForTest(data: GameData): ShooterDefForTest {
+  for (const def of data.enemies) {
+    const attack = def.attack;
+    if (attack.kind === 'line' || attack.kind === 'fan') return { def, attack };
+  }
+  throw new Error('[testSupport] 직선/부채꼴 탄을 쏘는 적 정의가 없습니다');
+}
+
+/**
+ * 다음 step 의 탄 이동(PRE)에서 플레이어 몸에 닿는 적 탄을 만든다.
+ * 플레이어 기준 fromDeg 방향, 접촉 거리(playerRadiusPx + projectileRadiusPx)보다 반 틱 이동만큼 먼 곳에서 플레이어 쪽으로 날린다.
+ * 탄 수치는 shooter 공격 정의를 따른다.
+ */
+export function spawnIncomingShotForTest(
+  sim: RunSimulation,
+  shooter: ShooterDefForTest,
+  fromDeg = 0,
+  ownerUid = -1,
+): ProjectileInternal {
+  const s = sim.internals();
+  const { def, attack } = shooter;
+  const dist = s.rules.playerRadiusPx + s.rules.attacks.projectileRadiusPx + attack.speedPxS / s.hz / 2;
+  const rad = (fromDeg * Math.PI) / 180;
+  return spawnEnemyBulletForTest(sim, {
+    x: s.player.x + Math.cos(rad) * dist,
+    y: s.player.y + Math.sin(rad) * dist,
+    deg: fromDeg + 180,
+    speedPxS: attack.speedPxS,
+    rangePx: attack.rangePx,
+    damage: attack.damage,
+    erasable: attack.erasable,
+    attackKind: attack.kind,
+    ownerUid,
+    color: def.color,
+  });
+}
+
 /** 바닥 무기를 직접 배치 */
 export function placeFloorItemForTest(sim: RunSimulation, weaponId: string, x: number, y: number): number {
   const s = sim.internals();
   const uid = allocUid(s);
   s.floorItems.push({ uid, weaponId, x, y, source: 'normal' });
   return uid;
+}
+
+/**
+ * tickOrder 에서 phase 를 anchor 바로 앞으로 옮긴 새 배열 (원본은 바꾸지 않는다).
+ * 단계 실행 순서가 데이터를 따르는지 확인하는 테스트에서 런 사본의 meta.rules.tickOrder 에 넣어 쓴다.
+ * 두 단계가 모두 들어 있어야 하며, 같은 단계를 넘기면 예외.
+ */
+export function moveTickPhaseBefore(order: readonly TickPhase[], phase: TickPhase, anchor: TickPhase): TickPhase[] {
+  if (phase === anchor || !order.includes(phase) || !order.includes(anchor)) {
+    throw new Error(`[testSupport] tickOrder 에 서로 다른 단계 '${phase}', '${anchor}' 가 모두 있어야 합니다: ${order.join(',')}`);
+  }
+  const rest = order.filter((p) => p !== phase);
+  const at = rest.indexOf(anchor);
+  return [...rest.slice(0, at), phase, ...rest.slice(at)];
 }

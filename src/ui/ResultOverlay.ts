@@ -1,9 +1,11 @@
 /**
- * 런 결과 모달 — 제목/부제/포트레이트/획득 통화/정리한 방 수/flavor/버튼.
+ * 런 결과 모달 — 제목/부제/포트레이트/획득 통화/정리한 전투 방 수/flavor/버튼.
  *
- * - 버튼 클릭 또는 Enter / E / Space 로 닫히며 show() 의 Promise 가 resolve 된다.
+ * - 버튼 클릭 또는 확인 키로 닫히며 show() 의 Promise 가 resolve 된다.
+ *   기본 확인 키는 UI 공용 키(Enter / NumpadEnter / Space)뿐이다. 게임 동작 키(데이터의 상호작용 키 등)는
+ *   씬이 confirmCodes 로 넘기고, 버튼 키캡 문구도 confirmKeyLabel 로 맞춘다.
  * - 표시 중에는 window keydown 을 capture 단계에서 가로채 씬 입력으로 새지 않게 한다.
- * - 표시 직후 약 400ms 동안은 입력을 무시해, 전투 중 누르던 키(J·E·Space)로 바로 닫히는 오입력을 막는다.
+ * - 표시 직후 약 400ms 동안은 입력을 무시해, 전투 중 누르던 키(공격·상호작용·Space)로 바로 닫히는 오입력을 막는다.
  */
 import type { ResultInfo } from './uiTypes';
 import { PortraitFrame } from './PortraitFrame';
@@ -11,13 +13,16 @@ import { button, cancelFrame, h, keyCap, nextFrame, setStyle, shardIcon } from '
 import { UI_TEXT, formatText } from './strings';
 
 export interface ResultOverlayOptions {
-  /** 확인 키 (KeyboardEvent.code). 기본: Enter, NumpadEnter, Space, KeyE */
+  /** 확인 키 (KeyboardEvent.code). 기본: RESULT_DEFAULT_CONFIRM_CODES (Enter, NumpadEnter, Space) */
   confirmCodes?: readonly string[];
+  /** 확인 버튼 키캡 문구. 기본: UI_TEXT.resultConfirmKey */
+  confirmKeyLabel?: string;
   /** 표시 직후 입력을 무시하는 시간(ms). 기본 400 */
   inputGuardMs?: number;
 }
 
-const DEFAULT_CONFIRM_CODES: readonly string[] = ['Enter', 'NumpadEnter', 'Space', 'KeyE'];
+/** 기본 확인 키 — UI 공용 키만 (게임 동작 키는 씬이 데이터에서 만들어 넘긴다) */
+export const RESULT_DEFAULT_CONFIRM_CODES: readonly string[] = Object.freeze(['Enter', 'NumpadEnter', 'Space']);
 const DEFAULT_INPUT_GUARD_MS = 400;
 /** 획득 통화 숫자 올라가는 연출 */
 const COUNT_UP_DELAY_MS = 220;
@@ -36,6 +41,7 @@ interface ResultSession {
 export class ResultOverlay {
   private readonly root: HTMLElement;
   private readonly confirmCodes: ReadonlySet<string>;
+  private readonly confirmKeyLabel: string;
   private readonly inputGuardMs: number;
   private session: ResultSession | null = null;
   private portrait: PortraitFrame | null = null;
@@ -58,7 +64,8 @@ export class ResultOverlay {
   };
 
   constructor(parent: HTMLElement, opts: ResultOverlayOptions = {}) {
-    this.confirmCodes = new Set(opts.confirmCodes ?? DEFAULT_CONFIRM_CODES);
+    this.confirmCodes = new Set(opts.confirmCodes ?? RESULT_DEFAULT_CONFIRM_CODES);
+    this.confirmKeyLabel = opts.confirmKeyLabel ?? UI_TEXT.resultConfirmKey;
     this.inputGuardMs = Math.max(0, opts.inputGuardMs ?? DEFAULT_INPUT_GUARD_MS);
     this.root = h('div', { className: 'ss-result', attrs: { role: 'dialog', 'aria-modal': 'true' } });
     this.root.hidden = true;
@@ -149,7 +156,7 @@ export class ResultOverlay {
     });
 
     const confirmBtn = button(
-      [h('span', { text: info.buttonLabel }), keyCap(UI_TEXT.resultConfirmKey)],
+      [h('span', { text: info.buttonLabel }), this.confirmKeyLabel !== '' ? keyCap(this.confirmKeyLabel) : null],
       () => {
         const s = this.session;
         if (s && this.inputReady(s)) this.close();

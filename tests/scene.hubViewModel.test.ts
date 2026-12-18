@@ -252,7 +252,8 @@ describe('hubViewModel: 대화 화자 / 귀환 정산', () => {
     expect(banner.line).toBe('소하는 무사히 물거울 찻집으로 돌아왔다');
     expect(banner.granted).toBe(16);
     expect(banner.wallet).toBe('보유 16');
-    expect(banner.rooms).toBe('정리한 방 4 / 5');
+    // 분모는 이번 런의 전투 방 수 — 라벨이 '전투 방' 기준임을 밝힌다
+    expect(banner.rooms).toBe('정리한 전투 방 4 / 5');
     expect(banner.currencyName).toBe(data.hub.economy.currency.name);
     expect(banner.accent).toBe(data.characters.find((c) => c.id === 'soha')?.palette.accent);
 

@@ -5,15 +5,19 @@ import { RunSimulation } from '../src/sim/RunSimulation';
 import type { SimEvent } from '../src/sim/simTypes';
 import { enterRoomForTest, findRoomIndex, makeInput, placeFloorItemForTest, simState } from '../src/sim/testSupport';
 import { keyLabel } from '../src/systems/InputManager';
+import { DIALOGUE_DEFAULT_ADVANCE_CODES } from '../src/ui/DialogueBox';
+import { RESULT_DEFAULT_CONFIRM_CODES } from '../src/ui/ResultOverlay';
 import { UI_TEXT, formatText } from '../src/ui/strings';
 import {
   COMBAT_PROMPT_MS,
   DungeonToastPolicy,
+  RESULT_UI_CONFIRM_CODES,
   TOAST_GATE_MS,
   buildCutInInfo,
   buildHudState,
   buildKeepLine,
   buildKeyHints,
+  buildResultConfirmKeys,
   buildResultInfo,
   buildRunResult,
   countCombatRooms,
@@ -257,6 +261,46 @@ describe('dungeonViewModel: 컷인 / 결과', () => {
     expect(buildKeepLine(none, ctx, 5, 'defeat')).toBe('모은 날씨의 조각은 모두 흩어졌다.');
     // 1 × 0.5 = 0.5 → 내림 0 이면 '모두 흩어짐'
     expect(buildKeepLine(half, ctx, 1, 'defeat')).toBe(formatText(UI_TEXT.resultKeepNone, { currency: '날씨의 조각은' }));
+  });
+});
+
+describe('dungeonViewModel: 결과 화면 확인 키 (UI 공용 키 + 데이터 키)', () => {
+  it('확인 키 = Enter·NumpadEnter·Space + defaultKeys.interact, 키캡은 상호작용 키 라벨', () => {
+    const data = freshData();
+    const interact = data.meta.rules.defaultKeys.interact;
+    const keys = buildResultConfirmKeys(data.meta.rules);
+    expect(keys.codes).toEqual([...RESULT_UI_CONFIRM_CODES, interact]);
+    // 허브 출격 키캡과 같은 기준(데이터 상호작용 키 라벨)
+    expect(keys.keyLabel).toBe(keyLabel(interact));
+  });
+
+  it('상호작용 키를 KeyF 로 바꾼 데이터: F 로 닫히고 E 는 확인 키가 아니며 키캡도 F', () => {
+    const data = freshData();
+    data.meta.rules.defaultKeys.interact = 'KeyF';
+    const keys = buildResultConfirmKeys(data.meta.rules);
+    expect(keys.codes).toContain('KeyF');
+    expect(keys.codes).not.toContain('KeyE');
+    expect(keys.keyLabel).toBe('F');
+  });
+
+  it('상호작용 키가 UI 공용 키와 같으면 중복 없이 한 번만 담는다', () => {
+    const data = freshData();
+    data.meta.rules.defaultKeys.interact = 'Enter';
+    const keys = buildResultConfirmKeys(data.meta.rules);
+    expect(keys.codes).toEqual([...RESULT_UI_CONFIRM_CODES]);
+    expect(keys.keyLabel).toBe(keyLabel('Enter'));
+  });
+
+  it('결과 화면·대화창의 기본 키에는 게임 동작 키(데이터 defaultKeys)가 없고 UI 공용 키만 있다', () => {
+    const uiKeys = ['Enter', 'NumpadEnter', 'Space'];
+    expect([...RESULT_DEFAULT_CONFIRM_CODES].sort()).toEqual([...uiKeys].sort());
+    expect([...DIALOGUE_DEFAULT_ADVANCE_CODES].sort()).toEqual([...uiKeys].sort());
+    expect([...RESULT_UI_CONFIRM_CODES].sort()).toEqual([...uiKeys].sort());
+    const keys = raw.meta.rules.defaultKeys;
+    for (const code of [...keys.move, keys.attack, keys.skill, keys.interact]) {
+      expect(RESULT_DEFAULT_CONFIRM_CODES).not.toContain(code);
+      expect(DIALOGUE_DEFAULT_ADVANCE_CODES).not.toContain(code);
+    }
   });
 });
 

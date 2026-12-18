@@ -11,6 +11,9 @@
  *  - 보스 (boss.<bossId>): 프레임 = sdFramePx × 2 (64×64), 가로 2프레임 [0] idle A, [1] idle B
  *  - 마스코트 (mascot.<mascotId>): 프레임 = sdFramePx ÷ 2 (16×16), 가로 2프레임
  *  - LD 포트레이트 (portrait.<characterId>): 단일 이미지 meta.art.ldPortraitPx (192×256)
+ *
+ * 렌더러가 이름으로 알아보는 연출 이름(WeaponVfx·SkillVfx·SkillClearVfx)도 이 파일에서 한 번만 정의해
+ * 휘두르기 모양·투사체 크기·플레이스홀더 그림 분기·부팅 경고가 같은 목록을 쓴다.
  */
 
 export const TextureKeys = {
@@ -70,3 +73,50 @@ export const SpriteFrames = {
   boss: { count: 2, idle: [0, 1], scaleOfSd: 2 },
   mascot: { count: 2, idle: [0, 1], scaleOfSd: 0.5 },
 } as const;
+
+/**
+ * 렌더러·플레이스홀더가 이름으로 알아보는 연출(vfx) 이름 — 데이터의 weapons[].vfx, characters[].skill.vfx,
+ * 대시 스킬의 skill.clearVfx 값이 여기 있으면 전용 연출로 그린다.
+ * 데이터 값은 자유 문자열이라 새 이름도 로드는 되지만, 목록에 없는 이름은 기본 연출로 그려진다
+ * (휘두르기 = 기본 부채꼴, 투사체 = 8×8 탄, 아이콘 = 무기 분류 기본 모양, 적탄 지우기 = 기본 꽃잎).
+ * 부팅 때 AssetLoader 가 목록에 없는 이름을 console.warn 으로 알린다 (AssetManifest.findUnknownVfxNames).
+ */
+export const WeaponVfx = {
+  /** 장우산 휘두르기 (기본 부채꼴) */
+  parasolSweep: 'parasolSweep',
+  /** 초승달 띠 */
+  crescentSlash: 'crescentSlash',
+  /** 양쪽에서 교차하는 부채 */
+  crossingFans: 'crossingFans',
+  /** 360° 회전 고리 */
+  jadeRing: 'jadeRing',
+  /** 먹물 방울 탄 */
+  inkDroplet: 'inkDroplet',
+  /** 버들 화살 (12×6) */
+  willowArrow: 'willowArrow',
+  /** 종이제비 (10×8) */
+  paperSwallows: 'paperSwallows',
+  /** 무지개 물보라 탄 */
+  rainbowSplash: 'rainbowSplash',
+} as const;
+export type WeaponVfxName = (typeof WeaponVfx)[keyof typeof WeaponVfx];
+
+/** 스킬 연출 이름 (포트레이트 배경 모티프에 쓰인다) */
+export const SkillVfx = {
+  /** 벚꽃잎 자취 → 꽃잎 모티프 */
+  cherryPetalTrail: 'cherryPetalTrail',
+  /** 수국 물빛 파문 → 물방울 고리 모티프 */
+  hydrangeaRipple: 'hydrangeaRipple',
+} as const;
+export type SkillVfxName = (typeof SkillVfx)[keyof typeof SkillVfx];
+
+/** 대시 스킬이 적탄을 지울 때의 연출 이름 (SimEvent bulletErased, by 'dash') */
+export const SkillClearVfx = {
+  /** 지운 탄이 벚꽃잎 다발로 터진다 */
+  cherryPetalBurst: 'cherryPetalBurst',
+} as const;
+export type SkillClearVfxName = (typeof SkillClearVfx)[keyof typeof SkillClearVfx];
+
+export const KNOWN_WEAPON_VFX: readonly string[] = Object.freeze(Object.values(WeaponVfx));
+export const KNOWN_SKILL_VFX: readonly string[] = Object.freeze(Object.values(SkillVfx));
+export const KNOWN_SKILL_CLEAR_VFX: readonly string[] = Object.freeze(Object.values(SkillClearVfx));

@@ -7,19 +7,38 @@
  * 흐름
  *  1. 입장: session.applyDefaultSelection() (첫 방문은 선택 없음 = playerChoice / 이후 직전 지킴이 = previousKeeper)
  *     → session.consumePendingReturn() (귀환 정산 1회, grantAt = returnOnce) → 정산 배너
- *     → dialogue.pickHubArrival(): 귀환이면 return 대사(returnReplacesHubEnter), 아니면 hubEnter 대사(cycleMatching).
- *  2. 대기(idle): 캐릭터 선택(바뀔 때 characterSelect 대사) · 포트레이트 클릭(허브 라인 한 줄, cyclePerCharacter)
+ *     → dialogue.pickHubArrival(arrivalDialogueContext): 귀환이면 이번 런 출격자(정산 결과의 characterId)의
+ *       return 대사(returnReplacesHubEnter), 아니면 현재 선택으로 hubEnter 대사(cycleMatching).
+ *  2. 대기(idle): 캐릭터 선택(바뀔 때 characterSelect 대사) · 대화(초상화 클릭·대화 키 — 허브 라인 한 줄, cyclePerCharacter)
  *     · 강화 구매(강화 상점 서랍 — 성공·재화 부족·최대 강화 알림) · 저장 초기화(서랍 아래, 허브 재시작).
- *  3. 출격: E(meta.rules.defaultKeys.interact) 또는 출격 버튼 → (상점 서랍 닫기) beforeDeparture 대사
+ *  3. 출격: 상호작용 키(meta.rules.defaultKeys.interact) 또는 출격 버튼 → (상점 서랍 닫기) beforeDeparture 대사
  *     → 화면(캔버스·DOM) 어둡게 → session.startRun() → DungeonScene({ launch }).
  *  대사가 재생되는 동안은 busy(버튼 비활성) + 키 입력 차단. 대사가 0줄이면 바로 다음 단계로 넘어간다.
  *
+ * 키보드 — 마우스 없이 모두 조작할 수 있다 (키 배치는 systems/hubKeys, 해석·가드는 hubViewModel 의 순수 함수,
+ * 키캡은 HubView 가 그린다):
+ *  - 서랍 닫힘: 이동 왼쪽/오른쪽 키·←/→ = 이전/다음 캐릭터 선택, 공격 키 = 선택한 캐릭터와 대화,
+ *    상호작용 키 = 출격, Q = 강화 상점 서랍 열기.
+ *  - 서랍 열림: 이동 위/아래 키·↑/↓ = 강화 항목 고르기, 상호작용 키·Enter = 고른 항목 강화(출격하지 않는다),
+ *    Q·Esc = 서랍 닫기. 선택·대화 키는 그대로 받는다.
+ *  - 가드: idle 에 들어온 뒤 HUB_INPUT_GUARD.settleMs 동안 확정 키(출격·대화·구매)를 버리고, 출격 키는 귀환 정산
+ *    배너가 사라질 때까지 더 기다린다 (결과 화면·대사를 넘기던 연타가 곧바로 재출격으로 새지 않게).
+ *  - 조용한 구간: idle 에서 누른 출격 키는 버려져도 시각을 기록하고(pressHubKey), 출격 키는 직전 기록에서
+ *    HUB_INPUT_GUARD.departQuietMs 가 지난 뒤 새로 누른 것만 출격한다 — 가드·배너가 끝난 뒤에도 이어진 연타로는
+ *    출격하지 않는다. 대사·연출 중 키와 자동 반복은 기록하지 않는다. 출격 버튼(마우스)·서랍 안 구매·대화 키는 대상이 아니다.
+ *  - 대사 진행: 대화창 기본 진행 키(Space·Enter·NumpadEnter)에 데이터의 상호작용·공격 키를 더한다 (hubDialogueAdvanceCodes).
+ *  키는 window keydown 을 버블 단계에서 듣는다 — 대사 중에는 대화창이 capture 단계에서 먼저 가로챈다.
+ *
+ * 저장: 다른 탭이 저장을 바꾸면(SaveManager.onExternalChange — 다시 읽은 직후 동기 알림) 화면을 다시 그린다.
+ *       저장할 수 없거나(canPersist = false) 저장 데이터를 복구했으면(loadIssues·backupKey) 페이지 세션당 한 번 알린다.
  * 디버그: game.events 의 DEBUG_EVENTS.saveChanged(지갑·강화 변경)를 받으면 화면을 다시 그린다.
  * E2E: 허브 화면 요소(.ss-screen[data-screen="hub"])의 data-phase 로 진행 단계를 노출한다
  *      (arriving | idle | dialogue | departing | leaving — idle 이 아니면 입력을 받지 않는다).
+ *      data-depart-key(ready | wait)는 상호작용 키 출격을 지금 받는지(가드·정산 배너·조용한 구간·열린 서랍) 알려 준다.
  *      강화 상점은 평소 닫혀 있다 — .ss-hub__shop-toggle 로 연 뒤 .ss-hub__upgrade[data-upgrade] .ss-hub__buy 를 누른다.
  *
- * 정리: SHUTDOWN(재시작·던전 전환)·DESTROY 에서 DOM 화면·대화창·알림·키 입력·이벤트 구독을 모두 해제한다.
+ * 정리: SHUTDOWN(재시작·던전 전환)·DESTROY 에서 DOM 화면·대화창·알림·키 입력·이벤트 구독(저장 외부 변경 포함)을 모두
+ * 해제한다. SaveManager 자체(dispose)는 세션 소유라 건드리지 않는다.
  * 씬 인스턴스는 재시작 때 재사용되므로 create() 가 상태를 새로 만들고, 비동기 후속 처리(대사 종료·페이드)는
  * 세대 번호(generation)로 무효화한다.
  */
@@ -30,21 +49,34 @@ import { DEBUG_EVENTS } from '../systems/DebugBridge';
 import { linesOf } from '../systems/DialogueManager';
 import { GameSession } from '../systems/GameSession';
 import type { ReturnSummary, RunLaunchInfo } from '../systems/GameSession';
-import { InputManager, keyLabel } from '../systems/InputManager';
+import { isEditableTarget, keyLabel } from '../systems/InputManager';
 import { getPortraitDataUrl } from '../systems/TextureBridge';
 import { DialogueBox } from '../ui/DialogueBox';
 import { HubView } from '../ui/HubView';
 import { Toasts } from '../ui/Toasts';
 import { UIRoot } from '../ui/UIRoot';
 import { UI_TEXT } from '../ui/strings';
-import type { HubToast } from './hubViewModel';
+import type { HubKeyAction, HubKeyMap, HubKeyState, HubToast, SaveNoticeLog } from './hubViewModel';
 import {
+  EMPTY_SAVE_NOTICE_LOG,
+  arrivalDialogueContext,
+  buildHubKeyMap,
   buildHubViewState,
   buildReturnBanner,
   buyResultToast,
+  departKeyReady,
+  hubCharacters,
+  hubDialogueAdvanceCodes,
+  hubKeyCaps,
+  isHubKey,
+  nextSaveNotices,
+  pressHubKey,
   readHubSnapshot,
+  readSaveStatus,
   resolveSpeakerInfo,
   speakerHighlightId,
+  stepCharacterSelection,
+  stepShopFocus,
 } from './hubViewModel';
 import type { DungeonSceneData } from './sceneData';
 import { SceneKeys } from './sceneKeys';
@@ -69,27 +101,48 @@ const HUB_FX = {
   returnBannerHoldMs: 2400,
   /** 알림 표시 시간 */
   toastMs: 2600,
+  /** 저장 상태 알림 표시 시간 (놓치지 않게 일반 알림보다 길게) */
+  saveNoticeMs: 5200,
 } as const;
 
-/** 대사 진행 키 — 대화창 기본 진행 키에 데이터의 상호작용·공격 키를 더한다 */
-const DIALOGUE_BASE_ADVANCE_CODES: readonly string[] = ['Space', 'Enter', 'NumpadEnter'];
+/**
+ * 입력 가드 시계 (ms). 키 이벤트가 오는 순간의 실제 경과 시간으로 재도록 performance.now 를 쓴다
+ * (씬 시계 time.now 는 마지막 프레임 시각이라 한 프레임만큼 어긋날 수 있다).
+ */
+function guardClockMs(): number {
+  return performance.now();
+}
 
 export class HubScene extends Phaser.Scene {
+  /** 이번 페이지 세션에 이미 띄운 저장 알림 (씬을 다시 시작해도 유지 — 같은 알림은 한 번만) */
+  private static saveNoticeLog: SaveNoticeLog = EMPTY_SAVE_NOTICE_LOG;
+
   private session!: GameSession;
   private gameData!: Readonly<GameData>;
   private backdrop: HubBackdrop | null = null;
   private view: HubView | null = null;
   private dialogueBox: DialogueBox | null = null;
   private toasts: Toasts | null = null;
-  private keyInput: InputManager | null = null;
   private screen: HTMLElement | null = null;
+  /** 서랍 상태별 키 배치 (입장마다 데이터 키로 새로 만든다) */
+  private keyMap: HubKeyMap | null = null;
   /** 캐릭터 id → 포트레이트 data URL (입장마다 새로 채운다) */
   private readonly portraitUrls = new Map<string, string>();
   private phase: HubPhase = 'arriving';
+  /** 이번 idle 에 들어온 시각 (guardClockMs, idle 이 아니면 null) — 확정 키 가드의 기준 */
+  private idleSinceMs: number | null = null;
+  /** idle 에서 마지막으로 출격 키를 누른 시각 (guardClockMs, 버려진 입력 포함, 입장마다 null) — 조용한 구간의 기준 */
+  private lastDepartKeyAtMs: number | null = null;
+  /** 강화 상점 키보드 커서 (data.upgrades 순서의 위치, 항목이 없으면 null) */
+  private shopFocusIndex: number | null = null;
   /** create / SHUTDOWN 마다 늘어난다 — 지난 입장의 비동기 후속 처리를 무시하기 위한 번호 */
   private generation = 0;
   /** 입장 대사가 끝나면 감출 정산 배너가 떠 있는가 */
   private returnBannerPending = false;
+  /** 화면 요소 data-depart-key 에 마지막으로 쓴 값 (바뀔 때만 쓴다) */
+  private departKeyState = '';
+  /** 다른 탭 저장 변경 구독 해제 */
+  private offExternalChange: (() => void) | null = null;
 
   constructor() {
     super({ key: SceneKeys.Hub });
@@ -98,13 +151,18 @@ export class HubScene extends Phaser.Scene {
   create(): void {
     this.generation += 1;
     this.phase = 'arriving';
+    this.idleSinceMs = null;
+    this.lastDepartKeyAtMs = null;
     this.returnBannerPending = false;
+    this.departKeyState = '';
     this.portraitUrls.clear();
 
     this.session = GameSession.get();
     this.gameData = this.session.data;
     const rules = this.gameData.meta.rules;
     const ui = UIRoot.get();
+    const keyMap = buildHubKeyMap(rules);
+    this.keyMap = keyMap;
 
     this.backdrop = new HubBackdrop(this, this.gameData, ui.layout);
     this.screen = ui.createScreen(HUB_SCREEN);
@@ -118,20 +176,23 @@ export class HubScene extends Phaser.Scene {
         onDepart: () => this.requestDepart(),
         onResetSave: () => this.handleResetSave(),
       },
-      { departKeyLabel: keyLabel(rules.defaultKeys.interact) },
+      { departKeyLabel: keyLabel(rules.defaultKeys.interact), keyCaps: hubKeyCaps(keyMap, keyLabel) },
     );
+    this.shopFocusIndex = stepShopFocus(null, 1, this.gameData.upgrades.length);
+    this.view.setShopFocus(this.focusedUpgradeId());
     this.dialogueBox = new DialogueBox(
       this.view.dialogueHost,
       (speakerId) => resolveSpeakerInfo(this.gameData, speakerId, (id) => this.portraitUrl(id) || null),
-      { advanceCodes: [...DIALOGUE_BASE_ADVANCE_CODES, rules.defaultKeys.interact, rules.defaultKeys.attack] },
+      { advanceCodes: hubDialogueAdvanceCodes(rules) },
     );
     this.toasts = new Toasts(this.screen);
-    this.keyInput = new InputManager(rules);
-    this.keyInput.setEnabled(false);
 
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, this.handleShutdown, this);
     this.events.once(Phaser.Scenes.Events.DESTROY, this.handleShutdown, this);
     this.game.events.on(DEBUG_EVENTS.saveChanged, this.handleSaveChanged, this);
+    // 버블 단계: 대사 재생 중에는 대화창이 capture 단계에서 키를 먼저 가로챈다
+    window.addEventListener('keydown', this.onKeyDown);
+    this.offExternalChange = this.session.save.onExternalChange(this.handleExternalSaveChange);
 
     // 입장 처리 순서(정책): 기본 선택 → 귀환 정산 1회
     this.session.applyDefaultSelection();
@@ -141,6 +202,7 @@ export class HubScene extends Phaser.Scene {
       this.view.showReturnBanner(buildReturnBanner(this.gameData, summary));
       this.returnBannerPending = true;
     }
+    this.syncDepartKeyState();
 
     const [r, g, b] = HUB_FX.fadeRgb;
     this.cameras.main.fadeIn(HUB_FX.fadeInMs, r, g, b);
@@ -152,19 +214,16 @@ export class HubScene extends Phaser.Scene {
 
   override update(_time: number, delta: number): void {
     this.backdrop?.update(delta);
-    if (this.phase === 'idle' && this.keyInput?.consumePress('interact') === true) this.requestDepart();
+    this.syncDepartKeyState();
   }
 
   // -------------------------------------------------------------------------
   // 흐름
   // -------------------------------------------------------------------------
 
-  /** 입장 대사: 귀환이면 return(정산 결과), 아니면 hubEnter */
+  /** 입장 대사: 귀환이면 이번 런 출격자의 return(정산 결과), 아니면 현재 선택의 hubEnter */
   private playArrivalDialogue(summary: ReturnSummary | null): void {
-    const picked = this.session.dialogue.pickHubArrival({
-      selectedCharacterId: this.session.selectedCharacterId,
-      outcome: summary === null ? null : summary.result.outcome,
-    });
+    const picked = this.session.dialogue.pickHubArrival(arrivalDialogueContext(summary, this.session.selectedCharacterId));
     this.playDialogue(linesOf(picked), 'dialogue', () => {
       this.setPhase('idle');
       if (this.returnBannerPending) this.scheduleReturnBannerHide();
@@ -216,14 +275,19 @@ export class HubScene extends Phaser.Scene {
 
   private handleBuy(upgradeId: string): void {
     if (this.phase !== 'idle') return;
-    const known = this.gameData.upgrades.some((upgrade) => upgrade.id === upgradeId);
-    const before = { wallet: this.session.getCurrency(), level: known ? this.session.getUpgradeLevel(upgradeId) : 0 };
+    const index = this.gameData.upgrades.findIndex((upgrade) => upgrade.id === upgradeId);
+    // 마우스로 산 항목에도 키보드 커서를 옮겨 둔다 (이어서 키로 사면 같은 항목)
+    if (index >= 0 && index !== this.shopFocusIndex) {
+      this.shopFocusIndex = index;
+      this.view?.setShopFocus(upgradeId);
+    }
+    const before = { wallet: this.session.getCurrency(), level: index >= 0 ? this.session.getUpgradeLevel(upgradeId) : 0 };
     const result = this.session.buyUpgrade(upgradeId);
     this.showToast(buyResultToast(this.gameData, result, before));
     this.refresh();
   }
 
-  /** 출격 요청 (E 키 / 출격 버튼). 선택이 없으면 안내만 한다 */
+  /** 출격 요청 (상호작용 키 / 출격 버튼). 선택이 없으면 안내만 한다 */
   private requestDepart(): void {
     if (this.phase !== 'idle') return;
     const selectedId = this.session.selectedCharacterId;
@@ -276,18 +340,123 @@ export class HubScene extends Phaser.Scene {
     this.refresh();
   }
 
+  /** 다른 탭이 저장을 바꿨다 (SaveManager 가 저장소를 다시 읽은 직후 동기로 부른다) */
+  private readonly handleExternalSaveChange = (): void => {
+    this.refresh();
+  };
+
+  // -------------------------------------------------------------------------
+  // 키보드
+  // -------------------------------------------------------------------------
+
+  /** 허브 키 입력 (window keydown, 버블 단계) */
+  private readonly onKeyDown = (event: KeyboardEvent): void => {
+    const keyMap = this.keyMap;
+    const view = this.view;
+    if (keyMap === null || view === null) return;
+    // 브라우저 단축키(Ctrl+R 등)와 글자 입력 중인 요소는 건드리지 않는다
+    if (event.ctrlKey || event.metaKey || event.altKey || isEditableTarget(event.target)) return;
+    if (!isHubKey(keyMap, event.code)) return;
+    event.preventDefault();
+    // 자동 반복은 새 입력이 아니다 (꾹 누른 출격·구매 키가 연달아 실행되지 않게) — 출격 키 기록에도 넣지 않는다
+    if (event.repeat) return;
+    // 직전 기록으로 동작을 정한 뒤 이 입력을 기록한다 (idle 에서 누른 출격 키는 버려져도 기록 → 이어진 연타는 출격하지 않는다)
+    const press = pressHubKey(keyMap, event.code, this.keyState(view));
+    this.lastDepartKeyAtMs = press.lastDepartKeyAtMs;
+    if (press.action !== null) this.runKeyAction(press.action);
+    this.syncDepartKeyState();
+  };
+
+  /** 키 해석에 쓰는 지금 허브 상태 (키 입력과 data-depart-key 표시가 같은 값을 본다) */
+  private keyState(view: HubView): HubKeyState {
+    return {
+      idleSinceMs: this.phase === 'idle' ? this.idleSinceMs : null,
+      nowMs: guardClockMs(),
+      shopOpen: view.isShopOpen,
+      returnBannerVisible: view.isReturnBannerVisible,
+      lastDepartKeyAtMs: this.lastDepartKeyAtMs,
+    };
+  }
+
+  /** 해석한 키 동작을 마우스와 같은 경로로 실행한다 */
+  private runKeyAction(action: HubKeyAction): void {
+    const view = this.view;
+    if (view === null) return;
+    switch (action) {
+      case 'selectPrev':
+      case 'selectNext': {
+        const ids = hubCharacters(this.gameData).map((def) => def.id);
+        const next = stepCharacterSelection(ids, this.session.selectedCharacterId, action === 'selectPrev' ? -1 : 1);
+        if (next !== null) this.handleSelect(next);
+        return;
+      }
+      case 'talk': {
+        const selectedId = this.session.selectedCharacterId;
+        if (selectedId === null) this.showToast({ text: UI_TEXT.talkNeedSelect, kind: 'warn' });
+        else this.handleTalk(selectedId);
+        return;
+      }
+      case 'depart':
+        this.requestDepart();
+        return;
+      case 'openShop':
+        view.setShopOpen(true);
+        return;
+      case 'closeShop':
+        view.setShopOpen(false);
+        return;
+      case 'shopPrev':
+      case 'shopNext':
+        this.shopFocusIndex = stepShopFocus(this.shopFocusIndex, action === 'shopPrev' ? -1 : 1, this.gameData.upgrades.length);
+        view.setShopFocus(this.focusedUpgradeId());
+        return;
+      case 'buy': {
+        const upgradeId = this.focusedUpgradeId();
+        if (upgradeId !== null) this.handleBuy(upgradeId);
+        return;
+      }
+      default: {
+        const unknownAction: never = action;
+        console.warn('[HubScene] 처리하지 않는 허브 키 동작입니다', unknownAction);
+      }
+    }
+  }
+
+  /** 키보드 커서가 놓인 강화 id */
+  private focusedUpgradeId(): string | null {
+    const index = this.shopFocusIndex;
+    return index === null ? null : (this.gameData.upgrades[index]?.id ?? null);
+  }
+
+  /**
+   * 상호작용 키 출격을 지금 받는지 화면 요소 data-depart-key 로 노출한다 (ready | wait, 바뀔 때만 쓴다).
+   * 매 프레임(update)과 키 입력·단계 전환 직후에 맞춘다 — 조용한 구간은 시간이 지나면 저절로 풀리므로 매 프레임 확인한다.
+   */
+  private syncDepartKeyState(): void {
+    const screen = this.screen;
+    const view = this.view;
+    if (screen === null || view === null) return;
+    const state = departKeyReady(this.keyState(view)) ? 'ready' : 'wait';
+    if (state === this.departKeyState) return;
+    this.departKeyState = state;
+    screen.dataset.departKey = state;
+  }
+
   // -------------------------------------------------------------------------
   // 화면
   // -------------------------------------------------------------------------
 
   private setPhase(phase: HubPhase): void {
+    // 확정 키 가드의 기준 시각: idle 로 들어오는 순간 (idle 을 다시 설정해도 바뀌지 않는다)
+    if (phase !== 'idle') this.idleSinceMs = null;
+    else if (this.phase !== 'idle' || this.idleSinceMs === null) this.idleSinceMs = guardClockMs();
     this.phase = phase;
-    this.keyInput?.setEnabled(phase === 'idle');
     if (this.screen !== null) this.screen.dataset.phase = phase;
     this.refresh();
+    this.syncDepartKeyState();
   }
 
-  /** 세션 상태로 화면(HubView)과 배경(SD 캐릭터 자리)을 다시 그린다 */
+  /** 세션 상태로 화면(HubView)과 배경(SD 캐릭터 자리)을 다시 그리고, 저장 상태 알림을 확인한다 */
   private refresh(): void {
     const view = this.view;
     if (view === null) return;
@@ -299,6 +468,17 @@ export class HubScene extends Phaser.Scene {
       }),
     );
     this.backdrop?.setCharacters(snapshot.selectedId, snapshot.keeperId);
+    // 입장 대사를 고르기(입장 후 첫 저장 쓰기) 전에는 원본 백업·쓰기 실패 여부를 아직 모른다
+    if (this.phase !== 'arriving') this.showSaveNotices();
+  }
+
+  /** 저장할 수 없음·저장 데이터 복구 알림 (페이지 세션당 한 번) */
+  private showSaveNotices(): void {
+    const toasts = this.toasts;
+    if (toasts === null) return;
+    const next = nextSaveNotices(readSaveStatus(this.session.save), HubScene.saveNoticeLog);
+    HubScene.saveNoticeLog = next.log;
+    for (const toast of next.toasts) toasts.show(toast.text, toast.kind, HUB_FX.saveNoticeMs);
   }
 
   private scheduleReturnBannerHide(): void {
@@ -329,12 +509,18 @@ export class HubScene extends Phaser.Scene {
   private handleShutdown(): void {
     this.generation += 1;
     this.phase = 'arriving';
+    this.idleSinceMs = null;
+    this.lastDepartKeyAtMs = null;
     this.returnBannerPending = false;
     this.events.off(Phaser.Scenes.Events.SHUTDOWN, this.handleShutdown, this);
     this.events.off(Phaser.Scenes.Events.DESTROY, this.handleShutdown, this);
     this.game.events.off(DEBUG_EVENTS.saveChanged, this.handleSaveChanged, this);
-    this.keyInput?.destroy();
-    this.keyInput = null;
+    window.removeEventListener('keydown', this.onKeyDown);
+    // 구독만 해제한다 — SaveManager(세션 소유)의 dispose 는 부르지 않는다
+    this.offExternalChange?.();
+    this.offExternalChange = null;
+    this.keyMap = null;
+    this.shopFocusIndex = null;
     this.dialogueBox?.destroy();
     this.dialogueBox = null;
     this.toasts?.destroy();
@@ -345,6 +531,7 @@ export class HubScene extends Phaser.Scene {
     this.backdrop = null;
     UIRoot.tryGet()?.removeScreen(HUB_SCREEN);
     this.screen = null;
+    this.departKeyState = '';
     this.portraitUrls.clear();
   }
 }

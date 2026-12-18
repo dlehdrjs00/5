@@ -330,7 +330,7 @@
   isolation: isolate;
 }
 
-/* 이미지 영역 바깥 4px 에 그리는 강조색 테두리 (이미지 배율은 정수로 유지) */
+/* 이미지 영역 바깥 4px 에 그리는 강조색 테두리 (프레임 안쪽 크기 = 이미지 영역은 그대로 둔다) */
 .ss-portrait__frame::before {
   content: '';
   position: absolute;
@@ -353,6 +353,8 @@
     linear-gradient(180deg, #17214a 0%, #0d1430 62%, #0a0f26 100%);
 }
 
+/* 기본은 프레임을 꽉 채운다. 확대 표시(허브 LD)는 PortraitFrame 이 기기 픽셀 정수 배율 상자를
+   인라인 left/top/width/height 로 덮어써 가운데에 두고(data-pixel-scale='integer'), 남는 여백은 배경이 보인다 */
 .ss-portrait__img {
   position: absolute;
   inset: 0;
@@ -476,10 +478,11 @@
   filter: drop-shadow(2px 2px 0 var(--ss-shadow));
 }
 
-/* 말하는 쪽은 살짝 앞으로 (확대하지 않고 들어 올려 2배 정수 배율을 유지한다) */
+/* 말하는 쪽은 살짝 앞으로 (확대하면 텍셀 배율이 바뀌므로 들어 올리기만 한다).
+   --portrait-lift 는 PortraitFrame 이 기기 픽셀 정수로 맞춘 값을 넣는다 (기본 4px = PORTRAIT_PIXEL_SCALE.speakingLiftPx) */
 .ss-portrait[data-speaking='true'] {
   z-index: 2;
-  transform: translateY(-4px);
+  transform: translateY(calc(var(--portrait-lift, 4px) * -1));
   filter: brightness(1.08);
 }
 
@@ -904,7 +907,7 @@
   --px-bd: #c9b8ff;
   --px-bg: #29275a;
   flex: none;
-  width: 156px;
+  width: 184px;
   height: 44px;
   gap: 8px;
   padding: 6px 10px;
@@ -997,7 +1000,9 @@
 
 .ss-hub__shop-foot {
   display: flex;
-  justify-content: flex-end;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   margin-top: 6px;
 }
 
@@ -1309,6 +1314,82 @@
   color: var(--ss-muted);
 }
 
+/* 허브 키보드 조작 키캡 — 한 동작의 대체 키는 '/' 로 잇는다 (예: [A]/[←]) */
+.ss-hub__keycaps {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.ss-hub__keycaps .ss-key {
+  margin: 0;
+  min-width: 16px;
+  padding: 0 3px;
+}
+
+.ss-hub__key-or {
+  color: var(--ss-dim);
+  font-weight: 400;
+}
+
+.ss-hub .ss-btn:disabled .ss-hub__keycaps,
+.ss-hub.is-busy .ss-hub__talk-key,
+.ss-hub.is-busy .ss-hub__keys {
+  opacity: 0.45;
+}
+
+/* [선택] 버튼 안의 선택 키 (왼쪽 열 = 이전, 오른쪽 열 = 다음) */
+.ss-hub__select .ss-hub__keycaps {
+  margin-left: 4px;
+}
+
+.ss-hub__select .ss-hub__key-or {
+  color: inherit;
+  opacity: 0.6;
+}
+
+/* 선택한 카드의 대화 키 안내 ([선택됨] 버튼 위, 스탯 아래 오른쪽 빈자리) */
+.ss-hub__talk-key {
+  position: absolute;
+  right: 16px;
+  bottom: 62px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 700;
+  color: var(--accent);
+  pointer-events: none;
+}
+
+/* 서랍 아래 키 안내: [위]/[아래] 고르기 · [확정] 강화 */
+.ss-hub__keys {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  color: var(--ss-muted);
+}
+
+.ss-hub__keys-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
+}
+
+/* 서랍 안 키보드 커서 */
+.ss-hub__upgrade.is-focused {
+  background: rgba(255, 240, 194, 0.07);
+  outline: 2px solid var(--ss-gold-light);
+  outline-offset: 0;
+}
+
+/* 상호작용 키 출격을 아직 받지 않을 때(입력 가드·귀환 정산 배너·열린 서랍) 출격 키캡을 흐리게 */
+.ss-screen[data-screen='hub'][data-depart-key='wait'] .ss-hub__depart-btn:not(:disabled) .ss-key {
+  opacity: 0.45;
+}
+
 /* ───────────────────────── 던전 HUD ───────────────────────── */
 .ss-hud {
   --accent: #ffffff;
@@ -1379,6 +1460,12 @@
   width: 96px;
   height: 128px;
   margin-top: 2px;
+}
+
+/* HUD 초상화는 192×256 원본을 96×128(0.5배)로 줄여 보여 준다. 최근접(pixelated) 축소는 행·열을 건너뛰어
+   1px 선과 디테일을 버리므로 이 자리만 부드럽게 축소한다. 확대·1배 표시(허브·결과·컷인)는 pixelated 를 유지한다 */
+.ss-hud__portrait .ss-portrait__img {
+  image-rendering: auto;
 }
 
 .ss-hud__invuln {
@@ -1951,18 +2038,32 @@
   margin-left: 4px;
 }
 
-/* 보스 HP 바 (월드 영역 상단 안쪽) */
+/* 보스 방: 상단 바 진행 영역에 진행 핍과 보스 HP 바를 나란히 둔다 (핍 사이 간격만 줄여 바 자리를 만든다) */
+.ss-hud.has-boss .ss-hud__progress {
+  justify-content: flex-start;
+  align-items: center;
+  gap: 14px;
+}
+
+.ss-hud.has-boss .ss-pips-track {
+  flex: none;
+}
+
+.ss-hud.has-boss .ss-pip-link {
+  width: 6px;
+}
+
+/* 보스 HP 바 — 상단 바 진행 영역 안, 진행 핍 오른쪽. 월드 영역을 덮지 않는다
+   (위쪽 벽 근처의 적 탄·보스·플레이어가 가려지지 않게). 높이 48px = 상단 바 안쪽 높이(world-y − 16px) 안 */
 .ss-boss {
   --px-bd: #ffa3b8;
   --px-bg: rgba(14, 9, 28, 0.84);
   --px-hi: rgba(255, 190, 210, 0.12);
-  position: absolute;
-  left: calc(var(--world-x, 160px) + 150px);
-  width: calc(var(--world-w, 960px) - 300px);
-  top: calc(var(--world-y, 72px) + 10px);
-  padding: 7px 14px 11px;
+  position: relative;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 5px 12px 7px;
   pointer-events: none;
-  z-index: 12;
 }
 
 .ss-boss[data-phase='2'] {
@@ -1973,7 +2074,8 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-bottom: 5px;
+  height: 20px;
+  margin-bottom: 4px;
 }
 
 .ss-boss__name {
@@ -2034,8 +2136,8 @@
 
 .ss-boss__mark {
   position: absolute;
-  top: -5px;
-  bottom: -5px;
+  top: -4px;
+  bottom: -4px;
   width: 2px;
   margin-left: -1px;
   background: #ffffff;
@@ -2069,6 +2171,7 @@
 }
 
 /* ───────────────────────── 토스트 ───────────────────────── */
+/* 보스 HP 바는 상단 바 안에 있으므로 보스 방에서도 다른 방과 같은 자리에 쌓는다 */
 .ss-toasts {
   position: absolute;
   left: calc(var(--world-x, 160px) + var(--world-w, 960px) / 2);
@@ -2081,11 +2184,6 @@
   gap: 6px;
   pointer-events: none;
   z-index: 30;
-}
-
-/* 보스 HP 바(월드 상단 안쪽)가 떠 있으면 그 아래로 내려 겹치지 않게 한다 */
-.ss-screen:has(.ss-boss:not([hidden])) .ss-toasts {
-  top: calc(var(--world-y, 72px) + 80px);
 }
 
 .ss-toast {

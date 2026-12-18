@@ -4,13 +4,14 @@
  *
  * 사용 순서 (BootScene):
  *   preload(): loader.queue()      — file 이 있는 엔트리만 load.image / load.spritesheet 로 큐에 넣는다
- *   create():  loader.finalize()   — 누락/실패 텍스처 플레이스홀더 생성 → 모든 AnimSpec 등록 → 보고서 반환
+ *   create():  loader.finalize()   — 누락/실패 텍스처 플레이스홀더 생성 → 모든 AnimSpec 등록
+ *                                    → 렌더러가 모르는 연출(vfx) 이름 경고 → 보고서 반환
  *
  * 실제 아트 교체는 AssetManifest.ts 의 ASSET_FILE_MAP 에 한 줄을 추가하는 것으로 끝난다.
  */
 import * as Phaser from 'phaser';
 import type { GameData } from '../types/gameData';
-import { ASSET_BASE_PATH, buildAssetManifest } from './AssetManifest';
+import { ASSET_BASE_PATH, buildAssetManifest, findUnknownVfxNames } from './AssetManifest';
 import type { AssetEntry } from './AssetManifest';
 import { PlaceholderTextureFactory, applyPixelFilter, registerSheetFrames } from './PlaceholderTextureFactory';
 
@@ -96,6 +97,7 @@ export class AssetLoader {
     }
 
     this.registerAnims();
+    for (const message of findUnknownVfxNames(this.data)) console.warn(`[AssetLoader] ${message}`);
     console.info(
       `[AssetLoader] 텍스처 ${this.manifest.length}개 준비 — PNG ${report.loaded.length}개, ` +
         `플레이스홀더 ${report.placeholders.length}개` +

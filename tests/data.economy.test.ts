@@ -10,10 +10,11 @@ import {
   getUpgradeLevel,
   getUpgradeLevels,
   getWallet,
+  isReturnOutcome,
   tryBuyUpgrade,
 } from '../src/systems/Economy';
 import { MemoryStorage, SaveManager, saveKeyFor } from '../src/systems/SaveManager';
-import type { GameData } from '../src/types/gameData';
+import type { GameData, ReturnOutcome } from '../src/types/gameData';
 
 const manager = new DataManager(raw);
 const data = manager.data;
@@ -54,6 +55,22 @@ describe('getNextUpgradeCost (costIndex: currentLevel)', () => {
     const broken = { ...manager.getUpgrade('dew_tea'), costs: [8] };
     expect(getNextUpgradeCost(broken, 0)).toBe(8);
     expect(getNextUpgradeCost(broken, 1)).toBeNull();
+  });
+
+  it('소수·안전 정수 초과 비용은 null (지갑에 소수가 생기지 않는다)', () => {
+    const base = manager.getUpgrade('dew_tea');
+    expect(getNextUpgradeCost({ ...base, costs: [7.5] }, 0)).toBeNull();
+    expect(getNextUpgradeCost({ ...base, costs: [1e21] }, 0)).toBeNull();
+    expect(getNextUpgradeCost({ ...base, costs: [-1] }, 0)).toBeNull();
+  });
+
+  it('소수 비용 데이터로는 구매가 거부되어(noCost) 지갑이 정수로 남는다', () => {
+    const custom = manager.createRunCopy();
+    custom.upgrades[0].costs = custom.upgrades[0].costs.map((cost) => cost + 0.5);
+    const save = makeSave();
+    save.setNumber(currencyId, 50);
+    expect(tryBuyUpgrade(custom, save, custom.upgrades[0].id)).toEqual({ ok: false, upgradeId: custom.upgrades[0].id, reason: 'noCost' });
+    expect(getWallet(custom, save)).toBe(50);
   });
 });
 
@@ -188,5 +205,15 @@ describe('computeReturnGrant (grantAt: returnOnce)', () => {
     expect(computeReturnGrant(data, 0, 'clear')).toBe(0);
     expect(computeReturnGrant(data, -5, 'clear')).toBe(0);
     expect(computeReturnGrant(data, Number.NaN, 'defeat')).toBe(0);
+  });
+
+  it('isReturnOutcome 은 정산할 수 있는 귀환 결과 값만 인정한다 (저장에서 읽은 문자열 확인용)', () => {
+    for (const outcome of Object.values(raw.hub.dialoguePolicy.returnOutcomeByEvent)) {
+      expect(isReturnOutcome(outcome)).toBe(true);
+      expect(() => getRetention(data, outcome as ReturnOutcome)).not.toThrow();
+    }
+    for (const value of ['victory', '', 'CLEAR', 'constructor', '__proto__', null, undefined, 1]) {
+      expect(isReturnOutcome(value)).toBe(false);
+    }
   });
 });

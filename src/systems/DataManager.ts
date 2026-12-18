@@ -2,11 +2,17 @@
  * 게임 데이터 관리자 — 단일 진실 원천(src/data/sunshower_mvp.json)을 읽어 검증·동결한 뒤 제공한다.
  *
  * - validateGameData(raw)
- *   1) 구조 검사: 필수 키, 값 타입, 리터럴(열거) 값, 수치 범위, 무기 category/kind·적 attack.kind 별 필드.
- *      구조 스키마는 Shape<T> 매핑으로 GameData 타입과 컴파일 타임에 1:1 로 묶여 있다.
- *      (타입에 필드가 추가/삭제되면 스키마가 컴파일되지 않으므로 타입과 검사가 어긋나지 않는다.)
- *   2) 교차 참조 검사: 무기/적/캐릭터/패턴 id 참조, saveDefault 키, 업그레이드 target 경로, 대사 화자, 좌표 범위.
+ *   1) 구조 검사: 필수 키, 알 수 없는 키(기본 거부), 값 타입, 리터럴(열거) 값, 수치 범위, 무기 category/kind·적 attack.kind 별 필드.
+ *      구조 스키마는 Shape<T> 매핑으로 GameData 타입과 컴파일 타임에 1:1 로 묶여 있고, 객체는 선언되지 않은 키를 거부하므로
+ *      JSON ↔ 스키마 ↔ 타입의 키 집합이 런타임에도 1:1 로 맞는다.
+ *      - 지원 값 고정: 현재 구현이 한 값의 동작만 가진 규칙 값(fixedBool/fixedNum)은 다른 값을 "지원하지 않는 값" 으로 거부한다.
+ *        (읽는 코드가 없어 조용히 무시되던 값. 목록은 docs/IMPLEMENTATION_SPEC.md §3.1)
+ *      - 규칙 간 검사: tickOrder ↔ 우선순위 플래그, defaultKeys 형식·중복·InputManager 보조 키 충돌, 공격 한 주기 시간 > 0 등.
+ *   2) 교차 참조 검사: 무기/적/캐릭터/패턴 id 참조, saveDefault 키 집합과 초기 레벨(levelStart), 업그레이드 target 경로,
+ *      대사 화자, 좌표 범위, 적 거리 밴드 폭(한 틱 이동량 이상), 기본 무기 MP 비용.
  *      교차 검사는 구조가 일부 망가져 있어도 확인 가능한 항목은 모두 보고하도록 방어적으로 읽는다.
+ *   3) 강화 적용 사본 검사: 1)·2) 가 모두 통과하면 런 시작과 같은 buildRunData 로 업그레이드를 적용한 사본
+ *      (업그레이드마다 단독 Lv 1..maxLevel, 그 뒤 전부 최대 레벨)을 1)·2) 로 다시 검사한다.
  *   문제는 "경로: 설명" 형식의 한글 문자열 배열로 반환한다. 빈 배열 = 정상.
  * - DataManager.get(): JSON import 로 1회 생성하는 싱글톤. 검증 실패 시 console.error 후 DataError 를 던진다.
  * - data 는 깊게 동결(deep freeze)된 원본이다. 런마다 바뀌는 값은 createRunCopy()(applyTo: freshRunCopy) 사본에서만 다룬다.
@@ -85,7 +91,8 @@ import type {
   WeaponDef,
   WeightedId,
 } from '../types/gameData';
-import { resolvePath } from './UpgradeApplier';
+import { buildBindings, INPUT_ACTIONS, type InputAction } from './InputManager';
+import { buildRunData, resolvePath } from './UpgradeApplier';
 
 // ---------------------------------------------------------------------------
 // 오류 타입
@@ -198,7 +205,10 @@ interface ListRule<T> {
 }
 
 interface ObjectRule<T> {
-  /** 선언되지 않은 키를 문제로 보고 */
+  /**
+   * 선언되지 않은 키를 문제로 보고 (기본 true).
+   * 오타 키(예: critMultiplier, contactDamge)가 조용히 무시되지 않도록 JSON 키 집합을 타입과 1:1 로 맞춘다.
+   */
   exact?: boolean;
   /** 모든 필드가 유효할 때만 실행되는 추가 검사 */
   refine?: Refine<T>;
@@ -256,6 +266,32 @@ function bool(): Validator<boolean> {
   );
 }
 
+/** 지원 값 고정 규칙의 문제 문구 (현재 구현이 supported 한 가지 동작만 가진 값) */
+function unsupportedValue(supported: string, reason: string, received: string): string {
+  return `지원하지 않는 값(현재 구현은 ${supported} 만 지원): ${reason} (받은 값: ${received})`;
+}
+
+/**
+ * 현재 구현이 한 값의 동작만 가진 true/false 규칙.
+ * 다른 값을 넣어도 읽는 코드가 없어 조용히 무시되므로, 데이터가 구현과 어긋나지 않게 검증에서 거부한다.
+ */
+function fixedBool(supported: boolean, reason: string): Validator<boolean> {
+  const base = bool();
+  return makeValidator<boolean>((value, path, out) => {
+    if (!base.check(value, path, out)) return false;
+    return value === supported ? true : report(out, path, unsupportedValue(String(supported), reason, describe(value)));
+  });
+}
+
+/** fixedBool 의 숫자판: 현재 구현이 supported 한 값의 동작만 가진 수치 규칙 */
+function fixedNum(supported: number, reason: string): Validator<number> {
+  const base = num();
+  return makeValidator<number>((value, path, out) => {
+    if (!base.check(value, path, out)) return false;
+    return value === supported ? true : report(out, path, unsupportedValue(String(supported), reason, describe(value)));
+  });
+}
+
 function str(nonEmpty: boolean): Validator<string> {
   return makeValidator<string>((value, path, out) => {
     if (typeof value !== 'string') return report(out, path, `문자열이어야 합니다 (받은 값: ${describe(value)})`);
@@ -277,6 +313,32 @@ function hexColor(): Validator<string> {
       ? true
       : report(out, path, `#RRGGBB 형식의 색이어야 합니다 (받은 값: ${describe(value)})`),
   );
+}
+
+/**
+ * meta.rules.defaultKeys 에 쓸 수 있는 KeyboardEvent.code (InputManager 는 event.code 로 키를 비교한다).
+ * 제외: Ctrl/Alt/Meta(InputManager 가 이 키가 눌린 입력을 무시), Escape(대화 건너뛰기·상점 닫기 UI 키),
+ * Tab(브라우저 포커스 이동), F1~F12 등 브라우저 기능 키.
+ */
+const KEYBOARD_CODE_PATTERN =
+  /^(?:Key[A-Z]|Digit[0-9]|Numpad[0-9]|NumpadEnter|Arrow(?:Up|Down|Left|Right)|Space|Enter|Shift(?:Left|Right)|Comma|Period|Slash|Semicolon|Quote|Bracket(?:Left|Right)|Backslash|Minus|Equal|Backquote)$/;
+const KEYBOARD_CODE_HINT =
+  'KeyA~KeyZ, Digit0~Digit9, Numpad0~Numpad9, NumpadEnter, ArrowUp/Down/Left/Right, Space, Enter, ShiftLeft/ShiftRight, ' +
+  'Comma·Period·Slash·Semicolon·Quote·BracketLeft·BracketRight·Backslash·Minus·Equal·Backquote';
+
+/** 한 글자 키를 KeyboardEvent.code 로 바꿔 쓰는 방법 (예: "K" → "KeyK", "1" → "Digit1") */
+function keyCodeSuggestion(value: string): string {
+  if (/^[A-Za-z]$/.test(value)) return ` — 글자 키는 ${quote(`Key${value.toUpperCase()}`)} 처럼 씁니다`;
+  if (/^[0-9]$/.test(value)) return ` — 숫자 키는 ${quote(`Digit${value}`)} 처럼 씁니다`;
+  return '';
+}
+
+function keyCode(): Validator<string> {
+  return makeValidator<string>((value, path, out) => {
+    if (typeof value === 'string' && KEYBOARD_CODE_PATTERN.test(value)) return true;
+    const suggestion = typeof value === 'string' ? keyCodeSuggestion(value) : '';
+    return report(out, path, `KeyboardEvent.code 형식의 키여야 합니다 (허용: ${KEYBOARD_CODE_HINT})${suggestion} (받은 값: ${describe(value)})`);
+  });
 }
 
 /** 단일 리터럴. hint 가 있으면 기본 문구 대신 사용한다 */
@@ -374,7 +436,7 @@ function obj<T extends object>(shape: Shape<T>, rule: ObjectRule<T> = {}): Valid
       }
       if (!field.check(value[key], fieldPath, out)) ok = false;
     }
-    if (rule.exact === true) {
+    if (rule.exact ?? true) {
       for (const key of Object.keys(value)) {
         if (!keySet.has(key)) {
           report(out, joinPath(path, key), `알 수 없는 키입니다 (허용: ${keys.join(', ')})`);
@@ -422,6 +484,13 @@ function nonDecreasing(values: number[], path: string, out: string[]): void {
 
 function sumOf(values: readonly number[]): number {
   return values.reduce((total, value) => total + value, 0);
+}
+
+const MS_PER_SECOND = 1000;
+
+/** 문제 메시지용 소수 셋째 자리 반올림 */
+function roundForMessage(value: number): number {
+  return Math.round(value * 1000) / 1000;
 }
 
 // ---------------------------------------------------------------------------
@@ -504,12 +573,107 @@ const artSchema = obj<ArtSpec>(
   },
 );
 
-const defaultKeysSchema = obj<DefaultKeys>({
-  move: tuple<DefaultKeys['move']>([nonEmptyText(), nonEmptyText(), nonEmptyText(), nonEmptyText()]),
-  attack: nonEmptyText(),
-  skill: nonEmptyText(),
-  interact: nonEmptyText(),
-});
+/** 입력 동작별 defaultKeys 안의 경로 (move = [위, 왼쪽, 아래, 오른쪽], InputManager.buildBindings 와 같은 순서) */
+const DEFAULT_KEY_PATHS: Readonly<Record<InputAction, string>> = {
+  up: 'move[0]',
+  left: 'move[1]',
+  down: 'move[2]',
+  right: 'move[3]',
+  attack: 'attack',
+  skill: 'skill',
+  interact: 'interact',
+};
+
+/** defaultKeys 를 입력 동작별 기본 키로 펼친다 */
+function defaultKeyByAction(keys: DefaultKeys): Record<InputAction, string> {
+  const [up, left, down, right] = keys.move;
+  return { up, left, down, right, attack: keys.attack, skill: keys.skill, interact: keys.interact };
+}
+
+const defaultKeysSchema = obj<DefaultKeys>(
+  {
+    move: tuple<DefaultKeys['move']>([keyCode(), keyCode(), keyCode(), keyCode()]),
+    attack: keyCode(),
+    skill: keyCode(),
+    interact: keyCode(),
+  },
+  {
+    refine: (keys, path, out) => {
+      // 한 키가 두 동작에 묶이면 한 번 누를 때 두 동작이 함께 일어난다
+      const byAction = defaultKeyByAction(keys);
+      const firstAction = new Map<string, InputAction>();
+      for (const action of INPUT_ACTIONS) {
+        const code = byAction[action];
+        const first = firstAction.get(code);
+        if (first === undefined) {
+          firstAction.set(code, action);
+        } else {
+          report(
+            out,
+            joinPath(path, DEFAULT_KEY_PATHS[action]),
+            `${DEFAULT_KEY_PATHS[first]} 와 같은 키입니다 — 한 키는 한 동작에만 쓸 수 있습니다 (받은 값: ${quote(code)})`,
+          );
+        }
+      }
+    },
+  },
+);
+
+/**
+ * defaultKeys 가 InputManager 의 보조 키(Space = 공격, ShiftLeft/ShiftRight = 스킬)와 겹치는지 검사한다.
+ * 보조 키는 buildBindings 가 기본 키 뒤에 덧붙이므로, 다른 동작의 기본 키로 쓰면 한 번 누를 때 두 동작이 함께 일어난다.
+ * 같은 동작의 기본 키로 쓰는 것은 허용한다 (예: attack = "Space").
+ */
+function checkAuxKeyConflicts(rules: Rules, path: string, out: string[]): void {
+  const byAction = defaultKeyByAction(rules.defaultKeys);
+  const bindings = buildBindings(rules);
+  for (const action of INPUT_ACTIONS) {
+    const code = byAction[action];
+    for (const other of INPUT_ACTIONS) {
+      if (other === action || code === byAction[other] || !bindings.codes[other].includes(code)) continue;
+      report(
+        out,
+        joinPath(path, `defaultKeys.${DEFAULT_KEY_PATHS[action]}`),
+        `${quote(code)} 는 InputManager 가 ${other} 동작의 보조 키로 쓰는 키입니다 — 다른 키를 쓰세요 (보조 키: ${bindings.codes[other].filter((aux) => aux !== byAction[other]).join(', ')})`,
+      );
+    }
+  }
+}
+
+/** tickOrder 로 실행 순서가 정해지는 우선순위 플래그: true 면 first 단계가 second 단계보다 먼저 실행된다 */
+interface TickOrderFlag {
+  readonly path: string;
+  readonly read: (rules: Rules) => boolean;
+  readonly first: TickPhase;
+  readonly second: TickPhase;
+}
+
+const TICK_ORDER_FLAGS: readonly TickOrderFlag[] = [
+  { path: 'run.skillPriorityOverBasic', read: (rules) => rules.run.skillPriorityOverBasic, first: 'skill', second: 'basic' },
+  {
+    path: 'damage.playerAttacksBeforeEnemyDamage',
+    read: (rules) => rules.damage.playerAttacksBeforeEnemyDamage,
+    first: 'damageEnemies',
+    second: 'damagePlayer',
+  },
+];
+
+/** 실행 순서는 tickOrder 로만 정해지므로, 같은 내용을 설명하는 플래그가 tickOrder 와 어긋나면 거부한다 */
+function checkTickOrderFlags(rules: Rules, path: string, out: string[]): void {
+  for (const flag of TICK_ORDER_FLAGS) {
+    const firstIndex = rules.tickOrder.indexOf(flag.first);
+    const secondIndex = rules.tickOrder.indexOf(flag.second);
+    const runsFirst = firstIndex < secondIndex;
+    const value = flag.read(rules);
+    if (value !== runsFirst) {
+      report(
+        out,
+        joinPath(path, flag.path),
+        `tickOrder 와 맞지 않습니다 — tickOrder 에서 ${quote(flag.first)}(인덱스 ${firstIndex})가 ${quote(flag.second)}(인덱스 ${secondIndex})보다 ${runsFirst ? '앞' : '뒤'}이므로 ${String(runsFirst)} 여야 합니다 (받은 값: ${String(value)})`,
+      );
+    }
+  }
+}
 
 const edgeDistanceSchema = obj<EdgeDistanceRule>({
   from: lit('attackerCenter'),
@@ -539,9 +703,9 @@ const attacksSchema = obj<AttackRules>({
   projectileRadiusPx: nonNegative(),
   shotOrigin: lit('bodyCenter'),
   projectileEnd: list(oneOf<ProjectileEndCause>(PROJECTILE_END_CAUSES), { uniqueValues: true }),
-  enemyOwnerDeathCancelsShots: bool(),
+  enemyOwnerDeathCancelsShots: fixedBool(false, '적이 죽어도 이미 쏜 탄은 그대로 날아간다'),
   contactDamage: nonNegative(),
-  allowBodyOverlap: bool(),
+  allowBodyOverlap: fixedBool(true, '몸체끼리 밀어내는 충돌은 구현되지 않아 플레이어와 적은 겹칠 수 있다'),
   weaponTiming: lit('intervalMs'),
   skillRange: obj<SkillRangeRule>({ dash: lit('travelDistance'), targetPulse: lit('targetSearchRadius') }),
   meleeRepeat: lit('oncePerTargetPerSwing'),
@@ -560,12 +724,13 @@ const damageSchema = obj<DamageRules>({
   firstTickAtDelay: bool(),
   hpRegen: nonNegative(),
   passiveMpRegen: nonNegative(),
+  /** tickOrder 의 damageEnemies → damagePlayer 순서와 일치해야 한다 (rulesSchema refine) */
   playerAttacksBeforeEnemyDamage: bool(),
   simultaneousEnemyHits: lit('highestDamageOnly'),
   consumeEnemyShotOnTouch: bool(),
   resetShieldDelayOn: lit('acceptedHit'),
   ignoreHitDuringInvulnerability: bool(),
-  critEnabled: bool(),
+  critEnabled: fixedBool(false, '치명타는 구현되지 않았다'),
 });
 
 const runRulesSchema = obj<RunRules>({
@@ -577,10 +742,11 @@ const runRulesSchema = obj<RunRules>({
   freezeResourcesOutsideCombat: bool(),
   enterCombatInvulnerableMs: nonNegative(),
   clearRoomCancels: list(oneOf<ClearCancelKey>(CLEAR_CANCEL_KEYS), { uniqueValues: true }),
+  /** tickOrder 의 skill → basic 순서와 일치해야 한다 (rulesSchema refine) */
   skillPriorityOverBasic: bool(),
   skillCooldownOrigin: lit('cast'),
   skillCutInMs: nonNegative(),
-  cutInPausesGame: bool(),
+  cutInPausesGame: fixedBool(false, '스킬 컷인 연출 중에도 시뮬레이션은 멈추지 않는다'),
 });
 
 const rulesSchema = obj<Rules>(
@@ -599,7 +765,7 @@ const rulesSchema = obj<Rules>(
     tilePx: positiveInt(),
     axes: lit('rightDown'),
     bounds: lit('keepBodyInside'),
-    interiorObstacles: bool(),
+    interiorObstacles: fixedBool(false, '방 안 장애물은 구현되지 않았다'),
     playerRadiusPx: positive(),
     initialFacingDeg: anyNumber(),
     defaultKeys: defaultKeysSchema,
@@ -615,6 +781,8 @@ const rulesSchema = obj<Rules>(
       if (rules.playerRadiusPx * 2 > Math.min(width, height)) {
         report(out, joinPath(path, 'playerRadiusPx'), `플레이어 지름이 방 크기(${width}×${height})보다 큽니다 (받은 값: ${rules.playerRadiusPx})`);
       }
+      checkTickOrderFlags(rules, path, out);
+      checkAuxKeyConflicts(rules, path, out);
     },
   },
 );
@@ -657,7 +825,7 @@ const economySchema = obj<Economy>({
     deathRetention: nonNegative(),
     clearRetention: nonNegative(),
   }),
-  accountWide: bool(),
+  accountWide: fixedBool(true, '재화와 강화 레벨은 캐릭터 구분 없이 한 저장(계정)에 기록된다'),
   grantAt: lit('returnOnce'),
   shop: obj<ShopRules>({
     targetSyntax: lit('dotPathWithArrayWildcard'),
@@ -668,40 +836,47 @@ const economySchema = obj<Economy>({
     rejectAtMaxLevel: bool(),
     applyAt: lit('runStart'),
     applyTo: lit('freshRunCopy'),
-    applyBeforeRefill: bool(),
+    applyBeforeRefill: fixedBool(true, '강화는 런 사본에 먼저 적용되고 그 뒤 fullAtStart 로 자원을 채운다'),
   }),
+  /** 키 집합 = {통화 id} ∪ {업그레이드 id}, 업그레이드 기본 레벨 = shop.levelStart (checkHubRefs) */
   saveDefault: dict(nonNegative()),
 });
 
-const hubSchema = obj<Hub>(
-  {
-    id: nonEmptyText(),
-    name: nonEmptyText(),
-    location: text(),
-    description: text(),
-    solo: bool(),
-    partySize: positiveInt(),
-    selectableIds: list(nonEmptyText(), { min: 1, uniqueValues: true }),
-    firstSelection: lit('playerChoice'),
-    nextDefault: lit('previousKeeper'),
-    allowReselect: bool(),
-    keeper: lit('unselectedCharacter'),
-    talkOrder: lit('cyclePerCharacter'),
-    initialDialogueIndex: nonNegativeInt(),
-    dialoguePolicy: dialoguePolicySchema,
-    economy: economySchema,
-  },
-  {
-    refine: (hub, path, out) => {
-      if (hub.solo && hub.partySize !== 1) {
-        report(out, joinPath(path, 'partySize'), `solo 허브는 partySize 가 1 이어야 합니다 (받은 값: ${hub.partySize})`);
-      }
-      if (hub.partySize > hub.selectableIds.length) {
-        report(out, joinPath(path, 'partySize'), `선택 가능 캐릭터 수(${hub.selectableIds.length})보다 클 수 없습니다 (받은 값: ${hub.partySize})`);
+/** 선택 가능 캐릭터 수: 선택되지 않은 1명이 찻집 지킴이(keeper: unselectedCharacter)가 되고 허브 화면은 2열로 배치된다 */
+const SELECTABLE_CHARACTER_COUNT = 2;
+
+const hubSchema = obj<Hub>({
+  id: nonEmptyText(),
+  name: nonEmptyText(),
+  location: text(),
+  description: text(),
+  solo: fixedBool(true, '혼자 출격하는 흐름만 구현되어 있다'),
+  partySize: fixedNum(1, '혼자 출격하는 흐름만 구현되어 있다'),
+  selectableIds: list(nonEmptyText(), {
+    uniqueValues: true,
+    refine: (ids, path, out) => {
+      if (ids.length !== SELECTABLE_CHARACTER_COUNT) {
+        report(
+          out,
+          path,
+          unsupportedValue(
+            `캐릭터 ${SELECTABLE_CHARACTER_COUNT}명`,
+            '선택되지 않은 1명이 찻집 지킴이(keeper: unselectedCharacter)가 되고 허브 화면은 2열로 배치된다',
+            `${ids.length}명`,
+          ),
+        );
       }
     },
-  },
-);
+  }),
+  firstSelection: lit('playerChoice'),
+  nextDefault: lit('previousKeeper'),
+  allowReselect: bool(),
+  keeper: lit('unselectedCharacter'),
+  talkOrder: lit('cyclePerCharacter'),
+  initialDialogueIndex: nonNegativeInt(),
+  dialoguePolicy: dialoguePolicySchema,
+  economy: economySchema,
+});
 
 // ---------------------------------------------------------------------------
 // 스키마: characters
@@ -714,7 +889,7 @@ const statsSchema = obj<CharacterStats>({
   shield: nonNegative(),
   mp: nonNegative(),
   speed: nonNegative(),
-  critRate: probability(),
+  critRate: fixedNum(0, '치명타는 구현되지 않았다 (meta.rules.damage.critEnabled 도 false 고정)'),
 });
 
 /** SkillBase 공통 필드 (dash / targetPulse 변형에 펼쳐 넣는다) */
@@ -754,13 +929,14 @@ const dashSkillSchema = obj<DashSkillDef>({
 const pulseSkillSchema = obj<TargetPulseSkillDef>(
   {
     ...skillBaseShape(),
+    canClearBullets: fixedBool(false, '탄 제거는 근접 부채꼴 휘두르기와 dash 스킬만 구현되어 있다'),
     type: lit('targetPulse'),
     requiresTargetOnCast: bool(),
     pulseTimesMs: list(nonNegative(), { min: 1, refine: nonDecreasing }),
     retargetEachPulse: bool(),
     missingTarget: lit('skipPulse'),
     areaRadiusPx: nonNegative(),
-    maxHitsPerEnemyPerPulse: nonNegativeInt(),
+    maxHitsPerEnemyPerPulse: fixedNum(1, '펄스는 한 틱의 순간 판정이라 범위 안의 적을 펄스마다 1회씩만 맞힌다'),
     targeting: lit('nearest'),
     hitShape: lit('targetCenteredCircle'),
   },
@@ -778,27 +954,21 @@ const pulseSkillSchema = obj<TargetPulseSkillDef>(
 
 const skillSchema = tagged<SkillDef, 'type'>('type', { dash: dashSkillSchema, targetPulse: pulseSkillSchema });
 
-const mascotSchema = obj<MascotDef>(
-  {
-    id: nonEmptyText(),
-    name: nonEmptyText(),
-    species: text(),
-    mode: lit('cosmeticFollow'),
-    cosmeticOnly: bool(),
-    hasCollision: bool(),
-    targetable: bool(),
-    canAttack: bool(),
-    offsetPx: px2(),
-    visual: text(),
-  },
-  {
-    refine: (mascot, path, out) => {
-      if (mascot.cosmeticOnly && (mascot.hasCollision || mascot.targetable || mascot.canAttack)) {
-        report(out, path, 'cosmeticOnly 마스코트는 hasCollision/targetable/canAttack 이 모두 false 여야 합니다');
-      }
-    },
-  },
-);
+/** 마스코트 고정 값 네 개(cosmeticOnly/hasCollision/targetable/canAttack)의 공통 이유 */
+const MASCOT_COSMETIC_REASON = '마스코트는 캐릭터를 따라다니는 장식(cosmeticOnly)만 구현되어 있다';
+
+const mascotSchema = obj<MascotDef>({
+  id: nonEmptyText(),
+  name: nonEmptyText(),
+  species: text(),
+  mode: lit('cosmeticFollow'),
+  cosmeticOnly: fixedBool(true, MASCOT_COSMETIC_REASON),
+  hasCollision: fixedBool(false, MASCOT_COSMETIC_REASON),
+  targetable: fixedBool(false, MASCOT_COSMETIC_REASON),
+  canAttack: fixedBool(false, MASCOT_COSMETIC_REASON),
+  offsetPx: px2(),
+  visual: text(),
+});
 
 const characterSchema = obj<CharacterDef>({
   id: nonEmptyText(),
@@ -841,18 +1011,38 @@ function weaponBaseShape() {
   };
 }
 
-const meleeWeaponSchema = obj<MeleeWeaponDef>({
-  ...weaponBaseShape(),
-  category: lit('melee'),
-  kind: lit('sector', 'category "melee" 무기는 kind 가 "sector" 여야 합니다'),
-  arcDeg: num({ gt: 0, max: 360 }),
-  activeMs: positive(),
-  maxContactsPerEnemyPerSwing: positiveInt(),
-});
+/** fireRate 허용 오차(초당 공격 수): 소수 둘째 자리 반올림까지 허용 */
+const FIRE_RATE_TOLERANCE = 0.005;
+
+/** fireRate 는 설명용 사본이고 실제 공격 간격은 intervalMs 로만 정해진다 — 둘이 어긋나면 거부한다 */
+function checkFireRate(weapon: WeaponDef, path: string, out: string[]): void {
+  const expected = MS_PER_SECOND / weapon.intervalMs;
+  if (Math.abs(weapon.fireRate - expected) > FIRE_RATE_TOLERANCE) {
+    report(
+      out,
+      joinPath(path, 'fireRate'),
+      `intervalMs(${weapon.intervalMs}) 로 계산한 초당 공격 수 ${roundForMessage(expected)} 와 같아야 합니다 — 공격 간격은 intervalMs 로만 정해진다 (받은 값: ${weapon.fireRate})`,
+    );
+  }
+}
+
+const meleeWeaponSchema = obj<MeleeWeaponDef>(
+  {
+    ...weaponBaseShape(),
+    projectileSpeed: fixedNum(0, '근접 무기는 투사체를 쏘지 않는다'),
+    category: lit('melee'),
+    kind: lit('sector', 'category "melee" 무기는 kind 가 "sector" 여야 합니다'),
+    arcDeg: num({ gt: 0, max: 360 }),
+    activeMs: positive(),
+    maxContactsPerEnemyPerSwing: positiveInt(),
+  },
+  { refine: checkFireRate },
+);
 
 const rangedWeaponSchema = obj<RangedWeaponDef>(
   {
     ...weaponBaseShape(),
+    canClearBullets: fixedBool(false, '탄 제거는 근접 부채꼴 휘두르기와 dash 스킬만 구현되어 있다'),
     category: lit('ranged'),
     kind: lit('projectile', 'category "ranged" 무기는 kind 가 "projectile" 이어야 합니다'),
     shots: list(obj<ShotDef>({ angleDeg: anyNumber(), lateralPx: anyNumber() }), { min: 1 }),
@@ -865,6 +1055,7 @@ const rangedWeaponSchema = obj<RangedWeaponDef>(
       if (!(weapon.projectileSpeed > 0)) {
         report(out, joinPath(path, 'projectileSpeed'), `원거리 무기는 0보다 커야 합니다 (받은 값: ${weapon.projectileSpeed})`);
       }
+      checkFireRate(weapon, path, out);
     },
   },
 );
@@ -875,6 +1066,21 @@ const weaponSchema = tagged<WeaponDef, 'category'>('category', { melee: meleeWea
 // 스키마: enemies
 // ---------------------------------------------------------------------------
 
+/** 탄 제거(eraseProjectiles)는 투사체(line/fan/radial)만 대상으로 한다 — 돌진·지면 공격의 erasable 고정 이유 */
+const NOT_PROJECTILE_ERASE_REASON = '탄 제거는 투사체(line/fan/radial)에만 적용되고 돌진·지면 공격은 지울 수 없다';
+/** 지면 폭발은 한 틱의 순간 판정이라 범위 안의 대상을 폭발마다 1회만 맞힌다 */
+const GROUND_BLAST_HIT_REASON = '지면 폭발은 한 틱의 순간 판정이라 범위 안의 대상을 폭발마다 1회만 맞힌다';
+
+/**
+ * 공격·패턴 한 주기(ms)가 0 이면 같은 틱 안에서 상태 전이 상한까지 공격이 반복된다.
+ * 돌진 durationMs 는 벽에 막히면 첫 활성 틱에 끝나므로(wallStop) 주기에 넣지 않는다.
+ */
+function requirePositiveCycle(cycleMs: number, formula: string, path: string, out: string[]): void {
+  if (!(cycleMs > 0)) {
+    report(out, path, `한 주기(${formula})가 0보다 커야 합니다 — 0 이면 한 틱 안에서 공격이 여러 번 반복된다 (받은 값: ${cycleMs})`);
+  }
+}
+
 const chargeAttackSchema = obj<ChargeAttackDef>({
   kind: lit('charge'),
   damage: nonNegative(),
@@ -884,28 +1090,45 @@ const chargeAttackSchema = obj<ChargeAttackDef>({
   maxHits: nonNegativeInt(),
   name: nonEmptyText(),
   telegraph: text(),
-  erasable: bool(),
+  erasable: fixedBool(false, NOT_PROJECTILE_ERASE_REASON),
 });
 
-const projectileAttackSchema = obj<ProjectileAttackDef>({
-  kind: oneOf<ProjectileAttackDef['kind']>(PROJECTILE_ATTACK_KINDS),
-  damage: nonNegative(),
-  speedPxS: positive(),
-  rangePx: positive(),
-  anglesDeg: list(anyNumber(), { min: 1 }),
-  erasable: bool(),
-  name: nonEmptyText(),
-  telegraph: text(),
-});
+const projectileAttackSchema = obj<ProjectileAttackDef>(
+  {
+    kind: oneOf<ProjectileAttackDef['kind']>(PROJECTILE_ATTACK_KINDS),
+    damage: nonNegative(),
+    speedPxS: positive(),
+    rangePx: positive(),
+    anglesDeg: list(anyNumber(), { min: 1 }),
+    erasable: bool(),
+    name: nonEmptyText(),
+    telegraph: text(),
+  },
+  {
+    refine: (attack, path, out) => {
+      if (attack.kind === 'line' && (attack.anglesDeg.length !== 1 || attack.anglesDeg[0] !== 0)) {
+        report(
+          out,
+          joinPath(path, 'anglesDeg'),
+          unsupportedValue(
+            '[0]',
+            'line 공격은 조준 방향으로 한 발만 쏘고 예고선(aimLine)도 그 방향 하나만 그린다 — 여러 갈래는 kind "fan" 을 쓴다',
+            `[${attack.anglesDeg.join(', ')}]`,
+          ),
+        );
+      }
+    },
+  },
+);
 
 const groundAttackSchema = obj<GroundAttackDef>({
   kind: lit('ground'),
   damage: nonNegative(),
   radiusPx: nonNegative(),
-  maxHits: nonNegativeInt(),
+  maxHits: fixedNum(1, GROUND_BLAST_HIT_REASON),
   name: nonEmptyText(),
   telegraph: text(),
-  erasable: bool(),
+  erasable: fixedBool(false, NOT_PROJECTILE_ERASE_REASON),
 });
 
 const enemyAttackSchema = tagged<EnemyAttackDef, 'kind'>('kind', {
@@ -935,6 +1158,7 @@ const enemySchema = obj<EnemyDef>(
       if (enemy.maxPx < enemy.minPx) {
         report(out, joinPath(path, 'maxPx'), `minPx(${enemy.minPx}) 이상이어야 합니다 (받은 값: ${enemy.maxPx})`);
       }
+      requirePositiveCycle(enemy.windupMs + enemy.recoveryMs, 'windupMs + recoveryMs', path, out);
     },
   },
 );
@@ -957,16 +1181,26 @@ const radialPhaseSchema = obj<RadialPatternPhase>(
       if (phase.offsetsDeg.length !== phase.volleyTimesMs.length) {
         report(out, joinPath(path, 'offsetsDeg'), `volleyTimesMs 와 길이가 같아야 합니다 (${phase.offsetsDeg.length} ≠ ${phase.volleyTimesMs.length})`);
       }
+      // volleyTimesMs 는 오름차순이므로 마지막 값이 마지막 볼리 시각이다 (recoveryAfter: lastVolley)
+      const lastVolleyMs = phase.volleyTimesMs[phase.volleyTimesMs.length - 1] ?? 0;
+      requirePositiveCycle(phase.windupMs + lastVolleyMs + phase.recoveryMs, 'windupMs + 마지막 volleyTimesMs + recoveryMs', path, out);
     },
   },
 );
 
-const chargePhaseSchema = obj<ChargePatternPhase>({
-  windupMs: nonNegative(),
-  speedPxS: positive(),
-  durationMs: nonNegative(),
-  recoveryMs: nonNegative(),
-});
+const chargePhaseSchema = obj<ChargePatternPhase>(
+  {
+    windupMs: nonNegative(),
+    speedPxS: positive(),
+    durationMs: nonNegative(),
+    recoveryMs: nonNegative(),
+  },
+  {
+    refine: (phase, path, out) => {
+      requirePositiveCycle(phase.windupMs + phase.recoveryMs, 'windupMs + recoveryMs', path, out);
+    },
+  },
+);
 
 const groundPhaseSchema = obj<GroundPatternPhase>({
   windupPerBlastMs: nonNegative(),
@@ -1003,23 +1237,36 @@ const chargePatternSchema = obj<ChargePatternDef>({
   phase2: chargePhaseSchema,
   telegraph: text(),
   vfxColor: hexColor(),
-  erasable: bool(),
+  erasable: fixedBool(false, NOT_PROJECTILE_ERASE_REASON),
 });
 
-const groundPatternSchema = obj<GroundPatternDef>({
-  id: nonEmptyText(),
-  name: nonEmptyText(),
-  kind: lit('ground'),
-  lockAt: lit('eachWindupStart'),
-  damage: nonNegative(),
-  maxHitsPerBlast: nonNegativeInt(),
-  gapAfterBlastMs: nonNegative(),
-  phase1: groundPhaseSchema,
-  phase2: groundPhaseSchema,
-  telegraph: text(),
-  vfxColor: hexColor(),
-  erasable: bool(),
-});
+const GROUND_PHASE_KEYS = ['phase1', 'phase2'] as const;
+
+const groundPatternSchema = obj<GroundPatternDef>(
+  {
+    id: nonEmptyText(),
+    name: nonEmptyText(),
+    kind: lit('ground'),
+    lockAt: lit('eachWindupStart'),
+    damage: nonNegative(),
+    maxHitsPerBlast: fixedNum(1, GROUND_BLAST_HIT_REASON),
+    gapAfterBlastMs: nonNegative(),
+    phase1: groundPhaseSchema,
+    phase2: groundPhaseSchema,
+    telegraph: text(),
+    vfxColor: hexColor(),
+    erasable: fixedBool(false, NOT_PROJECTILE_ERASE_REASON),
+  },
+  {
+    refine: (pattern, path, out) => {
+      for (const key of GROUND_PHASE_KEYS) {
+        const phase = pattern[key];
+        const cycleMs = phase.windupPerBlastMs * phase.blasts + pattern.gapAfterBlastMs * (phase.blasts - 1) + phase.recoveryMs;
+        requirePositiveCycle(cycleMs, 'windupPerBlastMs × blasts + gapAfterBlastMs × (blasts − 1) + recoveryMs', joinPath(path, key), out);
+      }
+    },
+  },
+);
 
 const bossPatternSchema = tagged<BossPatternDef, 'kind'>('kind', {
   radial: radialPatternSchema,
@@ -1035,7 +1282,7 @@ const bossSchema = obj<BossDef>(
     hp: positive(),
     radiusPx: positive(),
     spawnPx: px2(),
-    baseMovePxS: nonNegative(),
+    baseMovePxS: fixedNum(0, '보스는 제자리에서 패턴을 쓰고 돌진(charge) 패턴으로만 움직인다'),
     phase2AtOrBelowHp: nonNegative(),
     transition: lit('finishCurrentThenUpgradeOnce'),
     cycle: list(nonEmptyText(), { min: 1 }),
@@ -1085,9 +1332,9 @@ const enemyAiSchema = obj<EnemyAIRules>({
 
 const lootSchema = obj<LootRules>(
   {
-    starterLocked: bool(),
-    maxLootWeapons: nonNegativeInt(),
-    manualSwitch: bool(),
+    starterLocked: fixedBool(true, '기본 무기는 항상 유지되며 버리거나 바꿀 수 없다'),
+    maxLootWeapons: fixedNum(1, '루팅 무기 슬롯은 1칸만 구현되어 있다'),
+    manualSwitch: fixedBool(false, '무기 수동 전환은 구현되지 않았다 (MP 가 모자라면 그 공격만 기본 무기로 자동 대체)'),
     insufficientMp: lit('useStarterForThisAttack'),
     mpCostPerAttack: bool(),
     equipOnInteract: bool(),
@@ -1100,9 +1347,9 @@ const lootSchema = obj<LootRules>(
     allowDuplicates: bool(),
     treasureDropChance: probability(),
     rollsPerRoom: nonNegativeInt(),
-    discardFloorItemsOnRoomExit: bool(),
+    discardFloorItemsOnRoomExit: fixedBool(true, '방을 나가면 바닥에 남은 무기는 항상 사라진다'),
     keepEquippedAcrossRooms: bool(),
-    discardEquippedLootOnReturn: bool(),
+    discardEquippedLootOnReturn: fixedBool(true, '귀환하면 런 사본과 함께 장착한 루팅 무기도 항상 사라진다'),
   },
   {
     refine: (loot, path, out) => {
@@ -1131,7 +1378,7 @@ const dungeonSchema = obj<DungeonDef>(
       },
     }),
     stepSelection: lit('independent'),
-    returnAllowed: bool(),
+    returnAllowed: fixedBool(false, '이전 방으로 되돌아가는 문은 구현되지 않았다 — 출구는 항상 다음 방으로만 이어진다'),
     doorInteractRangePx: nonNegative(),
     spawnPx: px2(),
     bossRoomPlayerPx: px2(),
@@ -1140,8 +1387,8 @@ const dungeonSchema = obj<DungeonDef>(
     entryGraceMs: nonNegative(),
     lockExitUntilAllDead: bool(),
     normalRosters: list(list(nonEmptyText(), { min: 1 }), { min: 1 }),
-    killAllForClear: bool(),
-    zone: nonNegativeInt(),
+    killAllForClear: fixedBool(true, '전투 방은 항상 모든 적을 쓰러뜨려야 정리된다'),
+    zone: fixedNum(1, '구역 번호는 진행·표시에 쓰이지 않으며 MVP 던전은 1구역 하나뿐이다'),
     objective: text(),
     roomNames: obj<Record<RoomKindKey, string>>({
       start: nonEmptyText(),
@@ -1188,7 +1435,8 @@ const upgradeSchema = obj<UpgradeDef>(
     target: nonEmptyText(),
     mode: lit('add'),
     maxLevel: nonNegativeInt(),
-    costs: list(nonNegative()),
+    /** 재화는 정수로만 쌓이므로 비용도 0 이상의 정수 */
+    costs: list(nonNegativeInt()),
     perLevel: anyNumber(),
     description: text(),
   },
@@ -1203,11 +1451,11 @@ const upgradeSchema = obj<UpgradeDef>(
 
 const dialogueLineSchema = obj<DialogueLine>({ speakerId: nonEmptyText(), text: nonEmptyText() });
 
-/** when 조건: 허용 키는 characterId / outcome 뿐 (알 수 없는 키는 문제로 보고) */
-const dialogueConditionSchema = obj<DialogueCondition>(
-  { characterId: optional(nonEmptyText()), outcome: optional(outcomeSchema) },
-  { exact: true },
-);
+/** when 조건: 허용 키는 characterId / outcome 뿐 (obj 기본 규칙대로 알 수 없는 키는 문제로 보고) */
+const dialogueConditionSchema = obj<DialogueCondition>({
+  characterId: optional(nonEmptyText()),
+  outcome: optional(outcomeSchema),
+});
 
 const dialogueEntrySchema = obj<DialogueEntry>({
   id: nonEmptyText(),
@@ -1262,13 +1510,31 @@ function idSetOf(elements: readonly unknown[]): Set<string> {
   return ids;
 }
 
-function checkCharacterRefs(characters: readonly unknown[], weaponIds: ReadonlySet<string>, out: string[]): void {
+function checkCharacterRefs(characters: readonly unknown[], weapons: readonly unknown[], out: string[]): void {
+  const weaponIds = idSetOf(weapons);
+  const checkedStarters = new Set<string>();
   const mascotOwner = new Map<string, number>();
   characters.forEach((character, index) => {
     const base = indexPath('characters', index, character);
     const weaponId = stringFieldOf(character, 'startingWeaponId');
     if (weaponId !== null && !weaponIds.has(weaponId)) {
       report(out, `${base}.startingWeaponId`, `존재하지 않는 무기 id 입니다 (받은 값: ${quote(weaponId)})`);
+    } else if (weaponId !== null && !checkedStarters.has(weaponId)) {
+      // 기본 무기는 MP 가 모자랄 때 대신 쓰는 무기(insufficientMp: useStarterForThisAttack)라 MP 를 쓰지 않아야 한다
+      checkedStarters.add(weaponId);
+      const weaponIndex = weapons.findIndex((weapon) => stringFieldOf(weapon, 'id') === weaponId);
+      const mpCost = fieldOf(weapons[weaponIndex], 'mpCost');
+      if (typeof mpCost === 'number' && mpCost !== 0) {
+        report(
+          out,
+          `${indexPath('weapons', weaponIndex, weapons[weaponIndex])}.mpCost`,
+          unsupportedValue(
+            '0',
+            `${base} 의 기본 무기다 — 기본 무기는 MP 가 모자랄 때 대신 쓰는 무기(insufficientMp: useStarterForThisAttack)라 MP 를 쓰지 않는다`,
+            String(mpCost),
+          ),
+        );
+      }
     }
     // 마스코트 텍스처 키(mascot.<id>)가 충돌하지 않도록 캐릭터 간 마스코트 id 도 유일해야 한다
     const mascotId = stringFieldOf(fieldOf(character, 'mascot'), 'id');
@@ -1299,6 +1565,8 @@ function checkHubRefs(
   const saveDefault = fieldOf(economy, 'saveDefault');
   if (!isRecord(saveDefault)) return;
   const currencyId = stringFieldOf(fieldOf(economy, 'currency'), 'id');
+  const levelStart = fieldOf(fieldOf(economy, 'shop'), 'levelStart');
+  checkSaveDefaultKeys(saveDefault, currencyId, upgrades, out);
   if (currencyId !== null) {
     if (!Object.hasOwn(saveDefault, currencyId)) {
       report(out, 'hub.economy.saveDefault', `통화 id ${quote(currencyId)} 키가 없습니다`);
@@ -1321,11 +1589,43 @@ function checkHubRefs(
       return;
     }
     const level = saveDefault[id];
+    if (typeof level !== 'number') return;
     const maxLevel = fieldOf(upgrade, 'maxLevel');
-    if (typeof level === 'number' && typeof maxLevel === 'number' && (!Number.isInteger(level) || level > maxLevel)) {
+    if (typeof maxLevel === 'number' && (!Number.isInteger(level) || level > maxLevel)) {
       report(out, `hub.economy.saveDefault.${id}`, `0..maxLevel(${maxLevel}) 범위의 정수여야 합니다 (받은 값: ${level})`);
+    } else if (typeof levelStart === 'number' && level !== levelStart) {
+      // 새 저장은 saveDefault 로 시작하므로, 두 값이 다르면 "처음 레벨" 규칙이 둘로 갈린다
+      report(
+        out,
+        `hub.economy.saveDefault.${id}`,
+        `hub.economy.shop.levelStart(${levelStart}) 와 같아야 합니다 — 새 저장의 업그레이드 레벨은 levelStart 에서 시작한다 (받은 값: ${level})`,
+      );
     }
   });
+}
+
+/**
+ * saveDefault 키 집합은 {통화 id} ∪ {업그레이드 id} 와 같아야 한다 (빠진 키는 checkHubRefs 가 보고).
+ * 통화 id 나 업그레이드 id 가 깨져 있으면 허용 집합을 알 수 없으므로 건너뛴다 (구조 검사가 보고).
+ */
+function checkSaveDefaultKeys(
+  saveDefault: Record<string, unknown>,
+  currencyId: string | null,
+  upgrades: readonly unknown[],
+  out: string[],
+): void {
+  if (currencyId === null) return;
+  const allowed = [currencyId];
+  for (const upgrade of upgrades) {
+    const id = stringFieldOf(upgrade, 'id');
+    if (id === null) return;
+    allowed.push(id);
+  }
+  for (const key of Object.keys(saveDefault)) {
+    if (!allowed.includes(key)) {
+      report(out, `hub.economy.saveDefault.${key}`, `알 수 없는 키입니다 (허용: ${allowed.join(', ')})`);
+    }
+  }
 }
 
 function checkDungeonRefs(
@@ -1358,6 +1658,33 @@ function checkDungeonRefs(
       }
     });
   }
+}
+
+/**
+ * 움직이는 적의 거리 밴드(maxPx − minPx)는 한 틱 이동량(movePxS / tickHz) 이상이어야 한다.
+ * 더 좁으면 밴드 밖에서 한 틱 이동할 때 밴드를 건너뛰어 앞뒤로 흔들리기만 하고 공격하지 못한다.
+ */
+function checkEnemyBands(root: unknown, out: string[]): void {
+  const tickHz = fieldOf(fieldOf(fieldOf(root, 'meta'), 'rules'), 'tickHz');
+  if (typeof tickHz !== 'number' || !Number.isFinite(tickHz) || !(tickHz > 0)) return;
+  elementsOf(fieldOf(root, 'enemies')).forEach((enemy, index) => {
+    const movePxS = fieldOf(enemy, 'movePxS');
+    const minPx = fieldOf(enemy, 'minPx');
+    const maxPx = fieldOf(enemy, 'maxPx');
+    if (typeof movePxS !== 'number' || typeof minPx !== 'number' || typeof maxPx !== 'number') return;
+    if (!Number.isFinite(movePxS) || !Number.isFinite(minPx) || !Number.isFinite(maxPx)) return;
+    // 정지형(movePxS 0)은 밴드로 움직이지 않고, maxPx < minPx 는 구조 검사가 보고한다
+    if (!(movePxS > 0) || maxPx < minPx) return;
+    const stepPx = movePxS / tickHz;
+    const bandPx = maxPx - minPx;
+    if (bandPx < stepPx) {
+      report(
+        out,
+        `${indexPath('enemies', index, enemy)}.maxPx`,
+        `거리 밴드 폭(maxPx − minPx = ${roundForMessage(bandPx)}px)이 한 틱 이동량(movePxS / tickHz = ${roundForMessage(stepPx)}px) 이상이어야 합니다 — 좁으면 밴드를 건너뛰며 공격하지 못한다 (받은 값: ${maxPx})`,
+      );
+    }
+  });
 }
 
 function checkBossRefs(boss: unknown, out: string[]): void {
@@ -1443,24 +1770,72 @@ function checkCrossReferences(root: unknown, out: string[]): void {
   const weaponIds = idSetOf(weapons);
   const enemyIds = idSetOf(enemies);
 
-  checkCharacterRefs(characters, weaponIds, out);
+  checkCharacterRefs(characters, weapons, out);
   checkHubRefs(root.hub, characterIds, upgrades, out);
   checkDungeonRefs(root.dungeon, root.boss, enemyIds, weaponIds, out);
+  checkEnemyBands(root, out);
   checkBossRefs(root.boss, out);
   checkUpgradeTargets(root, upgrades, out);
   checkDialogueRefs(root.dialogues, characterIds, out);
   checkPositions(root, out);
 }
 
+/** 구조 검사 + 교차 참조 검사 (강화 적용 사본도 이 검사로 다시 확인한다) */
+function checkStructure(raw: unknown, out: string[]): void {
+  gameDataSchema.check(raw, '', out);
+  checkCrossReferences(raw, out);
+}
+
+/** 사본 검사 문제에 어떤 업그레이드 조합을 적용한 사본인지 덧붙인다 */
+function reportCopyProblems(label: string, problems: readonly string[], out: string[]): void {
+  for (const problem of problems) out.push(`${label} ${problem}`);
+}
+
 /**
- * 게임 데이터 전체를 검사해 문제 목록을 반환한다 (빈 배열 = 정상).
- * 구조(필수 키/타입/리터럴/범위) + 교차 참조를 모두 검사하며, 어떤 입력에도 예외를 던지지 않는다.
+ * 강화 적용 사본 검사 — 구조·교차 검사를 모두 통과한 데이터에만 실행한다.
+ * 런 시작과 같은 buildRunData 로 업그레이드를 적용한 사본을 checkStructure 로 다시 검사해,
+ * 강화 때문에 범위를 벗어나는 값(예: 음수 shieldDelayMs, 0 이하 HP)을 부팅 시점에 잡는다.
+ * 1) 업그레이드마다 단독으로 Lv 1..maxLevel (다른 업그레이드는 Lv 0) — 업그레이드별로 처음 실패한 레벨만 보고
+ * 2) 단독 사본이 모두 통과하면, 모든 업그레이드를 maxLevel 로 함께 적용한 사본
+ * mode 가 add 뿐이라 각 값은 레벨에 선형이다. 같은 값을 여러 업그레이드가 반대 부호로 바꾸는 중간 조합은 따로 확인하지 않는다.
+ */
+function checkUpgradedRunCopies(data: GameData, out: string[]): void {
+  const noUpgrades: Record<string, number> = {};
+  for (const upgrade of data.upgrades) noUpgrades[upgrade.id] = 0;
+
+  let singlesOk = true;
+  data.upgrades.forEach((upgrade, index) => {
+    for (let level = 1; level <= upgrade.maxLevel; level++) {
+      const problems: string[] = [];
+      checkStructure(buildRunData(data, { ...noUpgrades, [upgrade.id]: level }), problems);
+      if (problems.length > 0) {
+        reportCopyProblems(`${indexPath('upgrades', index, upgrade)} Lv ${level} 적용 후`, problems, out);
+        singlesOk = false;
+        return;
+      }
+    }
+  });
+  if (!singlesOk) return;
+
+  const maxLevels: Record<string, number> = {};
+  for (const upgrade of data.upgrades) maxLevels[upgrade.id] = upgrade.maxLevel;
+  const problems: string[] = [];
+  checkStructure(buildRunData(data, maxLevels), problems);
+  const levelText = data.upgrades.map((upgrade) => `${upgrade.id} Lv ${upgrade.maxLevel}`).join(', ');
+  reportCopyProblems(`upgrades[*] 전부 최대 레벨(${levelText}) 적용 후`, problems, out);
+}
+
+/**
+ * 게임 데이터 전체를 검사해 문제 목록을 반환한다 (빈 배열 = 정상). 어떤 입력에도 예외를 던지지 않는다.
+ * 구조(필수 키/알 수 없는 키/타입/리터럴/범위/지원 값) + 교차 참조를 검사하고,
+ * 둘 다 통과하면 강화 적용 사본(checkUpgradedRunCopies)까지 검사한다.
  */
 export function validateGameData(raw: unknown): string[] {
   const problems: string[] = [];
   try {
-    gameDataSchema.check(raw, '', problems);
-    checkCrossReferences(raw, problems);
+    checkStructure(raw, problems);
+    // 구조가 통과했으므로 raw 는 GameData 형태다
+    if (problems.length === 0) checkUpgradedRunCopies(raw as GameData, problems);
   } catch (error) {
     problems.push(`${pathLabel('')}: 검증 중 예외가 발생했습니다 (${String(error)})`);
   }

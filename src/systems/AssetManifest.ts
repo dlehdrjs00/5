@@ -12,7 +12,15 @@
  *  - 투사체(proj.*): 진행 방향 = 오른쪽(+X, 0°) → 렌더러가 진행 각도로 회전
  */
 import type { GameData } from '../types/gameData';
-import { AnimKeys, SpriteFrames, TextureKeys } from './textureKeys';
+import {
+  AnimKeys,
+  KNOWN_SKILL_CLEAR_VFX,
+  KNOWN_SKILL_VFX,
+  KNOWN_WEAPON_VFX,
+  SpriteFrames,
+  TextureKeys,
+  WeaponVfx,
+} from './textureKeys';
 
 // ---------------------------------------------------------------------------
 // 타입
@@ -114,7 +122,8 @@ const FIXED_COMMON_SIZES: Readonly<Record<string, readonly [number, number]>> = 
   [TextureKeys.vfxSplash]: [16, 16],
   [TextureKeys.vfxShadow]: [16, 6],
   [TextureKeys.vfxRain]: [2, 8],
-  [TextureKeys.vfxPearl]: [10, 10],
+  // 적 탄 두 종은 표시 배율 1(텍셀 = 캔버스 2px)로 그려지도록 8×8 (ProjectileLayer 의 snapPixelScale)
+  [TextureKeys.vfxPearl]: [8, 8],
   [TextureKeys.enemyBullet]: [8, 8],
 };
 
@@ -163,18 +172,39 @@ export function commonTextureSize(data: Readonly<GameData>, key: string): [numbe
   return fixed ? [fixed[0], fixed[1]] : null;
 }
 
-/** 원거리 투사체 텍스처 크기 — 무기 vfx 별 실루엣 (진행 방향 = +X) */
+/** 원거리 투사체 텍스처 크기 — 무기 vfx 별 실루엣 (진행 방향 = +X). 목록에 없는 이름은 8×8 */
 export function projectileTextureSize(vfx: string): [number, number] {
   switch (vfx) {
-    case 'willowArrow':
+    case WeaponVfx.willowArrow:
       return [12, 6];
-    case 'paperSwallows':
+    case WeaponVfx.paperSwallows:
       return [10, 8];
-    case 'inkDroplet':
-    case 'rainbowSplash':
+    case WeaponVfx.inkDroplet:
+    case WeaponVfx.rainbowSplash:
     default:
       return [8, 8];
   }
+}
+
+/**
+ * 데이터의 연출 이름(weapons[].vfx, characters[].skill.vfx, 대시 스킬 clearVfx) 가운데
+ * 렌더러가 모르는 이름을 찾아 경고 문장 목록으로 돌려준다 (없으면 빈 배열).
+ * 모르는 이름도 실행은 되지만 기본 연출로 그려지므로, 오타를 부팅 때 알아차리게 하려는 것이다.
+ */
+export function findUnknownVfxNames(data: Readonly<GameData>): string[] {
+  const out: string[] = [];
+  const check = (path: string, name: string, known: readonly string[], fallback: string): void => {
+    if (known.includes(name)) return;
+    out.push(`${path} '${name}' — 렌더러가 모르는 연출 이름이라 ${fallback}으로 그립니다 (알려진 이름: ${known.join(', ')})`);
+  };
+  data.weapons.forEach((w, i) => check(`weapons[${i}].vfx`, w.vfx, KNOWN_WEAPON_VFX, '무기 분류 기본 연출'));
+  data.characters.forEach((c, i) => {
+    check(`characters[${i}].skill.vfx`, c.skill.vfx, KNOWN_SKILL_VFX, '기본 포트레이트 모티프');
+    if (c.skill.type === 'dash') {
+      check(`characters[${i}].skill.clearVfx`, c.skill.clearVfx, KNOWN_SKILL_CLEAR_VFX, '기본 적탄 지우기 연출');
+    }
+  });
+  return out;
 }
 
 /** 무기 아이콘 크기 (HUD·바닥 드롭 공용) */

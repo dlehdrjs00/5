@@ -6,6 +6,8 @@
  * - 텍스처 → data URL 변환(포트레이트·무기 아이콘)은 씬이 TextureBridge 로 해서 DungeonViewAssets 로 넘긴다.
  * - 런마다 한 번 createDungeonViewContext() 로 불변 맥락을 만들고, 매 프레임 buildHudState() 를 호출한다.
  *   (매 프레임 새 객체를 만들어도 HudView 가 값 단위로 비교하므로 같은 상태면 DOM 변경은 없다)
+ * - 런 종료: RunEndRecorder 가 runEnded 시점(결과 화면 전)에 런 결과를 정산 대기로 1회 기록하고,
+ *   결과 화면 확인 키는 buildResultConfirmKeys() 가 UI 공용 키 + 데이터의 상호작용 키로 만든다.
  */
 import type { GameData, Rarity, ReturnOutcome, RoomKindKey, Rules, WeaponCategory } from '../types/gameData';
 import type { DungeonPlan, InteractionPrompt, RunSimView, SimEvent } from '../sim/simTypes';
@@ -405,6 +407,75 @@ export function buildRunResult(
     roomsCleared: view.roomsCleared,
     roomsTotal: ctx.combatRoomCount,
   };
+}
+
+/** 결과 화면 확인 키 중 UI 공용 키 (게임 동작 키가 아니다 — 데이터 키는 buildResultConfirmKeys 가 더한다) */
+export const RESULT_UI_CONFIRM_CODES: readonly string[] = Object.freeze(['Enter', 'NumpadEnter', 'Space']);
+
+/** 결과 화면(ResultOverlay) 확인 키 구성 */
+export interface ResultConfirmKeys {
+  /** 확인 키 (KeyboardEvent.code, 중복 없음) */
+  codes: string[];
+  /** 확인 버튼 키캡 문구 (데이터의 상호작용 키 라벨) */
+  keyLabel: string;
+}
+
+/**
+ * 결과 화면 확인 키 = UI 공용 키(Enter·NumpadEnter·Space) + 데이터의 상호작용 키(meta.rules.defaultKeys.interact).
+ * 던전에서 문을 여는 키로 결과 화면도 닫히게 하고, 키캡도 그 키의 라벨로 보여 준다 (허브 출격 키캡과 같은 기준).
+ */
+export function buildResultConfirmKeys(rules: Rules): ResultConfirmKeys {
+  const interact = rules.defaultKeys.interact;
+  const codes: string[] = [];
+  for (const code of [...RESULT_UI_CONFIRM_CODES, interact]) {
+    if (code !== '' && !codes.includes(code)) codes.push(code);
+  }
+  return { codes, keyLabel: keyLabel(interact) };
+}
+
+// ---------------------------------------------------------------------------
+// 런 종료 기록 (귀환 정산 대기)
+// ---------------------------------------------------------------------------
+
+/** 런 결과를 정산 대기로 기록하는 곳 — GameSession(finishRun 이 저장의 hub.pendingReturn 에 즉시 기록한다) */
+export interface RunResultSink {
+  finishRun(result: RunResult): void;
+}
+
+/**
+ * 런 종료 기록기 (런마다 1개). runEnded 를 받은 순간, 결과 화면을 띄우기 전에 런 결과를 정확히 1회 기록한다.
+ *
+ * - 결과 화면에서 새로고침하거나 탭을 닫아도 보상이 저장에 남는다. 정산(지갑 지급)은 허브 입장이나 다음 출격에서 1회 이뤄진다.
+ * - 결과 화면의 확인은 허브 전환만 맡는다.
+ * - 같은 런을 두 번 기록하면 앞 기록이 먼저 정산된 뒤 다시 대기 결과가 되어 보상이 두 번 들어간다.
+ *   그래서 두 번째 호출부터는 기록 대상을 부르지 않는다. 기록 대상이 예외를 던져도 다시 시도하지 않는다.
+ */
+export class RunEndRecorder {
+  private readonly sink: RunResultSink;
+  private result: RunResult | null = null;
+
+  constructor(sink: RunResultSink) {
+    this.sink = sink;
+  }
+
+  /** 이미 이 런의 결과를 기록했는가 */
+  get recorded(): boolean {
+    return this.result !== null;
+  }
+
+  /** 기록한 런 결과 (아직 기록하지 않았으면 null) */
+  get recordedResult(): RunResult | null {
+    return this.result === null ? null : { ...this.result };
+  }
+
+  /** 런 결과를 기록한다. 처음 기록하면 true, 이미 기록한 런이면 아무것도 하지 않고 false */
+  record(view: RunSimView, ctx: DungeonViewContext, outcome: ReturnOutcome, keeperId: string | null): boolean {
+    if (this.result !== null) return false;
+    const result = buildRunResult(view, ctx, outcome, keeperId);
+    this.result = result;
+    this.sink.finishRun(result);
+    return true;
+  }
 }
 
 // ---------------------------------------------------------------------------

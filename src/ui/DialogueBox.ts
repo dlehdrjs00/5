@@ -2,7 +2,9 @@
  * 비주얼 노벨 대화창.
  *
  * - 이름표(화자 색) + 본문 타자 효과(글자당 약 28ms) + 진행 표시(▼) + 건너뛰기 버튼.
- * - 진행: 대화창 클릭 / Space / Enter / E / J — 타자 중이면 전체 표시, 아니면 다음 줄.
+ * - 진행: 대화창 클릭 / 진행 키 — 타자 중이면 전체 표시, 아니면 다음 줄.
+ *   기본 진행 키는 UI 공용 키(Space / Enter / NumpadEnter)뿐이다. 게임 동작 키(데이터의 상호작용·공격 키)는
+ *   씬이 advanceCodes 로 넘긴다 (HubScene: UI 공용 키 + meta.rules.defaultKeys.interact·attack).
  * - 건너뛰기: 버튼 / Escape (skippable 일 때만).
  * - 재생 중에는 window keydown 을 capture 단계에서 가로채 전파를 막는다
  *   (씬 입력은 window bubble 단계 리스너이므로 대화 키가 게임 조작으로 새지 않는다).
@@ -16,7 +18,7 @@ import { UI_TEXT, formatText } from './strings';
 export type DialogueResult = 'completed' | 'skipped';
 
 export interface DialogueBoxOptions {
-  /** 진행 키 (KeyboardEvent.code). 기본: Space, Enter, NumpadEnter, KeyE, KeyJ */
+  /** 진행 키 (KeyboardEvent.code). 기본: DIALOGUE_DEFAULT_ADVANCE_CODES (Space, Enter, NumpadEnter) */
   advanceCodes?: readonly string[];
   /** 건너뛰기 키. 기본: Escape */
   skipCodes?: readonly string[];
@@ -24,7 +26,8 @@ export interface DialogueBoxOptions {
   charIntervalMs?: number;
 }
 
-const DEFAULT_ADVANCE_CODES: readonly string[] = ['Space', 'Enter', 'NumpadEnter', 'KeyE', 'KeyJ'];
+/** 기본 진행 키 — UI 공용 키만 (게임 동작 키는 씬이 데이터에서 만들어 넘긴다) */
+export const DIALOGUE_DEFAULT_ADVANCE_CODES: readonly string[] = Object.freeze(['Space', 'Enter', 'NumpadEnter']);
 const DEFAULT_SKIP_CODES: readonly string[] = ['Escape'];
 const DEFAULT_CHAR_INTERVAL_MS = 28;
 
@@ -117,7 +120,7 @@ export class DialogueBox {
     private readonly resolveSpeaker: (speakerId: string) => SpeakerInfo,
     opts: DialogueBoxOptions = {},
   ) {
-    this.advanceCodes = new Set(opts.advanceCodes ?? DEFAULT_ADVANCE_CODES);
+    this.advanceCodes = new Set(opts.advanceCodes ?? DIALOGUE_DEFAULT_ADVANCE_CODES);
     this.skipCodes = new Set(opts.skipCodes ?? DEFAULT_SKIP_CODES);
     this.charIntervalMs = Math.max(1, opts.charIntervalMs ?? DEFAULT_CHAR_INTERVAL_MS);
 

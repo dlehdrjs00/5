@@ -3,8 +3,10 @@
  *
  * 플레이어: SD 시트(idle/walk 애니), facingDeg 의 cos < 0 이면 flipX, 무적이면 깜박임, 그림자,
  *          피격 시 붉은 플래시, 대시 중 잔상(skill vfxColor). 사망 시 회색으로 쓰러짐.
- * 마스코트: cosmeticOnly 팔로워 (MascotFollower).
+ *          우선순위 = 피격 플래시 > 무적 깜박임 > 기본 (플래시 중엔 알파 1, renderMath.playerFlashState).
+ * 마스코트: cosmeticOnly 팔로워 (MascotFollower) — 방 안전 영역 안으로 들인다.
  * 적:      적 시트 애니, 최근 피격(lastHitTick 6틱 이내) 흰색 플래시, windup 떨림, 피해 입은 적은 HP 바.
+ *          HP 바는 머리 위가 기본이고, 위쪽 벽에 붙어 자리가 없으면 몸 아래에 그린다 (renderMath.placeEnemyHpBar).
  * 보스:    보스 시트 애니, 2페이즈면 돌진(charge) 패턴 vfxColor 계열 틴트 + 오라, 피격 플래시.
  * 사라진 uid 는 제거하고, enemyKilled 이벤트를 받은 적은 짧은 소멸 연출 후 제거한다.
  */
@@ -16,6 +18,7 @@ import { AnimKeys, SpriteFrames, TextureKeys } from '../systems/textureKeys';
 import { DEPTH, entityDepth } from './depth';
 import { FALLBACK_COLORS, RENDER_COLORS, darkenColor, hexToNumber, lightenColor, mixColor } from './colors';
 import { MascotFollower } from './MascotFollower';
+import { ENEMY_HP_BAR, SPRITE_ORIGIN_Y, placeEnemyHpBar, playerFlashState, type Box } from './renderMath';
 import { frameSize, playLoop, resolveTexture, setAnimSpeed, textureOr } from './textures';
 import type { VfxLayer } from './VfxLayer';
 
@@ -23,8 +26,6 @@ import type { VfxLayer } from './VfxLayer';
 const HIT_FLASH_TICKS = 6;
 /** 플레이어 피격 플래시(ms) */
 const PLAYER_HURT_FLASH_MS = 120;
-/** 무적 깜박임 주기(ms) */
-const INVULN_BLINK_MS = 70;
 /** 등장 페이드(ms) */
 const SPAWN_FADE_MS = 280;
 /** 대시 잔상 간격/수명(ms) */
@@ -35,10 +36,6 @@ const AFTERIMAGE_POOL_MAX = 18;
 const SHAKE_PERIOD_MS = 50;
 /** 소멸 연출(ms) */
 const DEATH_FADE_MS = 220;
-/** 스프라이트 기준점 (프레임 높이 대비) — 발이 몸 원의 아래쪽에 오도록 */
-const SD_ORIGIN_Y = 0.75;
-const ENEMY_ORIGIN_Y = 0.62;
-const BOSS_ORIGIN_Y = 0.62;
 /** 좌우 반전 판단 임계값 (cos) */
 const FLIP_EPS = 0.05;
 
@@ -92,6 +89,8 @@ export class EntityLayer {
   private readonly hpGfx: Phaser.GameObjects.Graphics;
   /** 2페이즈 틴트 색 (돌진 패턴 vfxColor — 없으면 첫 패턴) */
   private readonly bossPhase2Color: number;
+  /** HP 바·마스코트를 들여놓는 영역 (방 − 위쪽 벽 앞단) */
+  private readonly safeArea: Box;
 
   private player: PlayerVisual | null = null;
   private mascot: MascotFollower | null = null;
@@ -101,10 +100,11 @@ export class EntityLayer {
   private readonly dying = new Set<Phaser.GameObjects.GameObject>();
   private destroyed = false;
 
-  constructor(scene: Phaser.Scene, data: Readonly<GameData>, vfx: VfxLayer) {
+  constructor(scene: Phaser.Scene, data: Readonly<GameData>, vfx: VfxLayer, safeArea: Box) {
     this.scene = scene;
     this.data = data;
     this.vfx = vfx;
+    this.safeArea = { ...safeArea };
     const rush = data.boss.patterns.find((p) => p.kind === 'charge') ?? data.boss.patterns[0];
     this.bossPhase2Color = rush !== undefined ? hexToNumber(rush.vfxColor) : RENDER_COLORS.white;
     this.shadowKey = textureOr(scene, TextureKeys.vfxShadow, { width: 16, height: 6, color: RENDER_COLORS.shadow, shape: 'ellipse' });
@@ -242,7 +242,7 @@ export class EntityLayer {
       SpriteFrames.sd.idle[0],
     );
     const sprite = scene.add.sprite(view.player.x, view.player.y, resolved.key, resolved.frame);
-    sprite.setOrigin(0.5, resolved.isFallback ? 0.5 : SD_ORIGIN_Y);
+    sprite.setOrigin(0.5, resolved.isFallback ? 0.5 : SPRITE_ORIGIN_Y.sd);
     const shadow = scene.add.image(0, 0, this.shadowKey).setDepth(DEPTH.shadow);
     const auraKey = textureOr(scene, TextureKeys.vfxRipple, { width: 32, height: 32, color: RENDER_COLORS.white, shape: 'ring' });
     const aura = scene.add.image(0, 0, auraKey);
@@ -263,6 +263,7 @@ export class EntityLayer {
       hurtUntilMs: 0,
     };
     this.mascot = new MascotFollower(scene, character);
+    this.mascot.setBounds(this.safeArea);
     return this.player;
   }
 
@@ -294,12 +295,11 @@ export class EntityLayer {
     playLoop(sprite, p.moving || dashing ? pv.walkKey : pv.idleKey, pv.textureKey);
     setAnimSpeed(sprite, dashing ? 2 : 1);
 
-    // 피격 플래시 > 무적 깜박임 > 기본
-    if (timeMs < pv.hurtUntilMs) sprite.setTintFill(RENDER_COLORS.playerHurt);
+    // 피격 플래시 > 무적 깜박임 > 기본 (플래시 중에는 깜박임 알파를 적용하지 않는다)
+    const flash = playerFlashState(timeMs, pv.hurtUntilMs, view.isPlayerInvulnerable(), dashing);
+    if (flash.hurtFlash) sprite.setTintFill(RENDER_COLORS.playerHurt);
     else sprite.clearTint();
-    const invulnerable = view.isPlayerInvulnerable();
-    const blinkOff = invulnerable && !dashing && Math.floor(timeMs / INVULN_BLINK_MS) % 2 === 1;
-    sprite.setAlpha(blinkOff ? 0.35 : 1);
+    sprite.setAlpha(flash.alpha);
 
     // 그림자 (발밑)
     const shadowW = frameSize(this.scene, this.shadowKey, 16, 6).w;
@@ -404,7 +404,7 @@ export class EntityLayer {
       SpriteFrames.enemy.idle[0],
     );
     const sprite = scene.add.sprite(0, 0, resolved.key, resolved.frame);
-    sprite.setOrigin(0.5, resolved.isFallback ? 0.5 : isBoss ? BOSS_ORIGIN_Y : ENEMY_ORIGIN_Y);
+    sprite.setOrigin(0.5, resolved.isFallback ? 0.5 : isBoss ? SPRITE_ORIGIN_Y.boss : SPRITE_ORIGIN_Y.enemy);
     const shadow = scene.add.image(0, 0, this.shadowKey).setDepth(DEPTH.shadow);
     let aura: Phaser.GameObjects.Image | null = null;
     if (isBoss) {
@@ -534,18 +534,19 @@ export class EntityLayer {
       if (!e.alive || e.hp >= e.maxHp || e.maxHp <= 0) continue;
       const v = this.combatants.get(e.uid);
       if (v === undefined) continue;
-      const w = Math.max(12, Math.round(e.radius * 2));
-      const x = Math.round(e.x - w / 2);
-      const y = Math.round(e.y - e.radius - 12);
+      // 머리 위가 기본, 위쪽 벽에 붙어 자리가 없으면 몸 아래 (좌우·아래도 방 안으로)
+      const { x, y, width: w } = placeEnemyHpBar(e.x, e.y, e.radius, this.safeArea);
+      const { barPx, framePx } = ENEMY_HP_BAR;
       const ratio = Math.max(0, Math.min(1, e.hp / e.maxHp));
+      const fillW = Math.max(1, Math.round(w * ratio));
       g.fillStyle(RENDER_COLORS.hpBarFrame, 0.9);
-      g.fillRect(x - 1, y - 1, w + 2, 4);
+      g.fillRect(x - framePx, y - framePx, w + framePx * 2, barPx + framePx * 2);
       g.fillStyle(RENDER_COLORS.hpBarBack, 1);
-      g.fillRect(x, y, w, 2);
+      g.fillRect(x, y, w, barPx);
       g.fillStyle(lightenColor(v.color, 0.35), 1);
-      g.fillRect(x, y, Math.max(1, Math.round(w * ratio)), 2);
+      g.fillRect(x, y, fillW, barPx);
       g.fillStyle(darkenColor(v.color, 0.2), 1);
-      g.fillRect(x, y + 1, Math.max(1, Math.round(w * ratio)), 1);
+      g.fillRect(x, y + barPx - 1, fillW, 1);
     }
   }
 }

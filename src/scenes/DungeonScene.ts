@@ -5,6 +5,7 @@
  *   init(data)  : 출격 정보(DungeonSceneData) 검증. 아니면 create 에서 허브로 돌아간다.
  *   create()    : RunSimulation → DebugBridge 등록 → DungeonRenderer(첫 방 구성) → DOM 화면 'dungeon'
  *                 (HudView · Toasts · SkillCutIn · ResultOverlay) → InputManager(캔버스 마우스 공격 포함).
+ *                 결과 화면 확인 키 = UI 공용 키(Enter·NumpadEnter·Space) + meta.rules.defaultKeys.interact (키캡도 그 라벨).
  *   update()    : 고정 tickHz(60Hz) 누산기 루프. 프레임 delta 를 상한(MAX_FRAME_DELTA_MS) 안에서 누산하고
  *                 1000/tickHz ms 마다 1스텝, 프레임당 최대 MAX_STEPS_PER_FRAME 스텝(상한에 걸리면 남은 누적은 버린다).
  *                 디버그 배속(DebugBridge.speed)은 누산 delta 와 프레임당 상한에 함께 곱한다.
@@ -13,17 +14,21 @@
  *                 스텝 이벤트: roomEntered 면 renderer.buildRoom → renderer.handleEvents → 토스트/컷인/결과.
  *                 매 프레임 renderer.render(sim, delta) + hud.update(buildHudState(...))
  *                 + 플레이어를 가리는 토스트만 흐리게(Toasts.setAvoidRect).
- *   runEnded    : 스텝 중단·입력 비활성 → RESULT_DELAY_MS 동안 연출(렌더는 계속) → ResultOverlay →
- *                 확인 시 GameSession.finishRun(결과) → HubScene (정산은 허브가 consumePendingReturn 으로 1회).
+ *   runEnded    : 스텝 중단·입력 비활성 → 그 자리에서 GameSession.finishRun(결과)로 런 결과를 저장에 정산 대기로 기록
+ *                 (RunEndRecorder, 런마다 정확히 1회) → RESULT_DELAY_MS 동안 연출(렌더는 계속) → ResultOverlay →
+ *                 확인 시 HubScene 전환만 한다 (정산은 허브가 consumePendingReturn 으로 1회).
+ *                 결과 화면에서 새로고침하거나 탭을 닫아도 기록이 남아 다음 허브 입장에서 정산된다.
+ *                 결과 화면 도중 디버그 재출격(startRun 이 대기 결과를 먼저 정산)이나 저장 초기화로 씬이 바뀌어도
+ *                 확인 대기는 세대 번호로 무효가 되어 허브 전환·중복 기록이 일어나지 않는다.
  *   SHUTDOWN    : DebugBridge 해제, InputManager·렌더러·DOM 화면·타이머 정리 (씬을 몇 번 오가도 누수 없음).
  *
  * 씬은 시뮬레이션을 RunSimView(읽기 전용)·step(input)·queueDebug 로만 다룬다.
  */
 import * as Phaser from 'phaser';
 import { DungeonRenderer } from '../render/DungeonRenderer';
+import { autopilotInput } from '../sim/autopilot';
 import { RunSimulation } from '../sim/RunSimulation';
 import type { SimEvent } from '../sim/simTypes';
-import { autopilotInput } from '../sim/testSupport';
 import { DebugBridge } from '../systems/DebugBridge';
 import { GameSession, type RunLaunchInfo } from '../systems/GameSession';
 import { InputManager } from '../systems/InputManager';
@@ -37,10 +42,11 @@ import type { HudBossInfo } from '../ui/uiTypes';
 import type { ReturnOutcome } from '../types/gameData';
 import {
   DungeonToastPolicy,
+  RunEndRecorder,
   buildCutInInfo,
   buildHudState,
+  buildResultConfirmKeys,
   buildResultInfo,
-  buildRunResult,
   createDungeonViewContext,
   type DungeonViewContext,
 } from './dungeonViewModel';
@@ -77,6 +83,8 @@ export class DungeonScene extends Phaser.Scene {
   private cutIn: SkillCutIn | null = null;
   private resultOverlay: ResultOverlay | null = null;
   private resultTimer: Phaser.Time.TimerEvent | null = null;
+  /** 이번 런 결과를 runEnded 시점에 정산 대기로 1회 기록한다 */
+  private runEndRecorder: RunEndRecorder | null = null;
   private phase: DungeonPhase = 'running';
   private accumulatorMs = 0;
   /** 렌더러에 마지막으로 buildRoom 한 방 (roomIndex:enterTick) — 같은 방을 두 번 짓지 않는다 */
@@ -127,12 +135,14 @@ export class DungeonScene extends Phaser.Scene {
     });
     this.viewContext = context;
     this.toastPolicy = new DungeonToastPolicy(context);
+    this.runEndRecorder = new RunEndRecorder(GameSession.get());
 
     const screen = ui.createScreen(SCREEN_NAME);
     this.hud = new HudView(screen);
     this.toasts = new Toasts(screen);
     this.cutIn = new SkillCutIn(screen);
-    this.resultOverlay = new ResultOverlay(screen);
+    const resultKeys = buildResultConfirmKeys(rules);
+    this.resultOverlay = new ResultOverlay(screen, { confirmCodes: resultKeys.codes, confirmKeyLabel: resultKeys.keyLabel });
     this.hud.update(buildHudState(sim, context));
 
     this.controls = new InputManager(rules, { pointerTarget: this.game.canvas });
@@ -262,6 +272,8 @@ export class DungeonScene extends Phaser.Scene {
     // 결과를 기다리는 동안 게임 입력은 받지 않는다 (누르던 키도 해제)
     this.controls?.reset();
     this.controls?.setEnabled(false);
+    // 결과 화면을 띄우기 전에 런 결과를 저장에 남긴다 (결과 화면에서 새로고침·탭 닫기를 해도 보상이 사라지지 않는다)
+    this.recordRunEnd(outcome);
     const generation = this.generation;
     this.resultTimer = this.time.delayedCall(RESULT_DELAY_MS, () => {
       this.resultTimer = null;
@@ -270,20 +282,34 @@ export class DungeonScene extends Phaser.Scene {
     });
   }
 
+  /** 런 결과를 정산 대기로 기록한다 (GameSession.finishRun → 저장의 hub.pendingReturn, 런마다 정확히 1회) */
+  private recordRunEnd(outcome: ReturnOutcome): void {
+    const sim = this.sim;
+    const context = this.viewContext;
+    const launch = this.launch;
+    const recorder = this.runEndRecorder;
+    if (sim === null || context === null || launch === null || recorder === null) return;
+    try {
+      recorder.record(sim, context, outcome, launch.keeperId);
+    } catch (error) {
+      // 기록이 실패해도(데이터와 맞지 않는 결과 등) 게임 루프를 멈추지 않고 결과 화면은 그대로 보여 준다
+      console.error('[DungeonScene] 런 결과를 정산 대기로 기록하지 못했습니다.', error);
+    }
+  }
+
   private async showResult(outcome: ReturnOutcome, generation: number): Promise<void> {
     const sim = this.sim;
     const context = this.viewContext;
     const overlay = this.resultOverlay;
-    const launch = this.launch;
-    if (sim === null || context === null || overlay === null || launch === null) return;
+    if (sim === null || context === null || overlay === null) return;
     this.phase = 'result';
     this.toasts?.clear();
     this.cutIn?.stop();
     await overlay.show(buildResultInfo(sim, context, outcome));
     // 결과 화면이 떠 있는 동안 씬이 다른 이유(디버그 재출격·저장 초기화 등)로 종료되었으면 아무것도 하지 않는다
     if (generation !== this.generation || this.phase !== 'result') return;
+    // 런 결과는 runEnded 때 이미 기록했다 — 확인은 허브 전환만 맡는다 (정산은 허브 입장에서 1회)
     this.phase = 'leaving';
-    GameSession.get().finishRun(buildRunResult(sim, context, outcome, launch.keeperId));
     this.scene.start(SceneKeys.Hub);
   }
 
@@ -321,6 +347,7 @@ export class DungeonScene extends Phaser.Scene {
     this.sim = null;
     this.viewContext = null;
     this.toastPolicy = null;
+    this.runEndRecorder = null;
     this.lastBossInfo = null;
     this.builtRoomKey = '';
     this.accumulatorMs = 0;

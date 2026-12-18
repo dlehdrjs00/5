@@ -7,6 +7,13 @@
  *   시작 방: 아래쪽 가장자리가 물(선착장), 보물 방: 연등 장식.
  * - 출구 문: view.room.plan.exit 가 있으면 doorPx 중심에 doorClosed/doorOpen. 가장 가까운 벽을 향해 회전.
  *   장식(연등·화분)이 출구 문 자리에 걸리면 문 양옆으로 비켜 놓아 문을 가리지 않는다.
+ *   열린 문 물빛 틴트는 데이터 색에서 파생한 환경 팔레트(environmentColors().doorGlow)다.
+ * - 위쪽 벽 앞단: 월드 뷰포트가 방과 같은 크기라 위 벽에 붙은 캐릭터는 머리가 화면 끝에서 잘린다.
+ *   위쪽 가장자리 타일의 윗부분(renderMath.WALL_FRONT_LIP_PX)을 엔티티 앞(DEPTH.wallFront)에 한 번 더 그려,
+ *   머리가 벽 갓돌 뒤로 넘어간 것처럼 보이게 한다(위 벽 문 자리는 비운다). 아무것도 겹치지 않으면
+ *   아래 바닥과 같은 그림이라 보이지 않는다. 좌우·아래 벽은 몸 판정 원이 방 안에 머물러 잘림이
+ *   스프라이트 여백 몇 px(보스 구름 자락 최대 8px) 이하라 그대로 둔다.
+ *   safeArea(방 − 앞단)는 HP 바·마스코트·상호작용 힌트를 들여놓는 기준이다.
  * - 방 정보(이름·종류·좌표)는 모두 시뮬레이션 계획(RunSimView.room.plan)과 데이터에서 온다.
  */
 import * as Phaser from 'phaser';
@@ -14,7 +21,8 @@ import type { GameData, Px2, RoomKindKey } from '../types/gameData';
 import type { RunSimView } from '../sim/simTypes';
 import { TextureKeys } from '../systems/textureKeys';
 import { DEPTH, entityDepth } from './depth';
-import { FALLBACK_COLORS, RENDER_COLORS } from './colors';
+import { FALLBACK_COLORS, RENDER_COLORS, environmentColors } from './colors';
+import { nearestWall, roomSafeArea, type Box, type WallSide } from './renderMath';
 import { textureOr, type FallbackSpec } from './textures';
 
 /** 물결 띠 흐름 속도(px/s, 연출 값) */
@@ -27,26 +35,16 @@ const DOOR_GLOW_SCALE = 1.4;
 const DECOR_DOOR_CLEARANCE_TILES = 2.5;
 /** 문을 피한 장식을 벽을 따라 문 양옆으로 옮기는 거리(타일 배수, 연출 값) */
 const DECOR_DOOR_FLANK_TILES = 3;
+/** 앞단 바로 아래 그늘 줄 (앞단에 가린 캐릭터 위에만 눈에 띈다) */
+const WALL_FRONT_SHADOW = { heightPx: 1, alpha: 0.3 } as const;
 
-type Wall = 'top' | 'bottom' | 'left' | 'right';
+type Wall = WallSide;
 
 interface WaterStrip {
   sprite: Phaser.GameObjects.TileSprite;
   /** 흐름 방향 (단위 벡터) */
   fx: number;
   fy: number;
-}
-
-/** 위치에서 가장 가까운 벽 */
-function nearestWall(x: number, y: number, w: number, h: number): Wall {
-  const d: Array<[Wall, number]> = [
-    ['top', y],
-    ['bottom', h - y],
-    ['left', x],
-    ['right', w - x],
-  ];
-  d.sort((a, b) => a[1] - b[1]);
-  return d[0]?.[0] ?? 'top';
 }
 
 /** 벽 쪽(바깥)을 향하도록 하는 회전각(도). 그림의 '위쪽'이 바깥을 향한다 */
@@ -68,10 +66,14 @@ export class RoomLayer {
   private readonly roomW: number;
   private readonly roomH: number;
   private readonly tile: number;
+  /** 열린 문 물빛 (데이터 색에서 파생) */
+  readonly doorGlowColor: number;
 
   private floor: Phaser.GameObjects.RenderTexture | null = null;
   private waterStrips: WaterStrip[] = [];
   private decor: Phaser.GameObjects.GameObject[] = [];
+  /** 위쪽 벽 앞단 (물 띠 앞단은 흐름을 맞추려고 waterStrips 에 들어간다) */
+  private wallFront: Phaser.GameObjects.GameObject[] = [];
   private door: Phaser.GameObjects.Image | null = null;
   private doorGlow: Phaser.GameObjects.Image | null = null;
   private doorKeys = { closed: '', open: '' };
@@ -87,11 +89,25 @@ export class RoomLayer {
     this.roomW = rules.roomSizePx[0];
     this.roomH = rules.roomSizePx[1];
     this.tile = Math.max(1, rules.tilePx);
+    this.doorGlowColor = environmentColors(data).doorGlow;
+  }
+
+  /**
+   * HP 바·마스코트·상호작용 힌트처럼 꼭 보여야 하는 표시를 둘 영역 (월드 px).
+   * = 방 전체에서 위쪽 벽 앞단을 뺀 곳 (방 밖은 월드 뷰포트 밖이다).
+   */
+  get safeArea(): Box {
+    return roomSafeArea(this.roomW, this.roomH, this.tile);
   }
 
   /** 현재 방의 문 중심 (없으면 null) */
   get doorPosition(): { x: number; y: number } | null {
     return this.door === null ? null : { x: this.doorX, y: this.doorY };
+  }
+
+  /** 문 그림 한 변의 절반(px) — 힌트를 문틀 바깥에 둘 때 쓴다 (열림 연출 배율과 무관한 텍스처 크기, 문이 없으면 0) */
+  get doorHalfSize(): number {
+    return this.door === null ? 0 : Math.max(this.door.width, this.door.height) / 2;
   }
 
   get kind(): RoomKindKey {
@@ -106,6 +122,7 @@ export class RoomLayer {
     this.buildFloor(plan.kind);
     this.buildDecor(plan.kind, plan.exit?.doorPx ?? null);
     if (plan.exit !== null) this.buildDoor(plan.exit.doorPx[0], plan.exit.doorPx[1], view.room.exitOpen);
+    this.buildWallFront(plan.kind);
   }
 
   /** 매 프레임: 문 상태·물결 */
@@ -176,6 +193,8 @@ export class RoomLayer {
     this.waterStrips = [];
     for (const obj of this.decor) obj.destroy();
     this.decor = [];
+    for (const obj of this.wallFront) obj.destroy();
+    this.wallFront = [];
     this.door?.destroy();
     this.door = null;
     this.doorGlow?.destroy();
@@ -403,6 +422,44 @@ export class RoomLayer {
     return out;
   }
 
+  /**
+   * 위쪽 벽 앞단: 위쪽 가장자리 줄과 같은 텍스처(테두리 또는 물 띠)의 윗부분 WALL_FRONT_LIP_PX 를
+   * 엔티티 앞에 다시 그린다. 위쪽 벽에 출구 문이 있으면 문 그림 폭만큼 비워 문을 가리지 않는다.
+   */
+  private buildWallFront(kind: RoomKindKey): void {
+    const scene = this.scene;
+    const lip = this.safeArea.top;
+    if (lip <= 0) return;
+    const topIsWater = this.waterWalls(kind).includes('top');
+    const key = topIsWater
+      ? textureOr(scene, TextureKeys.tileWater, this.tileFallback(FALLBACK_COLORS.water))
+      : textureOr(scene, TextureKeys.tileRim, this.tileFallback(FALLBACK_COLORS.rim));
+    const segments: Array<[number, number]> = [];
+    const door = this.door;
+    if (door !== null && nearestWall(this.doorX, this.doorY, this.roomW, this.roomH) === 'top') {
+      const half = door.displayWidth / 2;
+      const gapFrom = Math.max(0, Math.floor(this.doorX - half));
+      const gapTo = Math.min(this.roomW, Math.ceil(this.doorX + half));
+      if (gapFrom > 0) segments.push([0, gapFrom]);
+      if (gapTo < this.roomW) segments.push([gapTo, this.roomW]);
+    } else {
+      segments.push([0, this.roomW]);
+    }
+    const shadow = scene.add.graphics().setDepth(DEPTH.wallFront);
+    shadow.fillStyle(RENDER_COLORS.shadow, WALL_FRONT_SHADOW.alpha);
+    this.wallFront.push(shadow);
+    for (const [x0, x1] of segments) {
+      const sprite = scene.add.tileSprite(x0, 0, x1 - x0, lip, key);
+      sprite.setOrigin(0, 0);
+      sprite.setDepth(DEPTH.wallFront);
+      // 아래 바닥(가장자리 줄)과 같은 텍스처 열이 보이도록 시작 열을 맞춘다
+      sprite.tilePositionX = x0;
+      if (topIsWater) this.waterStrips.push({ sprite, fx: -1, fy: 0 });
+      else this.wallFront.push(sprite);
+      shadow.fillRect(x0, lip, x1 - x0, WALL_FRONT_SHADOW.heightPx);
+    }
+  }
+
   private buildDoor(x: number, y: number, open: boolean): void {
     const scene = this.scene;
     const doorFallback = (color: number): FallbackSpec => ({ width: this.tile * 2, height: this.tile * 2, color, shape: 'rect' });
@@ -423,7 +480,7 @@ export class RoomLayer {
 
     const glowKey = textureOr(scene, TextureKeys.vfxRipple, { width: 32, height: 32, color: RENDER_COLORS.white, shape: 'ring' });
     const glow = scene.add.image(x, y, glowKey);
-    glow.setTint(RENDER_COLORS.doorGlow);
+    glow.setTint(this.doorGlowColor);
     glow.setBlendMode(Phaser.BlendModes.ADD);
     glow.setDepth(DEPTH.doorGlow);
     glow.setScale(DOOR_GLOW_SCALE);

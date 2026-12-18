@@ -3,8 +3,9 @@
  *
  * - 모든 그림은 메모리 픽셀 버퍼(PixelCanvas)에 정수 픽셀 단위로 그린 뒤
  *   CanvasRenderingContext2D 에 putImageData 로 찍는다(최근접 확대, 안티앨리어싱 없음).
- * - 색은 JSON 의 palette / color / vfxColor 에서 파생한다.
- *   데이터에 없는 환경색·피부색·희귀도 테두리색은 아래 "시각 전용 상수"로만 둔다(게임 규칙과 무관).
+ * - 색은 JSON 의 palette / color / vfxColor 에서 파생한다. 던전 타일·문·허브 바닥/벽/물 같은 환경색도
+ *   캐릭터 색에서 파생한다(deriveEnvironmentPalette — 색상·채도는 데이터, 명도 단계는 분위기 유지용 고정값).
+ *   데이터에 대응하는 색이 없는 피부색·희귀도 테두리색 등만 아래 "시각 전용 상수"로 둔다(게임 규칙과 무관).
  * - 캐릭터 소품(여우 귀·꼬리·우산·붓·비녀·물고리·가면 등)은 appearance 묘사 문장의 키워드로 추론한다.
  *   묘사를 바꾸면 플레이스홀더도 따라 바뀌고, 실제 PNG 로 교체하면 이 추론은 쓰이지 않는다.
  * - 같은 입력이면 항상 같은 그림이 나오도록 장식 난수는 문자열 해시 시드의 PRNG 를 쓴다.
@@ -20,7 +21,7 @@ import type {
   WeaponDef,
 } from '../types/gameData';
 import type { AssetEntry } from './AssetManifest';
-import { TextureKeys } from './textureKeys';
+import { SkillVfx, TextureKeys, WeaponVfx } from './textureKeys';
 
 // ===========================================================================
 // 1. 색
@@ -170,31 +171,154 @@ const ICON_BG = hex('#1B1D35', 236);
 const TINT_EDGE = hex('#D2D2DA');
 const TINT_EDGE2 = hex('#B9B9C4');
 
-/** 환경(수면 아래 거울 미궁 / 물거울 찻집) 시각 전용 팔레트 */
-const ENV = {
-  abyss: hex('#0F1530'),
-  stoneDeep: hex('#1B2448'),
-  stone: hex('#27345F'),
-  stoneLight: hex('#384A80'),
-  stoneEdge: hex('#5468A3'),
-  mirror: hex('#93E6F6'),
-  waterDeep: hex('#13305E'),
-  water: hex('#1E4F8C'),
-  waterLight: hex('#4B90CF'),
-  foam: hex('#D2F5FF'),
-  wood: hex('#9A6646'),
-  woodLight: hex('#C38D5E'),
-  woodDark: hex('#6A432E'),
-  woodDeep: hex('#45291E'),
-  paper: hex('#F7EFDD'),
-  paperShade: hex('#E3D3B6'),
-  celadon: hex('#8FC9B5'),
-  teaWater: hex('#2C8C9C'),
-  teaWaterLight: hex('#6CCBCB'),
-  teaWaterDeep: hex('#1C5A6C'),
-  seal: hex('#E2475E'),
-  glow: hex('#FFE9A8'),
-} as const;
+// ---------------------------------------------------------------------------
+// 환경 팔레트 (수면 아래 거울 미궁 / 물거울 찻집) — 데이터 색에서 파생
+// ---------------------------------------------------------------------------
+
+/**
+ * 환경 색의 원천. 데이터에 환경 전용 색 필드가 없으므로 캐릭터 색에서 고른다.
+ *  - dark : characters[].palette.dark 평균 — 던전 돌(바닥·벽 테두리·문틀)
+ *  - cool : characters[].palette.accent 중 가장 차가운 색(파랑 − 빨강이 가장 큰 색) — 물·거울·찻물·문 물빛
+ *  - warm : characters[].palette.accent 중 가장 따뜻한 색(빨강 − 파랑이 가장 큰 색) — 찻집 나무·봉인·등불
+ *  - light: characters[].palette.outfit 평균 — 창호지
+ */
+export interface EnvironmentSources {
+  readonly dark: Rgba;
+  readonly cool: Rgba;
+  readonly warm: Rgba;
+  readonly light: Rgba;
+}
+
+function averageColor(colors: readonly Rgba[], fallback: Rgba): Rgba {
+  if (colors.length === 0) return fallback;
+  let r = 0;
+  let g = 0;
+  let b = 0;
+  for (const c of colors) {
+    r += c.r;
+    g += c.g;
+    b += c.b;
+  }
+  return rgba(r / colors.length, g / colors.length, b / colors.length);
+}
+
+/** score 가 가장 큰 색 (같으면 앞의 것) */
+function pickColor(colors: readonly Rgba[], score: (c: Rgba) => number, fallback: Rgba): Rgba {
+  let best: Rgba | null = null;
+  for (const c of colors) if (best === null || score(c) > score(best)) best = c;
+  return best ?? fallback;
+}
+
+export function environmentSources(data: Readonly<GameData>): EnvironmentSources {
+  const chars = data.characters;
+  const accents = chars.map((c) => hex(c.palette.accent));
+  return {
+    dark: averageColor(
+      chars.map((c) => hex(c.palette.dark)),
+      INK,
+    ),
+    cool: pickColor(accents, (c) => c.b - c.r, WHITE),
+    warm: pickColor(accents, (c) => c.r - c.b, WHITE),
+    light: averageColor(
+      chars.map((c) => hex(c.palette.outfit)),
+      WHITE,
+    ),
+  };
+}
+
+/**
+ * 환경 색 한 칸: 원천 색(from)의 색상을 dh 도 돌리고 채도는 s 배(최대 1), 명도는 l 로 고정한다.
+ * 명도를 고정해 어두운 미궁·밝은 찻집의 명암 대비를 지키고, 색감(색상·채도)은 데이터를 따른다.
+ * 계수는 현재 데이터에서 기존 수작업 팔레트와 같은 색(채널 차 1 이하)이 나오도록 맞춘 시각 전용 값이다.
+ */
+interface EnvTone {
+  readonly from: keyof EnvironmentSources;
+  readonly l: number;
+  readonly s: number;
+  readonly dh: number;
+}
+
+const ENV_TONES = {
+  // 던전 돌 — palette.dark 평균 (어두운 순)
+  abyss: { from: 'dark', l: 0.124, s: 2.015, dh: -4 },
+  stoneDeep: { from: 'dark', l: 0.194, s: 1.748, dh: -5 },
+  stone: { from: 'dark', l: 0.263, s: 1.607, dh: -7 },
+  stoneLight: { from: 'dark', l: 0.361, s: 1.505, dh: -8 },
+  stoneEdge: { from: 'dark', l: 0.484, s: 1.23, dh: -8 },
+  // 던전 물·거울 — 가장 차가운 accent
+  waterDeep: { from: 'cool', l: 0.222, s: 0.835, dh: 28 },
+  water: { from: 'cool', l: 0.333, s: 0.814, dh: 25 },
+  waterLight: { from: 'cool', l: 0.553, s: 0.729, dh: 20 },
+  mirror: { from: 'cool', l: 0.771, s: 1.065, dh: 1 },
+  foam: { from: 'cool', l: 0.912, s: 1.258, dh: 5 },
+  /** 열린 문 물빛 (문 빛 고리·방 정리 연출 틴트) */
+  doorGlow: { from: 'cool', l: 0.763, s: 1.071, dh: 3 },
+  // 찻물·청자 — 가장 차가운 accent
+  teaWaterDeep: { from: 'cool', l: 0.267, s: 0.74, dh: 5 },
+  teaWater: { from: 'cool', l: 0.392, s: 0.705, dh: 0 },
+  teaWaterLight: { from: 'cool', l: 0.61, s: 0.601, dh: -8 },
+  celadon: { from: 'cool', l: 0.675, s: 0.44, dh: -29 },
+  /** 허브 연못에 비친 미궁 틴트 / 물무늬 / 거울 기본 빛 */
+  reflectionTint: { from: 'cool', l: 0.771, s: 1.258, dh: 28 },
+  ripple: { from: 'cool', l: 0.955, s: 1.258, dh: 2 },
+  mirrorNeutral: { from: 'cool', l: 0.906, s: 1.258, dh: 18 },
+  // 찻집 나무 — 가장 따뜻한 accent 를 나뭇결 쪽으로 돌린 색 (어두운 순)
+  deckEdge: { from: 'warm', l: 0.116, s: 0.545, dh: 29 },
+  frameDark: { from: 'warm', l: 0.125, s: 0.521, dh: 29 },
+  baseboard: { from: 'warm', l: 0.161, s: 0.494, dh: 28 },
+  woodDeep: { from: 'warm', l: 0.194, s: 0.469, dh: 24 },
+  beam: { from: 'warm', l: 0.206, s: 0.488, dh: 30 },
+  frame: { from: 'warm', l: 0.251, s: 0.484, dh: 30 },
+  woodDark: { from: 'warm', l: 0.298, s: 0.47, dh: 28 },
+  deckEdgeLight: { from: 'warm', l: 0.31, s: 0.468, dh: 32 },
+  frameLight: { from: 'warm', l: 0.388, s: 0.469, dh: 33 },
+  wood: { from: 'warm', l: 0.439, s: 0.447, dh: 30 },
+  woodLight: { from: 'warm', l: 0.567, s: 0.545, dh: 35 },
+  // 봉인·등불 — 가장 따뜻한 accent
+  seal: { from: 'warm', l: 0.582, s: 0.867, dh: -2 },
+  lanternGlow: { from: 'warm', l: 0.763, s: 1.192, dh: 43 },
+  glow: { from: 'warm', l: 0.829, s: 1.192, dh: 52 },
+  // 창호지 — palette.outfit 평균
+  paperShade: { from: 'light', l: 0.802, s: 1.931, dh: 19 },
+  paper: { from: 'light', l: 0.918, s: 2.683, dh: 22 },
+} as const satisfies Record<string, EnvTone>;
+
+export type EnvironmentColorKey = keyof typeof ENV_TONES;
+
+/** 환경 팔레트 — 던전 타일·문·허브 바닥/벽/물 텍스처와 허브 배경(HubBackdrop) 구조물 색 */
+export type EnvironmentPalette = { readonly [K in EnvironmentColorKey]: Rgba };
+
+/** 원천 색의 명도를 l 로 고정하고 채도 s 배·색상 dh 도 회전한 색 */
+export function toneColor(source: Rgba, l: number, s: number, dh: number): Rgba {
+  const [h, sat] = rgbToHsl(source);
+  return hslToRgb(h + dh, Math.min(1, sat * s), Math.max(0, Math.min(1, l)), 255);
+}
+
+/** 각 환경 색이 어떤 원천에서 오는지 (문서·테스트용) */
+export function environmentColorSource(key: EnvironmentColorKey): keyof EnvironmentSources {
+  return ENV_TONES[key].from;
+}
+
+export const ENVIRONMENT_COLOR_KEYS: readonly EnvironmentColorKey[] = Object.freeze(
+  Object.keys(ENV_TONES) as EnvironmentColorKey[],
+);
+
+const environmentCache = new WeakMap<object, EnvironmentPalette>();
+
+/** 데이터 색에서 환경 팔레트를 만든다 (같은 데이터 객체는 한 번만 계산) */
+export function deriveEnvironmentPalette(data: Readonly<GameData>): EnvironmentPalette {
+  const cached = environmentCache.get(data);
+  if (cached !== undefined) return cached;
+  const src = environmentSources(data);
+  const out = {} as Record<EnvironmentColorKey, Rgba>;
+  for (const key of ENVIRONMENT_COLOR_KEYS) {
+    const t: EnvTone = ENV_TONES[key];
+    out[key] = toneColor(src[t.from], t.l, t.s, t.dh);
+  }
+  const palette: EnvironmentPalette = Object.freeze(out);
+  environmentCache.set(data, palette);
+  return palette;
+}
 
 // ===========================================================================
 // 2. 픽셀 버퍼와 도형 판정
@@ -701,8 +825,8 @@ function characterLook(character: CharacterDef, startingWeapon: WeaponDef | unde
   let prop: HeldProp = 'none';
   if (sd.umbrella) prop = 'umbrella';
   else if (sd.brush) prop = 'brush';
-  else if (startingWeapon?.vfx === 'parasolSweep') prop = 'umbrella';
-  else if (startingWeapon?.vfx === 'inkDroplet') prop = 'brush';
+  else if (startingWeapon?.vfx === WeaponVfx.parasolSweep) prop = 'umbrella';
+  else if (startingWeapon?.vfx === WeaponVfx.inkDroplet) prop = 'brush';
   return { sd, ld, prop };
 }
 
@@ -1164,6 +1288,25 @@ export function paintMascotSheet(
 const PORTRAIT_W = 96;
 const PORTRAIT_H = 128;
 
+/**
+ * 스킬 vfx 이름 → 포트레이트 배경 모티프. 알려진 이름(SkillVfx)은 표로 정하고,
+ * 목록에 없는 새 이름은 이름 속 낱말(petal / ripple·water·droplet)로 짐작한다(부팅 때 경고는 따로 나간다).
+ */
+type PortraitMotif = 'petal' | 'ripple' | 'none';
+
+const SKILL_MOTIF: ReadonlyMap<string, PortraitMotif> = new Map<string, PortraitMotif>([
+  [SkillVfx.cherryPetalTrail, 'petal'],
+  [SkillVfx.hydrangeaRipple, 'ripple'],
+]);
+
+function skillMotif(vfx: string): PortraitMotif {
+  const known = SKILL_MOTIF.get(vfx);
+  if (known !== undefined) return known;
+  if (/petal/i.test(vfx)) return 'petal';
+  if (/ripple|water|droplet/i.test(vfx)) return 'ripple';
+  return 'none';
+}
+
 function drawPortraitBackground(pc: PixelCanvas, character: CharacterDef, col: CharacterColors): void {
   const accent = col.accent.base;
   const all = rectTest(0, 0, PORTRAIT_W, PORTRAIT_H);
@@ -1188,8 +1331,9 @@ function drawPortraitBackground(pc: PixelCanvas, character: CharacterDef, col: C
     for (let k = 0; k < len; k++) pc.blend(x - Math.floor(k / 2), y + k, rain);
   }
   // 스킬 연출 모티프: 꽃잎 / 물방울 고리
-  const motifPetal = /petal/i.test(character.skill.vfx);
-  const motifRipple = /ripple|water|droplet/i.test(character.skill.vfx);
+  const motif = skillMotif(character.skill.vfx);
+  const motifPetal = motif === 'petal';
+  const motifRipple = motif === 'ripple';
   const rnd2 = seededRandom(`motif.${character.id}`);
   for (let i = 0; i < 12; i++) {
     const x = 4 + Math.floor(rnd2() * (PORTRAIT_W - 8));
@@ -1688,7 +1832,7 @@ function drawFanButterfly(pc: PixelCanvas, r: Ramp, frame: number): void {
   pc.outline(mix(r.line, INK, 0.4));
 }
 
-function drawMistLantern(pc: PixelCanvas, r: Ramp, frame: number): void {
+function drawMistLantern(pc: PixelCanvas, r: Ramp, frame: number, env: EnvironmentPalette): void {
   const b = frame % 2;
   const leaf = makeRamp(LEAF, INK, 0.45);
   // 연잎
@@ -1704,7 +1848,7 @@ function drawMistLantern(pc: PixelCanvas, r: Ramp, frame: number): void {
   pc.recolor(andTest(body, (x) => x >= 20), r.lo);
   pc.recolor(andTest(body, (x) => x <= 11), r.lo);
   // 등불 빛(프레임마다 깜박)
-  const glowBase = mix(r.base, ENV.glow, frame % 2 === 0 ? 0.55 : 0.75);
+  const glowBase = mix(r.base, env.glow, frame % 2 === 0 ? 0.55 : 0.75);
   pc.fill(ellipseTest(16, by + 0.5, 3.6, 5), glowBase);
   pc.fill(ellipseTest(15.5, by, 1.8, 2.8), mix(glowBase, WHITE, 0.6));
   // 살대
@@ -1732,6 +1876,7 @@ export function paintEnemySheet(
   frameW: number,
   frameH: number,
   frameCount: number,
+  env: EnvironmentPalette,
 ): void {
   const r = enemyRamp(enemy.color);
   for (let i = 0; i < frameCount; i++) {
@@ -1747,7 +1892,7 @@ export function paintEnemySheet(
         drawFanButterfly(pc, r, i);
         break;
       case 'ground':
-        drawMistLantern(pc, r, i);
+        drawMistLantern(pc, r, i, env);
         break;
     }
     pc.blitTo(ctx, i * frameW, 0, frameW, frameH);
@@ -1932,11 +2077,11 @@ function drawIconFrame(pc: PixelCanvas, rarity: Rarity): void {
   }
 }
 
-function drawWeaponGlyph(pc: PixelCanvas, weapon: WeaponDef): void {
+function drawWeaponGlyph(pc: PixelCanvas, weapon: WeaponDef, env: EnvironmentPalette): void {
   const r = makeRamp(hex(weapon.color), INK, 0.5);
-  const wood = makeRamp(ENV.woodLight, INK, 0.4);
+  const wood = makeRamp(env.woodLight, INK, 0.4);
   switch (weapon.vfx) {
-    case 'parasolSweep': {
+    case WeaponVfx.parasolSweep: {
       const canopy: Pt[] = [[3, 9], [4.6, 5], [8, 3.2], [11.4, 5], [13, 9]];
       pc.polygon(canopy, r.base);
       pc.recolor(andTest(polygonTest(canopy), (x) => x >= 10), r.lo);
@@ -1949,7 +2094,7 @@ function drawWeaponGlyph(pc: PixelCanvas, weapon: WeaponDef): void {
       pc.px(9, 10, GOLD);
       break;
     }
-    case 'crescentSlash': {
+    case WeaponVfx.crescentSlash: {
       // 비녀 대 + 끝의 초승달
       pc.line(3, 13, 8, 8, mix(GOLD, WHITE, 0.3));
       pc.line(4, 13, 8, 9, darken(GOLD, 0.25));
@@ -1960,7 +2105,7 @@ function drawWeaponGlyph(pc: PixelCanvas, weapon: WeaponDef): void {
       pc.px(12, 9, WHITE);
       break;
     }
-    case 'crossingFans': {
+    case WeaponVfx.crossingFans: {
       // 주름진 두 부채를 엇갈려 펼친다
       const pleated = (cx: number, cy: number, start: number, end: number, even: Rgba, odd: Rgba): void => {
         const t = sectorTest(cx, cy, 0, 9.4, start, end);
@@ -1980,7 +2125,7 @@ function drawWeaponGlyph(pc: PixelCanvas, weapon: WeaponDef): void {
       pc.px(13, 13, GOLD);
       break;
     }
-    case 'jadeRing': {
+    case WeaponVfx.jadeRing: {
       const ring = andTest(circleTest(8, 7, 4.8), notTest(circleTest(8, 7, 2.2)));
       pc.fill(ring, r.base);
       pc.recolor(andTest(ring, (x, y) => x + y >= 17), r.lo);
@@ -1989,7 +2134,7 @@ function drawWeaponGlyph(pc: PixelCanvas, weapon: WeaponDef): void {
       pc.rect(7, 13, 3, 2, hueShift(r.lo, 180));
       break;
     }
-    case 'inkDroplet': {
+    case WeaponVfx.inkDroplet: {
       pc.line(12, 3, 7, 8, wood.base);
       pc.line(12, 4, 8, 8, wood.lo);
       pc.rect(6, 8, 2, 2, mix(WHITE, INK, 0.3));
@@ -2001,7 +2146,7 @@ function drawWeaponGlyph(pc: PixelCanvas, weapon: WeaponDef): void {
       pc.px(11, 11, WHITE);
       break;
     }
-    case 'willowArrow': {
+    case WeaponVfx.willowArrow: {
       const bowPts: Pt[] = [[4, 2], [7, 4], [8.6, 8], [7, 12], [4, 14]];
       pc.path(bowPts, r.lo);
       pc.path(bowPts.map(([x, y]) => [x + 1, y] as const), r.base);
@@ -2012,11 +2157,11 @@ function drawWeaponGlyph(pc: PixelCanvas, weapon: WeaponDef): void {
       pc.px(3, 13, WHITE);
       break;
     }
-    case 'paperSwallows': {
+    case WeaponVfx.paperSwallows: {
       pc.rect(4, 4, 6, 10, r.base);
       pc.rect(8, 4, 2, 10, r.lo);
       pc.rect(4, 4, 6, 1, r.hi);
-      const red = ENV.seal;
+      const red = env.seal;
       pc.line(6, 6, 7, 6, red);
       pc.line(6, 8, 6, 11, red);
       pc.line(7, 9, 8, 10, red);
@@ -2025,7 +2170,7 @@ function drawWeaponGlyph(pc: PixelCanvas, weapon: WeaponDef): void {
       pc.px(13, 3, r.hi);
       break;
     }
-    case 'rainbowSplash': {
+    case WeaponVfx.rainbowSplash: {
       pc.line(8, 2, 8, 3, mix(WHITE, INK, 0.4));
       const bell = polygonTest([[4.4, 9], [5, 5], [8, 3.4], [11, 5], [11.6, 9]]);
       pc.fill(bell, r.base);
@@ -2055,11 +2200,17 @@ function drawWeaponGlyph(pc: PixelCanvas, weapon: WeaponDef): void {
   }
 }
 
-export function paintWeaponIcon(ctx: CanvasRenderingContext2D, weapon: WeaponDef, width: number, height: number): void {
+export function paintWeaponIcon(
+  ctx: CanvasRenderingContext2D,
+  weapon: WeaponDef,
+  width: number,
+  height: number,
+  env: EnvironmentPalette,
+): void {
   const pc = new PixelCanvas(ICON_DESIGN, ICON_DESIGN);
   drawIconFrame(pc, weapon.rarity);
   const glyph = new PixelCanvas(ICON_DESIGN, ICON_DESIGN);
-  drawWeaponGlyph(glyph, weapon);
+  drawWeaponGlyph(glyph, weapon, env);
   glyph.outline(withAlpha(INK, 255));
   pc.stamp(glyph, 0, 0);
   pc.blitTo(ctx, 0, 0, width, height);
@@ -2069,13 +2220,13 @@ export function paintWeaponIcon(ctx: CanvasRenderingContext2D, weapon: WeaponDef
 // 12. 원거리 투사체 (진행 방향 +X)
 // ===========================================================================
 
-function drawProjectileGlyph(pc: PixelCanvas, weapon: WeaponDef): void {
+function drawProjectileGlyph(pc: PixelCanvas, weapon: WeaponDef, env: EnvironmentPalette): void {
   const r = makeRamp(hex(weapon.color), INK, 0.6);
   const w = pc.width;
   const h = pc.height;
   const cy = h / 2;
   switch (weapon.vfx) {
-    case 'inkDroplet': {
+    case WeaponVfx.inkDroplet: {
       const drop = orTest(circleTest(3.4, cy, 2.6), polygonTest([[3.4, cy - 2.4], [w - 0.6, cy], [3.4, cy + 2.4]]));
       pc.fill(drop, r.base);
       pc.recolor(andTest(drop, (_x, y) => y >= cy + 1), r.lo);
@@ -2084,8 +2235,8 @@ function drawProjectileGlyph(pc: PixelCanvas, weapon: WeaponDef): void {
       pc.outline(r.line);
       break;
     }
-    case 'willowArrow': {
-      pc.line(1, Math.floor(cy), w - 4, Math.floor(cy), mix(ENV.woodLight, WHITE, 0.2));
+    case WeaponVfx.willowArrow: {
+      pc.line(1, Math.floor(cy), w - 4, Math.floor(cy), mix(env.woodLight, WHITE, 0.2));
       pc.polygon([[0, cy - 2.4], [2.6, cy - 0.6], [2.6, cy + 0.6], [0, cy + 2.4]], mix(WHITE, r.base, 0.3));
       const head = polygonTest([[w - 5.4, cy - 2.6], [w - 0.4, cy], [w - 5.4, cy + 2.6], [w - 6.4, cy]]);
       pc.fill(head, r.base);
@@ -2093,7 +2244,7 @@ function drawProjectileGlyph(pc: PixelCanvas, weapon: WeaponDef): void {
       pc.line(w - 6, Math.floor(cy), w - 2, Math.floor(cy), r.hi);
       break;
     }
-    case 'paperSwallows': {
+    case WeaponVfx.paperSwallows: {
       // 종이제비: 뾰족한 부리(+X), 뒤로 젖힌 날개, 갈라진 꼬리
       const cyi = Math.floor(cy);
       const wing = polygonTest([[w - 3, cy], [w - 6, cy - 4], [w - 8, cy - 4], [w - 6.4, cy], [w - 8, cy + 4], [w - 6, cy + 4]]);
@@ -2104,7 +2255,7 @@ function drawProjectileGlyph(pc: PixelCanvas, weapon: WeaponDef): void {
       pc.line(2, cyi, w - 2, cyi, r.base);
       break;
     }
-    case 'rainbowSplash': {
+    case WeaponVfx.rainbowSplash: {
       const bead = circleTest(w / 2, cy, Math.min(w, h) / 2 - 0.8);
       pc.fill(bead, r.base);
       for (let y = 0; y < h; y++) {
@@ -2129,9 +2280,15 @@ function drawProjectileGlyph(pc: PixelCanvas, weapon: WeaponDef): void {
   }
 }
 
-export function paintProjectile(ctx: CanvasRenderingContext2D, weapon: WeaponDef, width: number, height: number): void {
+export function paintProjectile(
+  ctx: CanvasRenderingContext2D,
+  weapon: WeaponDef,
+  width: number,
+  height: number,
+  env: EnvironmentPalette,
+): void {
   const pc = new PixelCanvas(width, height);
-  drawProjectileGlyph(pc, weapon);
+  drawProjectileGlyph(pc, weapon, env);
   pc.blitTo(ctx, 0, 0, width, height);
 }
 
@@ -2139,52 +2296,52 @@ export function paintProjectile(ctx: CanvasRenderingContext2D, weapon: WeaponDef
 // 13. 공용 텍스처 (타일 / 문 / 허브 / VFX / 적 탄)
 // ===========================================================================
 
-function drawStoneTile(pc: PixelCanvas, seed: string, alt: boolean): void {
+function drawStoneTile(pc: PixelCanvas, seed: string, alt: boolean, env: EnvironmentPalette): void {
   const w = pc.width;
   const h = pc.height;
-  pc.rect(0, 0, w, h, ENV.stone);
-  pc.rect(0, 0, w, 1, ENV.stoneLight);
-  pc.rect(0, 0, 1, h, ENV.stoneLight);
-  pc.rect(0, h - 1, w, 1, ENV.stoneDeep);
-  pc.rect(w - 1, 0, 1, h, ENV.stoneDeep);
-  pc.px(0, 0, ENV.stoneEdge);
+  pc.rect(0, 0, w, h, env.stone);
+  pc.rect(0, 0, w, 1, env.stoneLight);
+  pc.rect(0, 0, 1, h, env.stoneLight);
+  pc.rect(0, h - 1, w, 1, env.stoneDeep);
+  pc.rect(w - 1, 0, 1, h, env.stoneDeep);
+  pc.px(0, 0, env.stoneEdge);
   const rnd = seededRandom(seed);
   for (let i = 0; i < 7; i++) {
     const x = 2 + Math.floor(rnd() * (w - 4));
     const y = 2 + Math.floor(rnd() * (h - 4));
-    pc.px(x, y, rnd() < 0.5 ? ENV.stoneLight : ENV.stoneDeep);
+    pc.px(x, y, rnd() < 0.5 ? env.stoneLight : env.stoneDeep);
   }
   // 거울 반사 사선
-  pc.blend(3, h - 5, withAlpha(ENV.mirror, 70));
-  pc.blend(4, h - 6, withAlpha(ENV.mirror, 90));
-  pc.blend(5, h - 7, withAlpha(ENV.mirror, 70));
+  pc.blend(3, h - 5, withAlpha(env.mirror, 70));
+  pc.blend(4, h - 6, withAlpha(env.mirror, 90));
+  pc.blend(5, h - 7, withAlpha(env.mirror, 70));
   if (alt) {
     // 거울 회랑 상감: 가운데 마름모 거울
     const cx = w / 2;
     const cy = h / 2;
     const dia = polygonTest([[cx, cy - 4.5], [cx + 4.5, cy], [cx, cy + 4.5], [cx - 4.5, cy]]);
-    pc.fill(dia, ENV.stoneDeep);
+    pc.fill(dia, env.stoneDeep);
     const inner = polygonTest([[cx, cy - 3.4], [cx + 3.4, cy], [cx, cy + 3.4], [cx - 3.4, cy]]);
-    pc.fill(inner, mix(ENV.water, ENV.mirror, 0.35));
-    pc.dither(andTest(inner, (x, y) => x + y < w), mix(ENV.mirror, WHITE, 0.2), 0.5);
+    pc.fill(inner, mix(env.water, env.mirror, 0.35));
+    pc.dither(andTest(inner, (x, y) => x + y < w), mix(env.mirror, WHITE, 0.2), 0.5);
     pc.px(Math.floor(cx) - 1, Math.floor(cy) - 1, WHITE);
   }
 }
 
-function drawRimTile(pc: PixelCanvas): void {
+function drawRimTile(pc: PixelCanvas, env: EnvironmentPalette): void {
   const w = pc.width;
   const h = pc.height;
-  pc.rect(0, 0, w, h, ENV.stoneDeep);
-  pc.rect(0, 0, w, 3, ENV.stoneEdge);
-  pc.rect(0, 0, w, 1, mix(ENV.stoneEdge, WHITE, 0.3));
-  pc.rect(0, 3, w, 1, ENV.stone);
+  pc.rect(0, 0, w, h, env.stoneDeep);
+  pc.rect(0, 0, w, 3, env.stoneEdge);
+  pc.rect(0, 0, w, 1, mix(env.stoneEdge, WHITE, 0.3));
+  pc.rect(0, 3, w, 1, env.stone);
   // 물결 조각
   for (let x = 0; x < w; x++) {
     const y = 8 + Math.round(Math.sin((x / w) * Math.PI * 2) * 1.6);
-    pc.px(x, y, ENV.stoneLight);
-    pc.px(x, y + 1, ENV.abyss);
+    pc.px(x, y, env.stoneLight);
+    pc.px(x, y + 1, env.abyss);
   }
-  pc.rect(0, h - 2, w, 2, ENV.abyss);
+  pc.rect(0, h - 2, w, 2, env.abyss);
   pc.px(Math.floor(w / 2), 1, WHITE);
 }
 
@@ -2202,65 +2359,65 @@ function drawWaterTile(pc: PixelCanvas, deep: Rgba, mid: Rgba, light: Rgba, spar
   pc.px(Math.floor(rnd() * w), Math.floor(rnd() * h), sparkle);
 }
 
-function drawGate(pc: PixelCanvas, open: boolean): void {
+function drawGate(pc: PixelCanvas, open: boolean, env: EnvironmentPalette): void {
   const outer = orTest(rectTest(3, 12, 26, 20), circleTest(16, 13, 13));
   const inner = orTest(rectTest(8, 14, 16, 18), circleTest(16, 14.5, 8.2));
-  pc.fill(andTest(outer, notTest(inner)), ENV.stoneLight);
-  pc.recolor(andTest(outer, notTest(inner), (x) => x >= 20), ENV.stone);
-  pc.recolor(andTest(outer, notTest(inner), (_x, y) => y <= 4), ENV.stoneEdge);
+  pc.fill(andTest(outer, notTest(inner)), env.stoneLight);
+  pc.recolor(andTest(outer, notTest(inner), (x) => x >= 20), env.stone);
+  pc.recolor(andTest(outer, notTest(inner), (_x, y) => y <= 4), env.stoneEdge);
   // 쐐기돌 줄눈
   for (const [x0, y0, x1, y1] of [[16, 0, 16, 6], [7, 4, 10, 8], [25, 4, 22, 8], [3, 18, 8, 18], [24, 18, 29, 18]] as const) {
-    pc.line(x0, y0, x1, y1, ENV.stoneDeep);
+    pc.line(x0, y0, x1, y1, env.stoneDeep);
   }
   if (open) {
-    gradientV(pc, inner, 6, 32, [mix(ENV.mirror, WHITE, 0.5), ENV.mirror, ENV.waterLight, ENV.water]);
+    gradientV(pc, inner, 6, 32, [mix(env.mirror, WHITE, 0.5), env.mirror, env.waterLight, env.water]);
     // 빛나는 물길 줄기
     for (const lx of [12, 16, 20]) {
       for (let y = 10; y < 32; y++) {
-        if (inner(lx, y) && (y + lx) % 3 !== 0) pc.px(lx, y, mix(ENV.foam, WHITE, 0.5));
+        if (inner(lx, y) && (y + lx) % 3 !== 0) pc.px(lx, y, mix(env.foam, WHITE, 0.5));
       }
     }
     for (const [sx, sy] of [[10, 18], [22, 15], [14, 26], [19, 22]] as const) pc.px(sx, sy, WHITE);
   } else {
-    pc.fill(inner, ENV.stoneDeep);
-    pc.line(16, 7, 16, 31, ENV.abyss);
-    for (const [rx, ry] of [[11, 17], [21, 17], [11, 27], [21, 27]] as const) pc.px(rx, ry, ENV.stoneEdge);
+    pc.fill(inner, env.stoneDeep);
+    pc.line(16, 7, 16, 31, env.abyss);
+    for (const [rx, ry] of [[11, 17], [21, 17], [11, 27], [21, 27]] as const) pc.px(rx, ry, env.stoneEdge);
     // 잠긴 문양 (봉인)
     const seal = ringTestLocal(16, 21, 4.8, 4.8, 1.4);
-    pc.fill(seal, ENV.seal);
-    pc.line(13, 21, 19, 21, ENV.seal);
-    pc.line(16, 18, 16, 24, ENV.seal);
-    pc.px(16, 21, mix(ENV.seal, WHITE, 0.6));
-    pc.dither(andTest(circleTest(16, 21, 7), notTest(circleTest(16, 21, 5))), withAlpha(ENV.seal, 120), 0.35, 'blend');
+    pc.fill(seal, env.seal);
+    pc.line(13, 21, 19, 21, env.seal);
+    pc.line(16, 18, 16, 24, env.seal);
+    pc.px(16, 21, mix(env.seal, WHITE, 0.6));
+    pc.dither(andTest(circleTest(16, 21, 7), notTest(circleTest(16, 21, 5))), withAlpha(env.seal, 120), 0.35, 'blend');
   }
-  pc.outline(ENV.abyss);
+  pc.outline(env.abyss);
 }
 
-function drawHubFloor(pc: PixelCanvas): void {
+function drawHubFloor(pc: PixelCanvas, env: EnvironmentPalette): void {
   const w = pc.width;
   const h = pc.height;
   const plank = h / 2;
   for (let row = 0; row < 2; row++) {
     const y0 = Math.round(row * plank);
-    pc.rect(0, y0, w, Math.round(plank), row === 0 ? ENV.wood : mix(ENV.wood, ENV.woodLight, 0.25));
-    pc.rect(0, y0, w, 1, ENV.woodLight);
-    pc.rect(0, y0 + Math.round(plank) - 1, w, 1, ENV.woodDeep);
+    pc.rect(0, y0, w, Math.round(plank), row === 0 ? env.wood : mix(env.wood, env.woodLight, 0.25));
+    pc.rect(0, y0, w, 1, env.woodLight);
+    pc.rect(0, y0 + Math.round(plank) - 1, w, 1, env.woodDeep);
     const joint = row === 0 ? Math.floor(w * 0.7) : Math.floor(w * 0.25);
-    pc.line(joint, y0, joint, y0 + Math.round(plank) - 1, ENV.woodDeep);
-    pc.px(joint + 1, y0 + 2, ENV.woodLight);
+    pc.line(joint, y0, joint, y0 + Math.round(plank) - 1, env.woodDeep);
+    pc.px(joint + 1, y0 + 2, env.woodLight);
     // 나뭇결
-    pc.line(2, y0 + 3, 6, y0 + 3, ENV.woodDark);
-    pc.line(9, y0 + 5, 13, y0 + 5, ENV.woodDark);
+    pc.line(2, y0 + 3, 6, y0 + 3, env.woodDark);
+    pc.line(9, y0 + 5, 13, y0 + 5, env.woodDark);
   }
 }
 
-function drawHubWall(pc: PixelCanvas): void {
+function drawHubWall(pc: PixelCanvas, env: EnvironmentPalette): void {
   const w = pc.width;
   const h = pc.height;
-  gradientV(pc, rectTest(0, 0, w, h), 0, h, [ENV.paper, mix(ENV.paper, ENV.paperShade, 0.6)]);
+  gradientV(pc, rectTest(0, 0, w, h), 0, h, [env.paper, mix(env.paper, env.paperShade, 0.6)]);
   // 창살 (8px 격자 — 이어 붙여도 맞물림)
-  for (let x = 0; x < w; x += 8) pc.rect(x, 0, 1, h, ENV.woodDark);
-  for (let y = 0; y < h; y += 8) pc.rect(0, y, w, 1, ENV.woodDark);
+  for (let x = 0; x < w; x += 8) pc.rect(x, 0, 1, h, env.woodDark);
+  for (let y = 0; y < h; y += 8) pc.rect(0, y, w, 1, env.woodDark);
   pc.px(1, 1, WHITE);
   pc.px(9, 9, WHITE);
 }
@@ -2300,44 +2457,44 @@ function drawHubHydrangea(pc: PixelCanvas, data: Readonly<GameData>): void {
   pc.outline(mix(leaf.line, INK, 0.3));
 }
 
-function drawHubLantern(pc: PixelCanvas, data: Readonly<GameData>): void {
+function drawHubLantern(pc: PixelCanvas, data: Readonly<GameData>, env: EnvironmentPalette): void {
   const w = pc.width;
   const accents = data.characters.map((c) => hex(c.palette.accent));
   // 청사초롱: 위는 첫째 캐릭터 강조색, 아래는 둘째 캐릭터 강조색
-  const top = makeRamp(accents[0] ?? ENV.seal, INK, 0.5);
-  const bottom = makeRamp(accents[1] ?? ENV.waterLight, INK, 0.5);
+  const top = makeRamp(accents[0] ?? env.seal, INK, 0.5);
+  const bottom = makeRamp(accents[1] ?? env.waterLight, INK, 0.5);
   const cx = w / 2;
-  pc.line(Math.floor(cx), 0, Math.floor(cx), 4, ENV.woodDark);
-  pc.rect(Math.floor(cx) - 3, 5, 6, 2, ENV.woodDark);
+  pc.line(Math.floor(cx), 0, Math.floor(cx), 4, env.woodDark);
+  pc.rect(Math.floor(cx) - 3, 5, 6, 2, env.woodDark);
   const body = ellipseTest(cx, 15, 5.8, 8.4);
   pc.fill(body, top.base);
   pc.recolor(andTest(body, (_x, y) => y >= 19), bottom.base);
   pc.recolor(andTest(body, (x) => x >= cx + 3), top.lo, top.base);
   pc.recolor(andTest(body, (x) => x >= cx + 3), bottom.lo, bottom.base);
-  pc.fill(andTest(ellipseTest(cx - 0.5, 14, 2.4, 4.2)), mix(ENV.glow, top.base, 0.25));
+  pc.fill(andTest(ellipseTest(cx - 0.5, 14, 2.4, 4.2)), mix(env.glow, top.base, 0.25));
   pc.px(Math.floor(cx) - 1, 12, WHITE);
-  pc.rect(Math.floor(cx) - 3, 23, 6, 2, ENV.woodDark);
+  pc.rect(Math.floor(cx) - 3, 23, 6, 2, env.woodDark);
   pc.line(Math.floor(cx), 25, Math.floor(cx), 29, bottom.hi);
   pc.px(Math.floor(cx) - 1, 29, bottom.base);
   pc.px(Math.floor(cx) + 1, 29, bottom.base);
-  pc.outline(ENV.woodDeep);
+  pc.outline(env.woodDeep);
 }
 
-function drawHubTeaTable(pc: PixelCanvas, data: Readonly<GameData>): void {
+function drawHubTeaTable(pc: PixelCanvas, data: Readonly<GameData>, env: EnvironmentPalette): void {
   const w = pc.width;
   // 다리
-  pc.rect(4, 22, 4, 9, ENV.woodDark);
-  pc.rect(w - 8, 22, 4, 9, ENV.woodDark);
-  pc.rect(4, 22, 1, 9, ENV.wood);
+  pc.rect(4, 22, 4, 9, env.woodDark);
+  pc.rect(w - 8, 22, 4, 9, env.woodDark);
+  pc.rect(4, 22, 1, 9, env.wood);
   // 상판 앞면 / 윗면
-  pc.rect(1, 18, w - 2, 5, ENV.woodDark);
-  pc.rect(1, 18, w - 2, 1, ENV.wood);
-  pc.rect(1, 11, w - 2, 7, ENV.woodLight);
-  pc.rect(1, 11, w - 2, 1, mix(ENV.woodLight, WHITE, 0.3));
-  pc.line(6, 14, 16, 14, ENV.wood);
-  pc.line(28, 16, 40, 16, ENV.wood);
+  pc.rect(1, 18, w - 2, 5, env.woodDark);
+  pc.rect(1, 18, w - 2, 1, env.wood);
+  pc.rect(1, 11, w - 2, 7, env.woodLight);
+  pc.rect(1, 11, w - 2, 1, mix(env.woodLight, WHITE, 0.3));
+  pc.line(6, 14, 16, 14, env.wood);
+  pc.line(28, 16, 40, 16, env.wood);
   // 청자 찻주전자
-  const pot = makeRamp(ENV.celadon, INK, 0.5);
+  const pot = makeRamp(env.celadon, INK, 0.5);
   const potX = Math.floor(w / 2);
   pc.fill(ellipseTest(potX, 9, 4.6, 3.6), pot.base);
   pc.fill(andTest(ellipseTest(potX, 9, 4.6, 3.6), (x) => x >= potX + 2), pot.lo);
@@ -2349,13 +2506,13 @@ function drawHubTeaTable(pc: PixelCanvas, data: Readonly<GameData>): void {
   const cupColors = data.characters.slice(0, 2).map((c) => ({ body: hex(c.palette.outfit), band: hex(c.palette.accent) }));
   const cupXs = [10, w - 14];
   cupXs.forEach((cx, i) => {
-    const cc = cupColors[i] ?? { body: WHITE, band: ENV.seal };
+    const cc = cupColors[i] ?? { body: WHITE, band: env.seal };
     pc.rect(cx, 9, 5, 4, cc.body);
     pc.rect(cx, 10, 5, 1, cc.band);
     pc.rect(cx + 4, 9, 1, 4, mix(cc.body, INK, 0.2));
-    pc.rect(cx + 1, 9, 3, 1, ENV.teaWater);
+    pc.rect(cx + 1, 9, 3, 1, env.teaWater);
   });
-  pc.outline(ENV.woodDeep);
+  pc.outline(env.woodDeep);
   // 김 (반투명)
   for (const cx of cupXs) {
     pc.blend(cx + 2, 6, withAlpha(WHITE, 140));
@@ -2364,25 +2521,25 @@ function drawHubTeaTable(pc: PixelCanvas, data: Readonly<GameData>): void {
   }
 }
 
-function drawHubMirror(pc: PixelCanvas, data: Readonly<GameData>): void {
+function drawHubMirror(pc: PixelCanvas, data: Readonly<GameData>, env: EnvironmentPalette): void {
   const w = pc.width;
   const h = pc.height;
   const cx = w / 2;
   const cy = h / 2;
   // 테두리 (나무 + 금 장식)
-  pc.fill(ellipseTest(cx, cy, w / 2 - 1, h / 2 - 1), ENV.woodDark);
-  pc.fill(andTest(ellipseTest(cx, cy, w / 2 - 1, h / 2 - 1), (_x, y) => y <= cy - 6), ENV.wood);
+  pc.fill(ellipseTest(cx, cy, w / 2 - 1, h / 2 - 1), env.woodDark);
+  pc.fill(andTest(ellipseTest(cx, cy, w / 2 - 1, h / 2 - 1), (_x, y) => y <= cy - 6), env.wood);
   const surface = ellipseTest(cx, cy, w / 2 - 5, h / 2 - 5);
-  gradientV(pc, surface, 4, h - 4, [mix(ENV.teaWaterLight, WHITE, 0.4), ENV.teaWaterLight, ENV.teaWater, ENV.teaWaterDeep]);
+  gradientV(pc, surface, 4, h - 4, [mix(env.teaWaterLight, WHITE, 0.4), env.teaWaterLight, env.teaWater, env.teaWaterDeep]);
   // 비친 하늘: 강조색 꽃잎/구름 띠
-  const tint = data.characters[1] ? hex(data.characters[1].palette.accent) : ENV.mirror;
+  const tint = environmentSources(data).cool;
   pc.dither(andTest(surface, ellipseTest(cx - 6, cy - 4, 14, 4)), mix(tint, WHITE, 0.5), 0.5);
   // 반사 사선
   for (const off of [-14, -10, 8]) {
     pc.line(cx + off, cy + 8, cx + off + 8, cy - 8, withAlpha(WHITE, 255));
   }
-  pc.recolor(notTest(surface), ENV.woodDark, WHITE);
-  pc.recolor(andTest(notTest(surface), (_x, y) => y <= cy - 6), ENV.wood, WHITE);
+  pc.recolor(notTest(surface), env.woodDark, WHITE);
+  pc.recolor(andTest(notTest(surface), (_x, y) => y <= cy - 6), env.wood, WHITE);
   // 물결 고리
   pc.fill(ringTestLocal(cx + 8, cy + 6, 6, 2.4, 1), withAlpha(WHITE, 150), 'blend');
   // 금 장식 못
@@ -2390,7 +2547,7 @@ function drawHubMirror(pc: PixelCanvas, data: Readonly<GameData>): void {
     const rad = (a * Math.PI) / 180;
     pc.px(Math.round(cx + Math.cos(rad) * (w / 2 - 3) - 0.5), Math.round(cy + Math.sin(rad) * (h / 2 - 3) - 0.5), GOLD);
   }
-  pc.outline(ENV.woodDeep);
+  pc.outline(env.woodDeep);
 }
 
 /** 틴트용: 중심 흰색, 가장자리 연회색 */
@@ -2400,49 +2557,50 @@ function tintShape(pc: PixelCanvas, shape: ShapeTest, core: ShapeTest): void {
 }
 
 function drawCommon(pc: PixelCanvas, key: string, data: Readonly<GameData>): boolean {
+  const env = deriveEnvironmentPalette(data);
   const w = pc.width;
   const h = pc.height;
   const cx = w / 2;
   const cy = h / 2;
   switch (key) {
     case TextureKeys.tileFloor:
-      drawStoneTile(pc, 'tile.floor', false);
+      drawStoneTile(pc, 'tile.floor', false, env);
       return true;
     case TextureKeys.tileFloorAlt:
-      drawStoneTile(pc, 'tile.floor_alt', true);
+      drawStoneTile(pc, 'tile.floor_alt', true, env);
       return true;
     case TextureKeys.tileRim:
-      drawRimTile(pc);
+      drawRimTile(pc, env);
       return true;
     case TextureKeys.tileWater:
-      drawWaterTile(pc, ENV.waterDeep, ENV.water, ENV.waterLight, ENV.foam, 'tile.water');
+      drawWaterTile(pc, env.waterDeep, env.water, env.waterLight, env.foam, 'tile.water');
       return true;
     case TextureKeys.doorClosed:
-      drawGate(pc, false);
+      drawGate(pc, false, env);
       return true;
     case TextureKeys.doorOpen:
-      drawGate(pc, true);
+      drawGate(pc, true, env);
       return true;
     case TextureKeys.hubFloor:
-      drawHubFloor(pc);
+      drawHubFloor(pc, env);
       return true;
     case TextureKeys.hubWall:
-      drawHubWall(pc);
+      drawHubWall(pc, env);
       return true;
     case TextureKeys.hubWater:
-      drawWaterTile(pc, ENV.teaWaterDeep, ENV.teaWater, ENV.teaWaterLight, WHITE, 'hub.water');
+      drawWaterTile(pc, env.teaWaterDeep, env.teaWater, env.teaWaterLight, WHITE, 'hub.water');
       return true;
     case TextureKeys.hubHydrangea:
       drawHubHydrangea(pc, data);
       return true;
     case TextureKeys.hubLantern:
-      drawHubLantern(pc, data);
+      drawHubLantern(pc, data, env);
       return true;
     case TextureKeys.hubTeaTable:
-      drawHubTeaTable(pc, data);
+      drawHubTeaTable(pc, data, env);
       return true;
     case TextureKeys.hubMirror:
-      drawHubMirror(pc, data);
+      drawHubMirror(pc, data, env);
       return true;
     case TextureKeys.vfxPetal: {
       const petal = polygonTest([[0.4, cy + 1], [cx - 0.6, 0.4], [w - 0.4, 1.4], [w - 1.2, cy + 1.4], [cx, h - 0.4]]);
@@ -2508,7 +2666,7 @@ function drawCommon(pc: PixelCanvas, key: string, data: Readonly<GameData>): boo
     case TextureKeys.vfxRain: {
       for (let y = 0; y < h; y++) {
         const a = Math.round(40 + (y / Math.max(1, h - 1)) * 190);
-        for (let x = 0; x < w; x++) pc.px(x, y, withAlpha(x === 0 ? ENV.foam : mix(ENV.foam, ENV.mirror, 0.5), a));
+        for (let x = 0; x < w; x++) pc.px(x, y, withAlpha(x === 0 ? env.foam : mix(env.foam, env.mirror, 0.5), a));
       }
       return true;
     }
@@ -2604,7 +2762,7 @@ export function paintPlaceholder(ctx: CanvasRenderingContext2D, entry: AssetEntr
     case 'enemy': {
       const enemy = data.enemies.find((e) => e.id === spec.enemyId);
       if (!enemy) break;
-      paintEnemySheet(ctx, enemy, fw, fh, count);
+      paintEnemySheet(ctx, enemy, fw, fh, count, deriveEnvironmentPalette(data));
       return true;
     }
     case 'boss': {
@@ -2615,13 +2773,13 @@ export function paintPlaceholder(ctx: CanvasRenderingContext2D, entry: AssetEntr
     case 'weaponIcon': {
       const weapon = findWeapon(spec.weaponId);
       if (!weapon) break;
-      paintWeaponIcon(ctx, weapon, entry.width, entry.height);
+      paintWeaponIcon(ctx, weapon, entry.width, entry.height, deriveEnvironmentPalette(data));
       return true;
     }
     case 'projectile': {
       const weapon = findWeapon(spec.weaponId);
       if (!weapon) break;
-      paintProjectile(ctx, weapon, entry.width, entry.height);
+      paintProjectile(ctx, weapon, entry.width, entry.height, deriveEnvironmentPalette(data));
       return true;
     }
     case 'common': {

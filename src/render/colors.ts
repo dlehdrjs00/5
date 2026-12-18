@@ -3,8 +3,13 @@
  *
  * - 게임 색(캐릭터 palette, 무기/적 color, 스킬/패턴 vfxColor, 텔레그래프 color)은 항상 데이터에서 받아
  *   hexToNumber 로 변환해 쓴다.
- * - RENDER_COLORS 는 데이터에 없는 "연출 전용" 보조 색(배경, 그림자, 숫자 외곽선, 피격 플래시 등)이다.
+ * - 환경 구조물 색(던전 돌·물·문 물빛, 찻집 나무·창호지·찻물 등)은 environmentColors(data) 로 데이터 색에서
+ *   파생한다 (placeholderArt.deriveEnvironmentPalette 와 같은 팔레트 — 텍스처와 배경 그림이 같은 색을 쓴다).
+ * - RENDER_COLORS / HUB_COLORS 는 데이터에 없는 "연출 전용" 보조 색(배경, 그림자, 숫자 외곽선, 피격 플래시,
+ *   창밖 하늘·구름 등)이다.
  */
+import type { GameData } from '../types/gameData';
+import { deriveEnvironmentPalette, type EnvironmentColorKey } from '../systems/placeholderArt';
 
 /** '#RRGGBB' / 'RRGGBB' / '#RGB' → 0xRRGGBB. 해석할 수 없으면 fallback */
 export function hexToNumber(hex: string, fallback = 0xffffff): number {
@@ -53,6 +58,26 @@ export function toRgb(color: number): [number, number, number] {
   return [channel(color, 16), channel(color, 8), channel(color, 0)];
 }
 
+/** {r, g, b} (0..255) → 0xRRGGBB */
+export function rgbToNumber(c: { readonly r: number; readonly g: number; readonly b: number }): number {
+  const byte = (v: number): number => Math.max(0, Math.min(255, Math.round(v)));
+  return (byte(c.r) << 16) | (byte(c.g) << 8) | byte(c.b);
+}
+
+/** 데이터 색에서 파생한 환경 팔레트 (0xRRGGBB) */
+export type EnvironmentColors = { readonly [K in EnvironmentColorKey]: number };
+
+/**
+ * 환경 팔레트를 Phaser 색 값으로. 원천 색과 단계는 placeholderArt.deriveEnvironmentPalette 와
+ * public/assets/README.md 의 "환경 색 파생" 표를 따른다.
+ */
+export function environmentColors(data: Readonly<GameData>): EnvironmentColors {
+  const palette = deriveEnvironmentPalette(data);
+  const out = {} as Record<EnvironmentColorKey, number>;
+  for (const key of Object.keys(palette) as EnvironmentColorKey[]) out[key] = rgbToNumber(palette[key]);
+  return out;
+}
+
 /** 연출 전용 보조 색 (데이터에 없는 렌더링 값) */
 export const RENDER_COLORS = {
   /** 던전 카메라 배경 (방 밖 — 카메라 흔들림 때만 잠깐 보임) */
@@ -78,8 +103,6 @@ export const RENDER_COLORS = {
   /** 상호작용 키 힌트 */
   hintText: '#fff7e0',
   hintBack: '#1b1530',
-  /** 열린 문 물빛 */
-  doorGlow: 0x8fe3f6,
   /** 잠긴 문 봉인 경고 */
   doorLocked: 0xff6070,
   /** 방 정리 반짝임 */
@@ -114,7 +137,10 @@ export const FALLBACK_COLORS = {
   enemy: 0x9aa0c0,
 } as const;
 
-/** 허브(물거울 찻집) 연출 보조 색 */
+/**
+ * 허브(물거울 찻집) 연출 보조 색 — 창밖 하늘·해·구름·지붕·무지개·빗줄기와 그늘·유리 반사.
+ * 찻집 구조물(들보·기둥·창틀·마루 끝)과 연못 물빛·초롱 불빛·거울 기본 빛은 environmentColors(data) 에서 온다.
+ */
 export const HUB_COLORS = {
   /** 창밖 하늘 띠 (위 → 아래) */
   sky: [0x7fc8f0, 0x92d2f2, 0xa6dbf3, 0xbbe3f2, 0xcfeaef, 0xe2efe6, 0xf2f0d8, 0xfaeec8] as readonly number[],
@@ -125,19 +151,7 @@ export const HUB_COLORS = {
   roofNear: 0x4f6f9a,
   rain: 0xe8f8ff,
   sunbeam: 0xffe7a3,
-  windowFrame: 0x5a3a26,
-  windowFrameLight: 0x8a5d3c,
-  windowFrameDark: 0x2e1c12,
-  beam: 0x4a2f1f,
-  baseboard: 0x3a2418,
-  deckEdge: 0x2b1a10,
-  deckEdgeLight: 0x6e4a30,
-  waterTint: 0x9fd8ff,
-  reflectionTint: 0x8ab8ff,
-  ripple: 0xe8fbff,
-  lanternGlow: 0xffcf86,
   steam: 0xffffff,
-  mirrorNeutral: 0xcfeaff,
   /** 창밖 무지개 (바깥 → 안쪽) */
   rainbow: [0xff9f9f, 0xffcf8f, 0xfff2a6, 0xaef0bf, 0x9fd8ff, 0xc6aeff] as readonly number[],
   cloud: 0xffffff,

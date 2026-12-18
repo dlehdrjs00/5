@@ -1,15 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import raw from '../src/data/sunshower_mvp.json';
-import type { GameData } from '../src/types/gameData';
+import type { GameData, MeleeWeaponDef } from '../src/types/gameData';
 import { RunSimulation } from '../src/sim/RunSimulation';
 import type { SimEvent } from '../src/sim/simTypes';
+import { msToTicksCeil } from '../src/sim/time';
 import {
   clearCombatantsForTest,
   enterRoomForTest,
+  findShooterDefForTest,
   makeInput,
+  moveTickPhaseBefore,
   placeFloorItemForTest,
   simState,
+  spawnEnemyBulletForTest,
   spawnEnemyForTest,
+  spawnIncomingShotForTest,
   stepN,
   type TickedEvent,
 } from '../src/sim/testSupport';
@@ -266,5 +271,125 @@ describe('전투 밖 자원 동결 (run.freezeResourcesOutsideCombat)', () => {
     const mpBefore = sim.player.mp;
     stepN(sim, 1, makeInput({ attackHeld: true }));
     expect(sim.player.mp).toBe(mpBefore - 4);
+  });
+});
+
+describe('휘두르기 탄 제거 (eraseProjectiles — 무기 range·arcDeg·activeMs, attacks.canClearAttackKinds)', () => {
+  const DIR_DEG = 0; // 시나리오 방향 (facing). 사거리 안에 적이 없으므로 휘두르기는 이 방향으로 나간다
+
+  /** 소하 기본 무기(근접 부채꼴) — 경계 값은 모두 여기와 meta.rules 에서 계산한다 */
+  function starterSector(data: GameData): MeleeWeaponDef {
+    const id = data.characters.find((c) => c.id === 'soha')?.startingWeaponId;
+    const w = data.weapons.find((x) => x.id === id);
+    if (w === undefined || w.kind !== 'sector') throw new Error('소하 기본 무기가 근접 부채꼴이 아니다');
+    expect(w.canClearBullets).toBe(true);
+    expect(w.arcDeg).toBeLessThan(360); // 각도 경계를 볼 수 있어야 한다
+    return w;
+  }
+
+  /** 전투 중(사거리 밖 정지 적 하나)이고 facing 이 DIR_DEG 인 소하 */
+  function swingSim(data: GameData = freshData()): RunSimulation {
+    const sim = combatSim('soha', data);
+    spawnEnemyForTest(sim, 'rain_haechi', 440, 250, { frozen: true }); // 방 정리(=탄 일괄 취소)를 막는다
+    simState(sim).player.facingDeg = DIR_DEG;
+    return sim;
+  }
+
+  /** 플레이어 기준 (거리, 상대각) 위치의 정지 탄 */
+  function bulletAt(sim: RunSimulation, distPx: number, relDeg: number, extra: { erasable?: boolean; attackKind?: 'line' | 'fan' | 'radial' } = {}) {
+    const rad = ((DIR_DEG + relDeg) * Math.PI) / 180;
+    const p = sim.player;
+    return spawnEnemyBulletForTest(sim, { x: p.x + Math.cos(rad) * distPx, y: p.y + Math.sin(rad) * distPx, speedPxS: 0, ...extra });
+  }
+
+  function erasedOf(events: readonly TickedEvent[]): Array<Extract<SimEvent, { type: 'bulletErased' }>> {
+    return ofType(events, 'bulletErased');
+  }
+
+  it('사거리 경계: 탄 중심이 range + 탄 반지름 안이면 지우고(by swing, 무기 색) 0.5px 밖·erasable=false 탄은 남긴다 — 반사 탄 없음', () => {
+    const data = freshData();
+    const w = starterSector(data);
+    const attacks = data.meta.rules.attacks;
+    expect(attacks.clearMode).toBe('destroyWithoutReflection');
+    const reach = w.range + attacks.projectileRadiusPx;
+    const sim = swingSim(data);
+    const inside = attacks.canClearAttackKinds.map((kind) => bulletAt(sim, reach - 0.5, 0, { attackKind: kind }));
+    const outside = bulletAt(sim, reach + 0.5, 0);
+    const locked = bulletAt(sim, reach - 0.5, 0, { erasable: false });
+    const ev = stepN(sim, 1, makeInput({ attackPressed: true }));
+    expect(ofType(ev, 'basicAttack')).toMatchObject([{ weaponId: w.id, dirDeg: DIR_DEG, targetUid: null }]);
+    const erased = erasedOf(ev);
+    expect(erased).toHaveLength(inside.length);
+    for (const e of erased) expect(e).toMatchObject({ by: 'swing', color: w.color });
+    for (const b of inside) expect(sim.projectiles.includes(b)).toBe(false);
+    expect(sim.projectiles).toEqual([outside, locked]);
+    expect(sim.projectiles.every((pr) => pr.owner === 'enemy')).toBe(true);
+  });
+
+  it('각도 경계: 호 안 중심, 호 밖이라도 경계선에서 탄 반지름 안이면 지우고, 그보다 0.5px 바깥과 뒤쪽은 남긴다 (양쪽)', () => {
+    const data = freshData();
+    const w = starterSector(data);
+    const r = data.meta.rules.attacks.projectileRadiusPx;
+    const dist = w.range * 0.75; // 사거리 안쪽 고정 거리
+    const half = w.arcDeg / 2;
+    const deg = (rad: number) => (rad * 180) / Math.PI;
+    const graze = deg(Math.asin((r - 0.5) / dist)); // 경계선까지 거리 r - 0.5
+    const miss = deg(Math.asin((r + 0.5) / dist)); // 경계선까지 거리 r + 0.5
+    const sim = swingSim(data);
+    const erasedExpected = [half - 1, half + graze].flatMap((a) => [bulletAt(sim, dist, a), bulletAt(sim, dist, -a)]);
+    const kept = [half + miss, 180].flatMap((a) => [bulletAt(sim, dist, a), bulletAt(sim, dist, -a)]);
+    const ev = stepN(sim, 1, makeInput({ attackPressed: true }));
+    expect(ofType(ev, 'basicAttack')).toHaveLength(1);
+    expect(erasedOf(ev)).toHaveLength(erasedExpected.length);
+    for (const b of erasedExpected) expect(sim.projectiles.includes(b)).toBe(false);
+    expect(sim.projectiles).toEqual(kept);
+  });
+
+  it('활성 틱 경계: 시작 틱 T 부터 activeMs 를 올림한 n 틱(T..T+n-1) 동안만 지운다', () => {
+    const data = freshData();
+    const w = starterSector(data);
+    const n = Math.max(1, msToTicksCeil(w.activeMs, data.meta.rules.tickHz));
+    expect(n).toBeGreaterThan(1);
+    for (const [waitTicks, erased] of [
+      [n - 2, true], // 마지막 활성 틱 T+n-1 에 들어온 탄
+      [n - 1, false], // 활성이 끝난 T+n 에 들어온 탄
+    ] as const) {
+      const sim = swingSim(data);
+      const start = stepN(sim, 1, makeInput({ attackPressed: true }));
+      expect(ofType(start, 'basicAttack')).toHaveLength(1);
+      stepN(sim, waitTicks, makeInput());
+      expect(sim.player.swing !== null).toBe(erased);
+      const b = bulletAt(sim, w.range / 2, 0);
+      const ev = stepN(sim, 1, makeInput());
+      expect(erasedOf(ev)).toHaveLength(erased ? 1 : 0);
+      expect(sim.projectiles.includes(b)).toBe(!erased);
+      expect(sim.player.swing).toBeNull();
+    }
+  });
+
+  it('같은 틱(tickOrder: eraseProjectiles → damagePlayer): 이번 틱에 몸에 닿을 탄도 먼저 지워 피해가 없다 — 순서를 바꾼 사본에서는 피격되고 지울 탄이 없다', () => {
+    const run = (data: GameData) => {
+      const shooter = findShooterDefForTest(data);
+      const sim = swingSim(data);
+      spawnIncomingShotForTest(sim, shooter, DIR_DEG); // 정면에서 날아와 이번 틱 이동 중 몸에 닿는 탄
+      expect(sim.isPlayerInvulnerable()).toBe(false);
+      const ev = stepN(sim, 1, makeInput({ attackPressed: true }));
+      return { sim, ev, attack: shooter.attack };
+    };
+
+    const base = freshData();
+    const order = base.meta.rules.tickOrder;
+    expect(order.indexOf('eraseProjectiles')).toBeLessThan(order.indexOf('damagePlayer'));
+    const erased = run(base);
+    expect(erasedOf(erased.ev)).toHaveLength(1);
+    expect(ofType(erased.ev, 'playerDamaged')).toHaveLength(0);
+    expect(erased.sim.player.shield).toBe(erased.sim.player.maxShield);
+
+    const swapped = freshData();
+    swapped.meta.rules.tickOrder = moveTickPhaseBefore(order, 'damagePlayer', 'eraseProjectiles');
+    const hit = run(swapped);
+    expect(erasedOf(hit.ev)).toHaveLength(0); // 닿은 탄은 소모(consumeEnemyShotOnTouch)되어 지울 것이 없다
+    expect(ofType(hit.ev, 'playerDamaged')).toMatchObject([{ amount: hit.attack.damage, sourceKind: hit.attack.kind }]);
+    expect(hit.sim.projectiles).toHaveLength(0);
   });
 });

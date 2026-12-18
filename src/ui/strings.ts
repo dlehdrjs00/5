@@ -59,6 +59,12 @@ export const UI_TEXT = {
   departHintReadyWith: '{selected} 내려가고 {keeper} 찻집을 지켜요',
   departHintReadySolo: '{selected} 내려갈 준비를 마쳤어요',
 
+  // ── 허브: 키보드 조작 (키캡 옆 문구 — 키 라벨은 데이터 키·허브 UI 보조 키에서 만든다) ──
+  hubKeyTalk: '대화',
+  hubKeyShopMove: '고르기',
+  hubKeyShopBuy: '강화',
+  talkNeedSelect: '말을 걸 캐릭터를 먼저 선택하세요',
+
   // ── 허브: 강화 효과 문구 ({label} 대상 이름, {current}/{next} 누적 효과) ──
   // 대상 경로(upgrades[].target)의 마지막 키 → 표시 이름. 없는 키는 업그레이드 이름으로 대신한다
   upgradeTargets: {
@@ -86,7 +92,12 @@ export const UI_TEXT = {
   returnClearLine: '{name} 무사히 {hub} 돌아왔다',
   returnDefeatLine: '{name} 쓰러졌지만 {hub} 돌아왔다',
   returnWallet: '보유 {wallet}',
-  returnRooms: '정리한 방 {cleared} / {total}',
+  // 분모는 이번 런의 전투 방(일반 전투 + 보스) 수다 — 시작·보물 방은 세지 않는다
+  returnRooms: '정리한 전투 방 {cleared} / {total}',
+  // 저장 상태 (페이지 세션당 한 번)
+  toastSaveUnavailable: '진행을 저장할 수 없어요 — 이번 세션에만 기록돼요',
+  toastSaveRecovered: '저장 데이터를 복구했어요',
+  toastSaveRecoveredBackup: '저장 데이터를 복구했어요 — 읽을 수 없던 원본은 따로 백업해 두었어요',
 
   // ── 대화창 ───────────────────────────────────────────────────────
   dialogueSkip: '건너뛰기',
@@ -170,7 +181,8 @@ export const UI_TEXT = {
 
   // ── 결과 화면 ────────────────────────────────────────────────────
   resultEarned: '획득한 {currency}',
-  resultRooms: '정리한 방',
+  // 정리한 전투 방(일반 전투 + 보스) 수 / 이번 런의 전투 방 수
+  resultRooms: '정리한 전투 방',
   resultConfirmKey: 'Enter',
   resultClearTitle: '탐험 성공',
   resultDefeatTitle: '탐험 실패',

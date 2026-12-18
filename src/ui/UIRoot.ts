@@ -5,6 +5,9 @@
  *   캔버스의 실제 표시 위치/크기에 맞춰 left/top + transform: scale() 로 동기화한다.
  * - 화면(screen) 단위로 UI 를 붙였다 뗀다: createScreen('hub'), createScreen('dungeon') …
  * - Phaser 는 이 파일에서만 사용한다(캔버스 위치·크기 추적용).
+ * - 레이어 배율(scale)은 Scale.FIT 캔버스와 같은 연속값이라 1280×720 과 그 정수배 창에서만 정수다.
+ *   기기 픽셀에 맞춰야 하는 요소(허브 LD 포트레이트)를 위해 레이어 배율·위치·devicePixelRatio 가 바뀌면
+ *   onLayerChange 리스너에 알린다.
  */
 import type Phaser from 'phaser';
 import type { ScreenLayout } from '../config/layout';
@@ -15,6 +18,22 @@ const LAYER_ID = 'ui-layer';
 const APP_ID = 'app';
 /** 부팅 전이라 캔버스가 없을 때 재시도할 최대 프레임 수 */
 const MAX_CANVAS_RETRY_FRAMES = 600;
+
+/** UI 레이어 배율 정보 */
+export interface UiScaleInfo {
+  /** 디자인 px 1 이 화면 CSS px 몇 개인지 (캔버스 표시 폭 ÷ layout.width, FIT 이라 연속값) */
+  readonly scale: number;
+  /** 화면 CSS px 1 이 기기 픽셀 몇 개인지 (window.devicePixelRatio) */
+  readonly devicePixelRatio: number;
+}
+
+export type UiLayerListener = (info: UiScaleInfo) => void;
+
+/** 현재 devicePixelRatio (없거나 비정상이면 1) */
+function readDevicePixelRatio(): number {
+  const ratio = typeof window !== 'undefined' ? window.devicePixelRatio : 1;
+  return Number.isFinite(ratio) && ratio > 0 ? ratio : 1;
+}
 
 export class UIRoot {
   private static instance: UIRoot | null = null;
@@ -48,6 +67,10 @@ export class UIRoot {
   private settleFrame = 0;
   private lastSyncKey = '';
   private destroyed = false;
+  private scaleState: UiScaleInfo = { scale: 1, devicePixelRatio: readDevicePixelRatio() };
+  private readonly layerListeners = new Set<UiLayerListener>();
+  /** 현재 devicePixelRatio 에서 벗어나면 알려 주는 미디어 쿼리 (창을 다른 모니터로 옮길 때 등) */
+  private resolutionQuery: MediaQueryList | null = null;
 
   private readonly onWindowResize = (): void => {
     this.syncToCanvas();
@@ -63,6 +86,12 @@ export class UIRoot {
     this.destroy();
   };
 
+  /** devicePixelRatio 가 바뀌면 다시 맞추고, 새 값 기준으로 쿼리를 다시 건다 (창 크기는 그대로일 수 있다) */
+  private readonly onResolutionChange = (): void => {
+    this.watchResolution();
+    this.syncToCanvas();
+  };
+
   private constructor(game: Phaser.Game, layout: ScreenLayout) {
     this.game = game;
     this.layout = layout;
@@ -72,9 +101,46 @@ export class UIRoot {
     window.addEventListener('resize', this.onWindowResize);
     game.scale.on('resize', this.onScaleResize);
     game.events.once('destroy', this.onGameDestroy);
+    this.watchResolution();
 
     this.attachCanvas();
     void loadUiFonts();
+  }
+
+  /** 현재 레이어 배율과 devicePixelRatio (첫 동기화 전에는 배율 1) */
+  get scaleInfo(): UiScaleInfo {
+    return this.scaleState;
+  }
+
+  /**
+   * 레이어 배율·위치(left/top)나 devicePixelRatio 가 바뀔 때마다 불린다 (등록 즉시 한 번 부르지는 않는다).
+   * 위치도 알리는 까닭: 배율이 같아도 레이어가 소수 px 만큼 옮겨지면 기기 픽셀 정렬이 달라진다.
+   * 반환값은 해제 함수다. 리스너를 붙인 쪽이 정리할 때 반드시 부른다.
+   */
+  onLayerChange(listener: UiLayerListener): () => void {
+    this.layerListeners.add(listener);
+    return () => {
+      this.layerListeners.delete(listener);
+    };
+  }
+
+  private watchResolution(): void {
+    this.resolutionQuery?.removeEventListener('change', this.onResolutionChange);
+    this.resolutionQuery = null;
+    if (this.destroyed || typeof window.matchMedia !== 'function') return;
+    const query = window.matchMedia(`(resolution: ${readDevicePixelRatio()}dppx)`);
+    query.addEventListener('change', this.onResolutionChange);
+    this.resolutionQuery = query;
+  }
+
+  private notifyLayerChange(info: UiScaleInfo): void {
+    for (const listener of Array.from(this.layerListeners)) {
+      try {
+        listener(info);
+      } catch (error) {
+        console.error('[ui] 레이어 변경 리스너 오류', error);
+      }
+    }
   }
 
   /** #ui-layer 를 찾고, 없으면 #app(없으면 body) 아래에 만든다 */
@@ -157,14 +223,21 @@ export class UIRoot {
     const left = Math.round((rect.left - originX) * 100) / 100;
     const top = Math.round((rect.top - originY) * 100) / 100;
     const scale = rect.width / this.layout.width;
+    const devicePixelRatio = readDevicePixelRatio();
 
-    const key = `${left}|${top}|${scale}`;
+    const key = `${left}|${top}|${scale}|${devicePixelRatio}`;
     if (key === this.lastSyncKey) return;
     this.lastSyncKey = key;
     this.layer.style.left = `${left}px`;
     this.layer.style.top = `${top}px`;
     this.layer.style.transform = `scale(${scale})`;
     this.layer.style.setProperty('--ui-scale', String(scale));
+
+    const previous = this.scaleState;
+    if (previous.scale !== scale || previous.devicePixelRatio !== devicePixelRatio) {
+      this.scaleState = { scale, devicePixelRatio };
+    }
+    this.notifyLayerChange(this.scaleState);
   }
 
   /** 레이어 안에 전체 크기 화면 컨테이너를 만든다 (같은 이름의 기존 화면은 제거) */
@@ -195,6 +268,9 @@ export class UIRoot {
     window.removeEventListener('resize', this.onWindowResize);
     this.game.scale?.off('resize', this.onScaleResize);
     this.game.events?.off('destroy', this.onGameDestroy);
+    this.resolutionQuery?.removeEventListener('change', this.onResolutionChange);
+    this.resolutionQuery = null;
+    this.layerListeners.clear();
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
     if (this.retryFrame) cancelAnimationFrame(this.retryFrame);

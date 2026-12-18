@@ -8,11 +8,19 @@
  *   (예: 이슬차 우리기 Lv1 → 소하 HP 12 → 13).
  * - 강화 효과 문구의 단위는 대상 경로에서 유도한다: 마지막 키가 meta.units.timeSuffix('Ms')로 끝나거나
  *   meta.units 에서 'ms' 단위인 키(cooldown·duration)면 초 단위로 바꿔 보여 준다.
+ * - 키보드 조작: 키 → 허브 동작 배치(buildHubKeyMap 등)는 순수 모듈 systems/hubKeys 에 있고 여기서 그대로 다시 내보낸다
+ *   (데이터 검증도 같은 배치를 쓴다). 키 해석과 입력 가드(pressHubKey·resolveHubKey·departKeyAllowed·departKeyReady),
+ *   선택·상점 커서 이동(stepCharacterSelection·stepShopFocus), 키캡(hubKeyCaps), 대사 진행 키(hubDialogueAdvanceCodes)는
+ *   이 파일의 순수 함수다.
+ * - 저장 상태 알림(nextSaveNotices)은 페이지 세션당 한 번만 띄우도록 "이미 띄운 알림" 기록을 주고받는다.
  */
-import type { CharacterDef, GameData, MetaUnits, UpgradeDef } from '../types/gameData';
+import type { CharacterDef, GameData, MetaUnits, Rules, UpgradeDef } from '../types/gameData';
+import type { DialogueContext } from '../systems/DialogueManager';
 import type { BuyResult } from '../systems/Economy';
 import { evaluatePurchase, getNextUpgradeCost } from '../systems/Economy';
 import type { GameSession, ReturnSummary } from '../systems/GameSession';
+import type { HubKeyAction, HubKeyBinding, HubKeyMap } from '../systems/hubKeys';
+import { hubKeyActionFor, hubKeyCodesOf } from '../systems/hubKeys';
 import { clampUpgradeLevel, upgradeBonusAt } from '../systems/UpgradeApplier';
 import type {
   HubCharacterCard,
@@ -22,9 +30,29 @@ import type {
   SpeakerInfo,
   ToastKind,
 } from '../ui/uiTypes';
-import type { HubReturnBanner } from '../ui/HubView';
+import { DIALOGUE_DEFAULT_ADVANCE_CODES } from '../ui/DialogueBox';
+import type { HubKeyCaps, HubReturnBanner } from '../ui/HubView';
 import { formatUpgradeLevel } from '../ui/HubView';
 import { UI_TEXT, formatText, josa } from '../ui/strings';
+
+// 허브 키 배치 (systems/hubKeys) — 기존 import 경로(hubViewModel)를 그대로 쓸 수 있게 다시 내보낸다
+export type {
+  HubKeyAction,
+  HubKeyBinding,
+  HubKeyCodes,
+  HubKeyGap,
+  HubKeyLayoutName,
+  HubKeyMap,
+} from '../systems/hubKeys';
+export {
+  HUB_AUX_KEYS,
+  buildHubKeyMap,
+  findHubKeyGaps,
+  hubDataKeys,
+  hubKeyActionFor,
+  hubKeyCodesOf,
+  isHubKey,
+} from '../systems/hubKeys';
 
 /** 데이터에 없는 화자의 이름표 색 (UI 테두리 색 변수) */
 export const UNKNOWN_SPEAKER_COLOR = 'var(--ss-border)';
@@ -288,6 +316,29 @@ export function speakerHighlightId(data: Readonly<GameData>, speakerId: string):
   return data.hub.selectableIds.includes(speakerId) ? speakerId : null;
 }
 
+/**
+ * 입장 대사 문맥 (DialogueManager.pickHubArrival 인자).
+ * - 귀환이면 이번 런의 출격자(summary.result.characterId)와 결과로 고른다. 입장 때 applyDefaultSelection 이
+ *   직전 지킴이를 선택해 두므로, 현재 선택으로 고르면 출격하지 않은 캐릭터의 귀환 대사가 나온다.
+ * - 귀환이 아니면 현재 선택(첫 방문이면 null)으로 hubEnter 를 고른다.
+ */
+export function arrivalDialogueContext(summary: ReturnSummary | null, selectedId: string | null): DialogueContext {
+  if (summary === null) return { selectedCharacterId: selectedId, outcome: null };
+  return { selectedCharacterId: summary.result.characterId, outcome: summary.result.outcome };
+}
+
+/**
+ * 허브 대사 진행 키 (DialogueBox 옵션 advanceCodes) — 대화창 기본 진행 키(DIALOGUE_DEFAULT_ADVANCE_CODES:
+ * Space·Enter·NumpadEnter)에 데이터의 상호작용·공격 키(meta.rules.defaultKeys.interact·attack)를 중복 없이 더한다.
+ */
+export function hubDialogueAdvanceCodes(rules: Rules): string[] {
+  const codes: string[] = [];
+  for (const code of [...DIALOGUE_DEFAULT_ADVANCE_CODES, rules.defaultKeys.interact, rules.defaultKeys.attack]) {
+    if (!codes.includes(code)) codes.push(code);
+  }
+  return codes;
+}
+
 // ---------------------------------------------------------------------------
 // 알림
 // ---------------------------------------------------------------------------
@@ -344,4 +395,273 @@ export function buildReturnBanner(data: Readonly<GameData>, summary: ReturnSumma
     rooms: formatText(UI_TEXT.returnRooms, { cleared: result.roomsCleared, total: result.roomsTotal }),
     accent: def?.palette.accent ?? null,
   };
+}
+
+// ---------------------------------------------------------------------------
+// 키보드 조작 — 키 배치(HubKeyMap)는 systems/hubKeys, 여기서는 키 해석과 확정 키 가드
+// ---------------------------------------------------------------------------
+
+/** 키 입력 가드 (연출 값 — 게임 규칙 수치가 아니다) */
+export const HUB_INPUT_GUARD = {
+  /**
+   * idle 에 들어온 뒤 확정 키(출격·대화·구매)를 받지 않는 시간.
+   * 대사·결과 화면을 넘기던 연타(E·Enter·J)가 idle 이 되자마자 출격·대화·구매로 새지 않게 한다.
+   */
+  settleMs: 700,
+  /**
+   * 출격 키의 조용한 구간 — 출격 키(서랍이 닫혀 있을 때의 상호작용 키)는 직전 출격 키 입력에서 이만큼 지난 뒤에
+   * 새로 누른 것만 출격한다. idle 에서 누른 출격 키는 가드·정산 배너·조용한 구간 때문에 버려져도 모두 기록하므로
+   * (pressHubKey), 결과 화면·대사부터 이어진 연타는 가드와 배너가 끝난 뒤에도 출격으로 새지 않는다.
+   * 400ms: 연타 간격(약 60~150ms)의 2.5배를 넘어 손이 잠깐 머뭇거린 연타도 이어진 연타로 보고, 반응을 보고 일부러
+   * 다시 누르는 간격(시각 반응 약 250ms 에 다시 누르는 동작이 더해져 보통 0.5초 안팎)보다는 짧다.
+   */
+  departQuietMs: 400,
+} as const;
+
+/** idle 에 들어온 뒤 가드 시간이 지났는가 (idle 이 아니면 false). 정확히 guardMs 가 지난 순간부터 true */
+export function hubInputSettled(
+  idleSinceMs: number | null,
+  nowMs: number,
+  guardMs: number = HUB_INPUT_GUARD.settleMs,
+): boolean {
+  if (idleSinceMs === null) return false;
+  return nowMs - idleSinceMs >= guardMs;
+}
+
+/**
+ * 직전 출격 키 입력에서 조용한 구간이 지났는가. 기록이 없으면(null) true, 정확히 quietMs 가 지난 순간부터 true.
+ */
+export function departKeyQuiet(
+  lastDepartKeyAtMs: number | null,
+  nowMs: number,
+  quietMs: number = HUB_INPUT_GUARD.departQuietMs,
+): boolean {
+  if (lastDepartKeyAtMs === null) return true;
+  return nowMs - lastDepartKeyAtMs >= quietMs;
+}
+
+/**
+ * 출격 키(상호작용 키)로 출격해도 되는가 — idle 진입 후 가드 시간이 지났고, 귀환 정산 배너가 떠 있지 않고,
+ * 직전 출격 키 입력(lastDepartKeyAtMs)에서 조용한 구간이 지났을 때. 귀환 직후에는 배너가 사라질 때까지 가드가 늘어난다.
+ * lastDepartKeyAtMs 를 넘기지 않으면(null) 조용한 구간은 따지지 않는다. 출격 버튼(마우스)에는 적용하지 않는다.
+ */
+export function departKeyAllowed(
+  idleSinceMs: number | null,
+  nowMs: number,
+  returnBannerVisible: boolean,
+  guardMs: number = HUB_INPUT_GUARD.settleMs,
+  lastDepartKeyAtMs: number | null = null,
+  quietMs: number = HUB_INPUT_GUARD.departQuietMs,
+): boolean {
+  return (
+    !returnBannerVisible &&
+    hubInputSettled(idleSinceMs, nowMs, guardMs) &&
+    departKeyQuiet(lastDepartKeyAtMs, nowMs, quietMs)
+  );
+}
+
+/** 키 해석에 쓰는 허브 상태 */
+export interface HubKeyState {
+  /** 이번 idle 에 들어온 시각(ms). idle 이 아니면(대사·연출 중) null — 어떤 키도 처리하지 않는다 */
+  idleSinceMs: number | null;
+  /** 지금 시각(ms, idleSinceMs 와 같은 시계) */
+  nowMs: number;
+  /** 강화 상점 서랍이 열려 있는가 */
+  shopOpen: boolean;
+  /** 귀환 정산 배너가 떠 있는가 */
+  returnBannerVisible: boolean;
+  /**
+   * 마지막으로 출격 키를 누른 시각(ms, 같은 시계). idle 에서 출격으로 해석되는 키를 새로 누를 때마다 실행 여부와
+   * 관계없이 기록한다 (pressHubKey 결과). 없거나 null 이면 조용한 구간을 따지지 않는다.
+   */
+  lastDepartKeyAtMs?: number | null;
+}
+
+/**
+ * 키 하나를 지금 실행할 허브 동작으로 해석한다 (실행하지 않을 키면 null).
+ * - idle 이 아니면 모두 null (대사 중에는 대화창이 키를 먼저 가로챈다).
+ * - 확정 동작은 가드를 거친다: 출격 = departKeyAllowed(가드·정산 배너·조용한 구간), 대화·구매 = hubInputSettled.
+ * - 선택·서랍 열기/닫기·고르기는 바로 실행한다 (대사 진행 키와 겹치지 않는 이동·보조 키).
+ */
+export function resolveHubKey(
+  map: HubKeyMap,
+  code: string,
+  state: HubKeyState,
+  guardMs: number = HUB_INPUT_GUARD.settleMs,
+  quietMs: number = HUB_INPUT_GUARD.departQuietMs,
+): HubKeyAction | null {
+  if (state.idleSinceMs === null) return null;
+  const action = hubKeyActionFor(map, code, state.shopOpen);
+  switch (action) {
+    case null:
+      return null;
+    case 'depart':
+      return departKeyAllowed(
+        state.idleSinceMs,
+        state.nowMs,
+        state.returnBannerVisible,
+        guardMs,
+        state.lastDepartKeyAtMs ?? null,
+        quietMs,
+      )
+        ? action
+        : null;
+    case 'talk':
+    case 'buy':
+      return hubInputSettled(state.idleSinceMs, state.nowMs, guardMs) ? action : null;
+    default:
+      return action;
+  }
+}
+
+/** 새로 누른 키 하나의 처리 결과 (pressHubKey) */
+export interface HubKeyPress {
+  /** 지금 실행할 동작 (실행하지 않을 키면 null) — resolveHubKey 와 같다 */
+  readonly action: HubKeyAction | null;
+  /** 이 입력까지 반영한 마지막 출격 키 시각 — 다음 입력의 HubKeyState.lastDepartKeyAtMs */
+  readonly lastDepartKeyAtMs: number | null;
+}
+
+/**
+ * 새로 누른 키 하나(자동 반복 제외 — 씬이 먼저 버린다)를 처리한다: 직전 기록이 담긴 state 로 동작을 정하고,
+ * 출격 키 기록을 갱신한다. idle 에서 지금 배치의 출격 키(서랍이 닫혀 있을 때의 상호작용 키)면 실행 여부와 관계없이
+ * nowMs 를 기록한다. idle 이 아니거나(대사·연출 중) 다른 키(서랍이 열렸을 때의 구매 포함)면 기록을 그대로 둔다.
+ */
+export function pressHubKey(
+  map: HubKeyMap,
+  code: string,
+  state: HubKeyState,
+  guardMs: number = HUB_INPUT_GUARD.settleMs,
+  quietMs: number = HUB_INPUT_GUARD.departQuietMs,
+): HubKeyPress {
+  const previous = state.lastDepartKeyAtMs ?? null;
+  const departKey = state.idleSinceMs !== null && hubKeyActionFor(map, code, state.shopOpen) === 'depart';
+  return {
+    action: resolveHubKey(map, code, state, guardMs, quietMs),
+    lastDepartKeyAtMs: departKey ? state.nowMs : previous,
+  };
+}
+
+/**
+ * 지금 출격 키를 누르면 출격하는가 — 화면 요소 data-depart-key(ready | wait)와 출격 키캡 표시.
+ * idle 이고 서랍이 닫혀 있으며 departKeyAllowed(가드·정산 배너·조용한 구간)를 통과할 때 true.
+ */
+export function departKeyReady(
+  state: HubKeyState,
+  guardMs: number = HUB_INPUT_GUARD.settleMs,
+  quietMs: number = HUB_INPUT_GUARD.departQuietMs,
+): boolean {
+  if (state.shopOpen) return false;
+  return departKeyAllowed(
+    state.idleSinceMs,
+    state.nowMs,
+    state.returnBannerVisible,
+    guardMs,
+    state.lastDepartKeyAtMs ?? null,
+    quietMs,
+  );
+}
+
+/**
+ * 키로 고를 캐릭터. ids = hub.selectableIds 순서(왼쪽 → 오른쪽), step -1 = 이전(왼쪽), +1 = 다음(오른쪽).
+ * - 선택이 없으면(첫 방문) 이전 = 맨 왼쪽, 다음 = 맨 오른쪽 캐릭터.
+ * - 끝에서는 더 가지 않는다 (순환하지 않는다). 선택이 바뀌지 않으면 null.
+ */
+export function stepCharacterSelection(ids: readonly string[], selectedId: string | null, step: -1 | 1): string | null {
+  if (ids.length === 0) return null;
+  const current = selectedId === null ? -1 : ids.indexOf(selectedId);
+  if (current < 0) return (step < 0 ? ids[0] : ids[ids.length - 1]) ?? null;
+  const next = Math.min(ids.length - 1, Math.max(0, current + step));
+  return next === current ? null : (ids[next] ?? null);
+}
+
+/**
+ * 강화 상점 커서 이동 (위 = -1, 아래 = +1, 끝에서 반대쪽 끝으로 순환).
+ * 항목이 없으면 null. 커서가 없거나 범위 밖이면 아래 = 첫 항목, 위 = 마지막 항목.
+ */
+export function stepShopFocus(index: number | null, step: -1 | 1, count: number): number | null {
+  if (count <= 0) return null;
+  if (index === null || index < 0 || index >= count) return step > 0 ? 0 : count - 1;
+  return (index + step + count) % count;
+}
+
+/** 화면 키캡 라벨 (HubView 옵션 keyCaps). labelOf = KeyboardEvent.code → 표시 라벨 (InputManager.keyLabel) */
+export function hubKeyCaps(map: HubKeyMap, labelOf: (code: string) => string): HubKeyCaps {
+  const labels = (layout: readonly HubKeyBinding[], action: HubKeyAction): string[] => {
+    const out: string[] = [];
+    for (const code of hubKeyCodesOf(layout, action)) {
+      const label = labelOf(code);
+      if (label.length > 0 && !out.includes(label)) out.push(label);
+    }
+    return out;
+  };
+  return {
+    selectPrev: labels(map.room, 'selectPrev'),
+    selectNext: labels(map.room, 'selectNext'),
+    talk: labels(map.room, 'talk'),
+    openShop: labels(map.room, 'openShop'),
+    closeShop: labels(map.shop, 'closeShop'),
+    shopPrev: labels(map.shop, 'shopPrev'),
+    shopNext: labels(map.shop, 'shopNext'),
+    buy: labels(map.shop, 'buy'),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 저장 상태 알림
+// ---------------------------------------------------------------------------
+
+/** 저장 상태 알림을 정하는 값 */
+export interface HubSaveStatus {
+  /** 진행이 새로고침 뒤에도 남는가 (메모리 저장소로 대체했거나 마지막 쓰기가 실패했으면 false) */
+  canPersist: boolean;
+  /** 마지막 load 에서 복구한 항목 수 */
+  loadIssueCount: number;
+  /** 복구할 수 없는 저장 원본을 백업한 키 (없으면 null) */
+  backupKey: string | null;
+}
+
+/** HubSaveStatus 를 읽어 올 저장 관리자 (SaveManager) */
+export interface HubSaveStatusSource {
+  readonly canPersist: boolean;
+  readonly loadIssues: readonly string[];
+  readonly backupKey: string | null;
+}
+
+/** 저장 관리자의 현재 상태 (읽기만 한다) */
+export function readSaveStatus(save: HubSaveStatusSource): HubSaveStatus {
+  return { canPersist: save.canPersist, loadIssueCount: save.loadIssues.length, backupKey: save.backupKey };
+}
+
+/** 이번 페이지 세션에 이미 띄운 저장 알림 (허브를 다시 시작해도 유지한다) */
+export interface SaveNoticeLog {
+  /** 저장할 수 없다는 경고 */
+  readonly unsaved: boolean;
+  /** 저장 데이터 복구 안내 */
+  readonly recovered: boolean;
+}
+
+export const EMPTY_SAVE_NOTICE_LOG: SaveNoticeLog = Object.freeze({ unsaved: false, recovered: false });
+
+/**
+ * 지금 띄울 저장 알림과 갱신한 기록. 같은 알림은 페이지 세션당 한 번만 띄운다.
+ * - 저장할 수 없음(canPersist = false): 입장 때 이미 그렇거나, 이후 쓰기(구매 등)가 실패해 처음 그렇게 됐을 때 경고.
+ * - 저장 데이터 복구(loadIssueCount > 0): 안내. 원본을 백업했으면(backupKey) 그 사실도 함께 알린다.
+ */
+export function nextSaveNotices(status: HubSaveStatus, log: SaveNoticeLog): { toasts: HubToast[]; log: SaveNoticeLog } {
+  const toasts: HubToast[] = [];
+  let { unsaved, recovered } = log;
+  if (!status.canPersist && !unsaved) {
+    toasts.push({ text: UI_TEXT.toastSaveUnavailable, kind: 'warn' });
+    unsaved = true;
+  }
+  if (status.loadIssueCount > 0 && !recovered) {
+    toasts.push({
+      text: status.backupKey === null ? UI_TEXT.toastSaveRecovered : UI_TEXT.toastSaveRecoveredBackup,
+      kind: 'warn',
+    });
+    recovered = true;
+  }
+  if (toasts.length === 0) return { toasts, log };
+  return { toasts, log: { unsaved, recovered } };
 }

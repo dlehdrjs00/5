@@ -6,7 +6,10 @@
  * - 가운데(x 424~856)는 캔버스 배경(창·물거울·찻상·SD 캐릭터)이 보이도록 비워 둔다.
  *   · 위쪽 현판: 허브 이름·지역 (창 위 들보 자리)
  *   · 아래 출격 안내(y 520~704): 허브 소개, 탐험지·목표, [출격](키 표시) + [강화 상점](잔액·살 수 있는 수), 안내 문구
- *   · 강화 상점 서랍: [강화 상점] 으로 열고 닫는다(닫기 버튼·Esc). 저장 초기화는 서랍 아래에 있다.
+ *   · 강화 상점 서랍: [강화 상점] 으로 열고 닫는다(닫기 버튼). 저장 초기화는 서랍 아래에 있다.
+ * - 키보드 조작 표시: 씬이 넘긴 keyCaps 를 키캡으로 보여 준다 — [선택](왼쪽 열 = 이전, 오른쪽 열 = 다음 키),
+ *   선택한 카드의 대화 키, [강화 상점] 열기 키, 서랍의 닫기·고르기·강화 키. 키 처리 자체는 씬(HubScene)이 한다.
+ *   서랍 안 키보드 커서는 setShopFocus 로 받은 항목에 is-focused 로 표시한다.
  * - dialogueHost: 화면 하단(y 520~704)에 겹치는 대화창 컨테이너 (대화 중에는 출격 안내를 덮는다).
  * - busy = true 면 모든 버튼과 포트레이트 클릭을 막는다.
  * - 게임 데이터는 직접 읽지 않고 HubViewState 만 렌더링한다.
@@ -14,13 +17,50 @@
 import type { ReturnOutcome } from '../types/gameData';
 import type { HubCharacterCard, HubCharacterStatus, HubUpgradeRow, HubViewCallbacks, HubViewState } from './uiTypes';
 import { PortraitFrame } from './PortraitFrame';
-import { Memo, button, h, keyCap, memoAttr, memoClass, memoText, setStyle, shardIcon } from './dom';
+import type { DomChild } from './dom';
+import { Memo, button, h, keyCap, memoAttr, memoClass, memoHidden, memoText, setStyle, shardIcon } from './dom';
 import { UI_TEXT, formatText } from './strings';
+
+/**
+ * 화면에 키캡으로 보여 줄 허브 키 라벨 (씬이 데이터 키 + 허브 UI 보조 키로 만든다).
+ * 한 동작의 대체 키는 UI_TEXT.keyAltJoin 으로 잇는다 (예: [A]/[←]). 빈 배열이면 그 자리에 키캡을 그리지 않는다.
+ */
+export interface HubKeyCaps {
+  /** 왼쪽 열 [선택] — 이전 캐릭터 */
+  selectPrev: readonly string[];
+  /** 오른쪽 열 [선택] — 다음 캐릭터 */
+  selectNext: readonly string[];
+  /** 선택한 캐릭터와 대화 (선택한 카드에 표시) */
+  talk: readonly string[];
+  /** [강화 상점] 서랍 열기 */
+  openShop: readonly string[];
+  /** 서랍 닫기 */
+  closeShop: readonly string[];
+  /** 서랍 안 위·아래 고르기 */
+  shopPrev: readonly string[];
+  shopNext: readonly string[];
+  /** 서랍 안 고른 항목 강화 */
+  buy: readonly string[];
+}
 
 export interface HubViewOptions {
   /** 출격 버튼 키 라벨 (예: 데이터 defaultKeys.interact 의 표시 라벨). 기본 UI_TEXT.departKeyDefault */
   departKeyLabel?: string;
+  /** 키보드 조작 키캡 (없으면 출격 키 외의 키캡을 그리지 않는다) */
+  keyCaps?: HubKeyCaps;
 }
+
+/** 키캡이 없는 기본값 */
+const NO_KEY_CAPS: HubKeyCaps = {
+  selectPrev: [],
+  selectNext: [],
+  talk: [],
+  openShop: [],
+  closeShop: [],
+  shopPrev: [],
+  shopNext: [],
+  buy: [],
+};
 
 /** 귀환 정산 배너 (허브 입장 시 1회 — 씬이 GameSession.consumePendingReturn 결과로 만든다) */
 export interface HubReturnBanner {
@@ -36,7 +76,7 @@ export interface HubReturnBanner {
   granted: number;
   /** 예: '보유 16' */
   wallet: string;
-  /** 예: '정리한 방 4 / 5' */
+  /** 예: '정리한 전투 방 4 / 5' */
   rooms: string;
   /** 돌아온 캐릭터 강조색 (없으면 기본 테두리) */
   accent: string | null;
@@ -46,17 +86,38 @@ export interface HubReturnBanner {
 const HUB_PORTRAIT_WIDTH = 384;
 /** 레벨 칸(■□) 표시 최대 개수 — 이보다 크면 숫자만 표시 */
 const MAX_LEVEL_PIPS = 10;
-/** 상점 서랍 닫기 키 (대화창 건너뛰기와 같은 Esc) */
-const SHOP_CLOSE_CODE = 'Escape';
 
 /** 상점 레벨 표기 (예: 'Lv 2/5') */
 export function formatUpgradeLevel(level: number, maxLevel: number): string {
   return formatText('{prefix} {level}/{max}', { prefix: UI_TEXT.levelPrefix, level, max: maxLevel });
 }
 
+/**
+ * 한 동작의 키캡 묶음 (예: [A]/[←]). data-hub-key = 동작 이름 (E2E·스타일 훅).
+ * 라벨이 없으면 빈 묶음을 숨긴 채로 돌려준다.
+ */
+function keyCapGroup(action: string, labels: readonly string[]): HTMLElement {
+  const children: DomChild[] = [];
+  labels.forEach((label, index) => {
+    if (index > 0) children.push(h('span', { className: 'ss-hub__key-or', text: UI_TEXT.keyAltJoin }));
+    children.push(keyCap(label, 'ss-key--small'));
+  });
+  const group = h('span', { className: 'ss-hub__keycaps', dataset: { hubKey: action }, attrs: { 'aria-hidden': 'true' } }, children);
+  group.hidden = labels.length === 0;
+  return group;
+}
+
 interface ColumnCallbacks {
   onSelect(characterId: string): void;
   onTalk(characterId: string): void;
+}
+
+/** 캐릭터 열의 키캡 라벨 */
+interface ColumnKeys {
+  /** 이 열을 고르는 키 (왼쪽 열 = 이전, 오른쪽 열 = 다음) */
+  select: readonly string[];
+  /** 대화 키 (선택한 열에만 보인다) */
+  talk: readonly string[];
 }
 
 /** 캐릭터 한 명의 열 (포트레이트 + 정보 카드) */
@@ -79,12 +140,22 @@ class CharacterColumn {
   private readonly mascot: Memo<string>;
   private readonly selectLabel: Memo<string>;
   private readonly selectBtn: HTMLButtonElement;
+  private readonly selectKeysHidden: Memo<boolean>;
+  private readonly talkKeyHidden: Memo<boolean>;
+  private readonly keys: ColumnKeys;
   private readonly selectedClass: Memo<boolean>;
   private readonly statusAttr: Memo<string | null>;
   private busy = false;
   private status: HubCharacterStatus = 'candidate';
 
-  constructor(parent: HTMLElement, card: HubCharacterCard, side: 'left' | 'right', callbacks: ColumnCallbacks) {
+  constructor(
+    parent: HTMLElement,
+    card: HubCharacterCard,
+    side: 'left' | 'right',
+    callbacks: ColumnCallbacks,
+    keys: ColumnKeys,
+  ) {
+    this.keys = keys;
     this.id = card.id;
     this.el = h('div', {
       className: `ss-hub__col ss-hub__col--${side}`,
@@ -115,7 +186,15 @@ class CharacterColumn {
     this.skillEl = h('dd', { className: 'ss-hub__skill' });
     const mascotEl = h('dd');
 
-    this.selectBtn = button('', () => callbacks.onSelect(this.id), { className: 'ss-hub__select' });
+    // [선택] 버튼: 문구 + 이 열을 고르는 키 (선택된 열은 '선택됨'만)
+    const selectLabelEl = h('span', { className: 'ss-hub__select-label' });
+    const selectKeysEl = keyCapGroup(side === 'left' ? 'selectPrev' : 'selectNext', keys.select);
+    this.selectBtn = button([selectLabelEl, selectKeysEl], () => callbacks.onSelect(this.id), { className: 'ss-hub__select' });
+    // 선택한 카드에만 보이는 대화 키 안내 (초상화 클릭과 같은 동작)
+    const talkKeyEl = h('span', { className: 'ss-hub__talk-key' }, [
+      keyCapGroup('talk', keys.talk),
+      h('span', { className: 'ss-hub__talk-key-label', text: UI_TEXT.hubKeyTalk }),
+    ]);
 
     const cardEl = h('div', { className: 'ss-panel ss-hub__card' }, [
       h('div', { className: 'ss-hub__card-head' }, [titleEl, styleEl]),
@@ -134,6 +213,7 @@ class CharacterColumn {
         h('dt', { text: UI_TEXT.mascotLabel }),
         mascotEl,
       ]),
+      talkKeyEl,
       this.selectBtn,
     ]);
     this.el.appendChild(cardEl);
@@ -151,7 +231,9 @@ class CharacterColumn {
     this.weapon = memoText(weaponEl);
     this.skill = memoText(this.skillEl);
     this.mascot = memoText(mascotEl);
-    this.selectLabel = memoText(this.selectBtn);
+    this.selectLabel = memoText(selectLabelEl);
+    this.selectKeysHidden = memoHidden(selectKeysEl);
+    this.talkKeyHidden = memoHidden(talkKeyEl);
     this.selectedClass = memoClass(this.el, 'is-selected');
     this.statusAttr = memoAttr(this.el, 'data-status');
 
@@ -184,6 +266,8 @@ class CharacterColumn {
 
     const selected = this.status === 'selected';
     this.selectLabel.set(selected ? UI_TEXT.selectedButton : UI_TEXT.selectButton);
+    this.selectKeysHidden.set(selected || this.keys.select.length === 0);
+    this.talkKeyHidden.set(!selected || this.keys.talk.length === 0);
     this.selectBtn.disabled = busy || selected;
     this.selectedClass.set(selected);
     this.statusAttr.set(this.status);
@@ -214,6 +298,7 @@ class UpgradeRowView {
   private readonly maxedClass: Memo<boolean>;
   private readonly affordClass: Memo<boolean>;
   private readonly shortClass: Memo<boolean>;
+  private readonly focusedClass: Memo<boolean>;
 
   constructor(parent: HTMLElement, row: HubUpgradeRow, onBuy: (id: string) => void) {
     this.id = row.id;
@@ -260,8 +345,14 @@ class UpgradeRowView {
     this.maxedClass = memoClass(this.el, 'is-maxed');
     this.affordClass = memoClass(this.el, 'is-affordable');
     this.shortClass = memoClass(this.el, 'is-short');
+    this.focusedClass = memoClass(this.el, 'is-focused');
 
     parent.appendChild(this.el);
+  }
+
+  /** 키보드 커서가 이 항목에 있는가 (서랍 안에서만 보인다) */
+  setFocused(focused: boolean): void {
+    this.focusedClass.set(focused);
   }
 
   update(row: HubUpgradeRow, busy: boolean): void {
@@ -324,8 +415,10 @@ export class HubView {
   private readonly departReadyClass: Memo<boolean>;
   private readonly choosingClass: Memo<boolean>;
   private readonly walletAmountEl: HTMLElement;
-  private readonly onKeyDown: (event: KeyboardEvent) => void;
+  private readonly keyCaps: HubKeyCaps;
   private shopOpen = false;
+  /** 서랍 안 키보드 커서가 놓인 강화 id (없으면 null) */
+  private focusedUpgradeId: string | null = null;
   private readonly returnEl: HTMLElement;
   private readonly returnLabelEl: HTMLElement;
   private readonly returnTitleEl: HTMLElement;
@@ -341,6 +434,7 @@ export class HubView {
 
   constructor(parent: HTMLElement, callbacks: HubViewCallbacks, opts: HubViewOptions = {}) {
     this.callbacks = callbacks;
+    this.keyCaps = opts.keyCaps ?? NO_KEY_CAPS;
 
     // ── 위쪽 현판: 허브 이름·지역 (창 위 들보 자리 — 창 안의 하늘·해·무지개를 가리지 않는다) ──
     const hubNameEl = h('h1', { className: 'ss-hub__hub-name' });
@@ -371,6 +465,7 @@ export class HubView {
       [
         h('span', { className: 'ss-hub__shop-toggle-label', text: UI_TEXT.shopTitle }),
         h('span', { className: 'ss-hub__shop-toggle-wallet' }, [shardIcon(), this.toggleAmountEl]),
+        keyCapGroup('openShop', this.keyCaps.openShop),
         badgeEl,
       ],
       () => this.setShopOpen(!this.shopOpen),
@@ -394,9 +489,11 @@ export class HubView {
     const walletAmountEl = h('b', { className: 'ss-hub__wallet-amount' });
     this.walletAmountEl = walletAmountEl;
     this.upgradesHost = h('div', { className: 'ss-hub__upgrades' });
-    this.shopCloseBtn = button(UI_TEXT.shopClose, () => this.setShopOpen(false), {
-      className: 'ss-btn--ghost ss-btn--small ss-hub__shop-close',
-    });
+    this.shopCloseBtn = button(
+      [h('span', { text: UI_TEXT.shopClose }), keyCapGroup('closeShop', this.keyCaps.closeShop)],
+      () => this.setShopOpen(false),
+      { className: 'ss-btn--ghost ss-btn--small ss-hub__shop-close' },
+    );
     this.resetBtn = button(UI_TEXT.resetSave, () => this.confirmReset(), {
       className: 'ss-btn--ghost ss-btn--small ss-hub__reset',
     });
@@ -412,7 +509,7 @@ export class HubView {
         this.shopCloseBtn,
       ]),
       this.upgradesHost,
-      h('div', { className: 'ss-hub__shop-foot' }, [this.resetBtn]),
+      h('div', { className: 'ss-hub__shop-foot' }, [this.buildShopKeyLegend(), this.resetBtn]),
     ]);
 
     // 귀환 정산 배너 (showReturnBanner 로 채워 보여 준다)
@@ -469,14 +566,6 @@ export class HubView {
     this.departReadyClass = memoClass(this.root, 'is-depart-ready');
     this.choosingClass = memoClass(this.root, 'is-choosing');
 
-    // Esc: 열린 상점 서랍을 닫는다 (대사 재생 중에는 대화창이 Esc 를 먼저 받아 건너뛰기로 쓴다)
-    this.onKeyDown = (event: KeyboardEvent) => {
-      if (event.code !== SHOP_CLOSE_CODE || !this.shopOpen || this.busy || event.repeat) return;
-      event.preventDefault();
-      this.setShopOpen(false);
-    };
-    window.addEventListener('keydown', this.onKeyDown);
-
     parent.appendChild(this.root);
   }
 
@@ -523,6 +612,23 @@ export class HubView {
     if (open) this.hideReturnBanner();
   }
 
+  /** 강화 상점 서랍이 열려 있는가 */
+  get isShopOpen(): boolean {
+    return this.shopOpen;
+  }
+
+  /** 귀환 정산 배너가 떠 있는가 (hideReturnBanner 전까지 true) */
+  get isReturnBannerVisible(): boolean {
+    return this.returnEl.classList.contains('is-visible');
+  }
+
+  /** 서랍 안 키보드 커서를 놓을 강화 항목 (null 이면 커서 없음) */
+  setShopFocus(upgradeId: string | null): void {
+    if (this.destroyed) return;
+    this.focusedUpgradeId = upgradeId;
+    for (const row of this.upgradeRows) row.setFocused(row.id === upgradeId);
+  }
+
   /** 말하는 캐릭터 강조: 해당 포트레이트 true, 다른 쪽 false, null 이면 모두 보통 */
   setSpeaker(characterId: string | null): void {
     this.speakerId = characterId;
@@ -554,7 +660,6 @@ export class HubView {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
-    window.removeEventListener('keydown', this.onKeyDown);
     for (const column of this.columns) column.destroy();
     for (const row of this.upgradeRows) row.destroy();
     this.columns = [];
@@ -572,14 +677,23 @@ export class HubView {
       for (const column of this.columns) column.destroy();
       this.columns = visible.map(
         (card, index) =>
-          new CharacterColumn(this.columnsHost, card, index === 0 ? 'left' : 'right', {
-            onSelect: (id) => {
-              if (!this.busy) this.callbacks.onSelect(id);
+          new CharacterColumn(
+            this.columnsHost,
+            card,
+            index === 0 ? 'left' : 'right',
+            {
+              onSelect: (id) => {
+                if (!this.busy) this.callbacks.onSelect(id);
+              },
+              onTalk: (id) => {
+                if (!this.busy) this.callbacks.onTalk(id);
+              },
             },
-            onTalk: (id) => {
-              if (!this.busy) this.callbacks.onTalk(id);
+            {
+              select: index === 0 ? this.keyCaps.selectPrev : this.keyCaps.selectNext,
+              talk: this.keyCaps.talk,
             },
-          }),
+          ),
       );
       this.columnsKey = key;
       // 재생성된 포트레이트에도 현재 화자 강조를 다시 적용
@@ -599,6 +713,7 @@ export class HubView {
           }),
       );
       this.upgradesKey = key;
+      for (const row of this.upgradeRows) row.setFocused(row.id === this.focusedUpgradeId);
     }
     rows.forEach((row, index) => this.upgradeRows[index]?.update(row, this.busy));
   }
@@ -615,6 +730,32 @@ export class HubView {
       void el.offsetWidth;
       el.classList.add(cls);
     }
+  }
+
+  /** 서랍 아래 키 안내: [위]/[아래] 고르기 · [확정] 강화 (키가 없는 항목은 그리지 않는다) */
+  private buildShopKeyLegend(): HTMLElement {
+    const caps = this.keyCaps;
+    const items: HTMLElement[] = [];
+    if (caps.shopPrev.length > 0 || caps.shopNext.length > 0) {
+      items.push(
+        h('span', { className: 'ss-hub__keys-item' }, [
+          keyCapGroup('shopPrev', caps.shopPrev),
+          keyCapGroup('shopNext', caps.shopNext),
+          h('span', { className: 'ss-hub__keys-label', text: UI_TEXT.hubKeyShopMove }),
+        ]),
+      );
+    }
+    if (caps.buy.length > 0) {
+      items.push(
+        h('span', { className: 'ss-hub__keys-item' }, [
+          keyCapGroup('buy', caps.buy),
+          h('span', { className: 'ss-hub__keys-label', text: UI_TEXT.hubKeyShopBuy }),
+        ]),
+      );
+    }
+    const legend = h('div', { className: 'ss-hub__keys' }, items);
+    legend.hidden = items.length === 0;
+    return legend;
   }
 
   private confirmReset(): void {

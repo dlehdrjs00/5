@@ -85,7 +85,7 @@ export interface SunshowerDebugApi {
   setSpeed(multiplier: number): number;
   /** 저장 데이터 사본 */
   save(): unknown;
-  /** 지갑에 통화를 더한다 (상점 테스트용). 반환: 잔액 */
+  /** 지갑에 통화를 더한다 (상점 테스트용, 소수는 내림·잔액은 안전 정수 상한에서 멈춤). 반환: 잔액 */
   grantCurrency(amount: number): number;
   /** 저장을 초기화하고 허브로 돌아간다 */
   resetSave(): void;
@@ -244,7 +244,12 @@ class DebugBridgeImpl {
       grantCurrency: (amount: number) => {
         const currencyId = getCurrencyId(session.data);
         const delta = Number.isFinite(amount) ? Math.max(0, Math.floor(amount)) : 0;
-        const after = session.save.addNumber(currencyId, delta);
+        // 저장 값 규칙(0 이상 안전 정수)을 넘지 않도록 저장소 최신 잔액 기준으로 상한을 둔다
+        const after = session.save.transact(() => {
+          const wallet = session.save.getNumber(currencyId);
+          const next = wallet + Math.min(delta, Number.MAX_SAFE_INTEGER - wallet);
+          return { value: next, change: { economy: { [currencyId]: next } } };
+        });
         this.notifySaveChanged();
         return after;
       },

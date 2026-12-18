@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import raw from '../src/data/sunshower_mvp.json';
-import type { GameData } from '../src/types/gameData';
+import type { ChargePatternDef, GameData } from '../src/types/gameData';
 import { RunSimulation } from '../src/sim/RunSimulation';
 import type { BossState, SimEvent } from '../src/sim/simTypes';
+import { msToTicksCeil } from '../src/sim/time';
 import { enterRoomForTest, makeInput, simState, stepN, type TickedEvent } from '../src/sim/testSupport';
 
 const freshData = (): GameData => structuredClone(raw) as unknown as GameData;
@@ -26,6 +27,23 @@ function ofType<T extends SimEvent['type']>(events: readonly TickedEvent[], type
   const out: Array<{ tick: number; ev: Extract<SimEvent, { type: T }> }> = [];
   for (const x of events) if (x.ev.type === type) out.push({ tick: x.tick, ev: x.ev as Extract<SimEvent, { type: T }> });
   return out;
+}
+
+/** 보스 돌진 패턴(current_rush) 정의와 1페이즈 틱 수 — 기대값은 여기서 계산한다 */
+function rushOf(data: GameData): { pattern: ChargePatternDef; cycleIndex: number; graceT: number; windupT: number; durationT: number; stepPx: number } {
+  const pattern = data.boss.patterns.find((p) => p.id === 'current_rush');
+  if (pattern === undefined || pattern.kind !== 'charge') throw new Error('current_rush 돌진 패턴이 없다');
+  const hz = data.meta.rules.tickHz;
+  const cycleIndex = data.boss.cycle.indexOf(pattern.id);
+  expect(cycleIndex).toBeGreaterThanOrEqual(0);
+  return {
+    pattern,
+    cycleIndex,
+    graceT: msToTicksCeil(data.dungeon.entryGraceMs, hz),
+    windupT: msToTicksCeil(pattern.phase1.windupMs, hz),
+    durationT: msToTicksCeil(pattern.phase1.durationMs, hz),
+    stepPx: pattern.phase1.speedPxS / hz,
+  };
 }
 
 /** 특정 틱에 생성된 보스 탄의 각도(소수 2자리 반올림, 정렬) */
@@ -126,19 +144,61 @@ describe('보스 unseul', () => {
     expect(radialAnglesAt(sim, P + 54)).toHaveLength(12);
   });
 
-  it('current_rush: windup 시작 시 방향 고정, 텔레그래프 chargePath, 벽 정지', () => {
-    const { sim, boss } = bossSim();
-    boss.cycleIndex = 1; // 첫 패턴을 current_rush 로
-    stepN(sim, 31);
-    expect(boss.patternId).toBe('current_rush');
-    expect(boss.lockedDirDeg).toBe(180);
-    expect(sim.telegraphs[0]).toMatchObject({ kind: 'chargePath', dirDeg: 180, lengthPx: 210, widthPx: 48, color: '#FA704B' });
+  it('current_rush: windup 시작 시 방향 고정, 텔레그래프 chargePath(길이 = 속도 × 지속, 폭 = 2 × hitRadiusPx), durationMs 동안 돌진하고 지속 시간 종료(duration)로 후딜', () => {
+    const { sim, boss, enterTick } = bossSim();
+    const data = sim.data;
+    const { pattern, cycleIndex, graceT, windupT, durationT, stepPx } = rushOf(data);
+    const ph = pattern.phase1;
+    const [sx, sy] = data.boss.spawnPx;
+    const [px, py] = data.dungeon.bossRoomPlayerPx;
+    boss.cycleIndex = cycleIndex; // 첫 패턴을 current_rush 로
+    stepN(sim, graceT + 1);
+    const P = enterTick + graceT;
+    expect(boss.patternId).toBe(pattern.id);
+    const lockDeg = (Math.atan2(py - sy, px - sx) * 180) / Math.PI;
+    expect(boss.lockedDirDeg).toBeCloseTo(lockDeg, 9);
+    expect(sim.telegraphs[0]).toMatchObject({
+      kind: 'chargePath',
+      lengthPx: (ph.speedPxS * ph.durationMs) / 1000,
+      widthPx: 2 * pattern.hitRadiusPx,
+      color: pattern.vfxColor,
+    });
+    expect(sim.telegraphs[0]?.dirDeg).toBeCloseTo(lockDeg, 9);
     simState(sim).player.y = 40; // 선딜 중 이동해도 방향은 고정
-    const ev = stepN(sim, 51 + 40);
+    const ev = stepN(sim, windupT + durationT + 5);
+    expect(ofType(ev, 'enemyAttack').map((x) => [x.tick, x.ev.attackKind])).toEqual([[P + windupT, 'charge']]);
+    expect(ofType(ev, 'chargeEnded').map((x) => [x.tick, x.ev.isBoss, x.ev.reason])).toEqual([[P + windupT + durationT, true, 'duration']]);
+    // 벽에 닿지 않고 durationT 틱 동안 고정 방향으로 이동했다
+    expect(boss.x).toBeCloseTo(sx + Math.cos((lockDeg * Math.PI) / 180) * stepPx * durationT, 9);
+    expect(boss.y).toBeCloseTo(sy, 9);
+    expect(boss.x).toBeGreaterThan(boss.radius);
+    expect(boss.stage).toBe('recovery');
+  });
+
+  it('current_rush: 돌진 중 벽에 닿으면 그 자리(벽 = 반지름)에서 멈추고 durationMs 전이라도 후딜로 넘어간다 (wall)', () => {
+    const { sim, boss, enterTick } = bossSim();
+    const data = sim.data;
+    const { pattern, cycleIndex, graceT, windupT, durationT, stepPx } = rushOf(data);
+    const travelPx = stepPx * durationT;
+    const [, sy] = data.boss.spawnPx;
+    boss.cycleIndex = cycleIndex;
+    boss.x = boss.radius + travelPx / 2; // 왼쪽 벽까지 돌진 거리의 절반
+    const p = simState(sim).player;
+    p.x = data.meta.rules.playerRadiusPx; // 왼쪽 벽에 붙은 플레이어 → 조준 180°
+    p.y = sy;
+    stepN(sim, graceT + 1);
+    const P = enterTick + graceT;
+    expect(boss.patternId).toBe(pattern.id);
+    expect(Math.abs(boss.lockedDirDeg)).toBe(180);
+    const ev = stepN(sim, windupT + durationT);
+    const attack = ofType(ev, 'enemyAttack');
+    expect(attack.map((x) => x.tick)).toEqual([P + windupT]);
     const ended = ofType(ev, 'chargeEnded');
-    expect(ended[0]?.ev).toMatchObject({ isBoss: true });
-    expect(boss.y).toBe(144);
-    expect(boss.x).toBeLessThan(360 - 150);
+    expect(ended.map((x) => [x.ev.isBoss, x.ev.reason])).toEqual([[true, 'wall']]);
+    expect((ended[0]?.tick ?? 0) - (attack[0]?.tick ?? 0)).toBeLessThan(durationT);
+    expect(boss.x).toBe(boss.radius);
+    expect(boss.y).toBe(sy);
+    expect(boss.stage).toBe('recovery');
   });
 
   it('sky_bloom: 폭발마다 windup 시작 시 플레이어 위치 고정, 1페이즈 2회 / 2페이즈 3회', () => {

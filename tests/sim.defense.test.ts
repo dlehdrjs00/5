@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import raw from '../src/data/sunshower_mvp.json';
 import type { GameData } from '../src/types/gameData';
 import { RunSimulation } from '../src/sim/RunSimulation';
+import { buildRunData } from '../src/systems/UpgradeApplier';
 import type { SimEvent } from '../src/sim/simTypes';
 import { msToTicksCeil } from '../src/sim/time';
 import {
@@ -148,44 +149,81 @@ describe('피격 무적과 피해 분배 (meta.rules.damage)', () => {
   });
 });
 
-describe('업그레이드가 반영된 런 사본', () => {
-  /** 업그레이드 적용기(data 담당)와 같은 규칙: value += perLevel × level */
-  function upgraded(levels: Record<string, number>): GameData {
-    const data = freshData();
-    for (const up of data.upgrades) {
-      const lv = levels[up.id] ?? 0;
-      if (lv === 0) continue;
-      if (up.target === 'characters.*.stats.hp') for (const c of data.characters) c.stats.hp += up.perLevel * lv;
-      if (up.target === 'characters.*.stats.mp') for (const c of data.characters) c.stats.mp += up.perLevel * lv;
-      if (up.target === 'meta.rules.damage.shieldDelayMs') data.meta.rules.damage.shieldDelayMs += up.perLevel * lv;
-    }
-    return data;
+describe('업그레이드가 반영된 런 사본 (게임과 같은 buildRunData 경로)', () => {
+  /** 업그레이드 target(점 경로, '*' = 모든 원소)이 구체 경로와 같은 값을 가리키는가 — 적용기와 독립적으로 기대값을 세기 위한 비교 */
+  function targetMatches(target: string, concretePath: string): boolean {
+    const a = target.split('.');
+    const b = concretePath.split('.');
+    return a.length === b.length && a.every((seg, i) => seg === '*' || seg === b[i]);
   }
 
-  it('물거울 닦기 1레벨(2750ms) → 피격 후 165틱에 첫 회복', () => {
-    const data = upgraded({ mirror_polish: 1 });
-    expect(data.meta.rules.damage.shieldDelayMs).toBe(2750);
-    const sim = combatSim('yeonha', data);
-    shootPlayer(sim, 1);
-    const H = sim.tick;
-    sim.step(makeInput());
-    const regen: number[] = [];
-    for (let i = 0; i < 200; i++) {
-      const t = sim.tick;
-      if (sim.step(makeInput()).some((e) => e.type === 'shieldRegen')) regen.push(t);
+  /** levels 에서 concretePath 에 더해질 값 (mode add: perLevel × level 의 합) */
+  function bonusAt(data: GameData, levels: Record<string, number>, concretePath: string): number {
+    let sum = 0;
+    for (const up of data.upgrades) {
+      expect(up.mode).toBe('add');
+      if (targetMatches(up.target, concretePath)) sum += up.perLevel * (levels[up.id] ?? 0);
     }
-    expect(regen[0]).toBe(H + 165);
+    return sum;
+  }
+
+  /** 모든 업그레이드를 같은 규칙으로 정한 레벨 기록 */
+  function levelsOf(data: GameData, pick: (maxLevel: number, index: number) => number): Record<string, number> {
+    return Object.fromEntries(data.upgrades.map((up, i) => [up.id, pick(up.maxLevel, i)]));
+  }
+
+  const DELAY_PATH = 'meta.rules.damage.shieldDelayMs';
+
+  it('방어막 지연 업그레이드 레벨마다: 런 사본 shieldDelayMs = 기본 + 보너스, 피격 후 그 ms 를 올림한 틱에 첫 회복', () => {
+    const base = freshData();
+    const up = base.upgrades.find((u) => targetMatches(u.target, DELAY_PATH));
+    if (up === undefined) throw new Error('방어막 지연 업그레이드가 없다');
+    const hz = base.meta.rules.tickHz;
+    for (let level = 0; level <= up.maxLevel; level++) {
+      const levels = levelsOf(base, () => 0);
+      levels[up.id] = level;
+      const data = buildRunData(base, levels);
+      const delayMs = base.meta.rules.damage.shieldDelayMs + bonusAt(base, levels, DELAY_PATH);
+      expect(data.meta.rules.damage.shieldDelayMs).toBe(delayMs);
+      const sim = combatSim('yeonha', data);
+      shootPlayer(sim, 1);
+      const H = sim.tick;
+      expect(types(sim.step(makeInput()))).toContain('playerDamaged');
+      const regen: number[] = [];
+      for (let i = 0; i < msToTicksCeil(delayMs, hz) + 1; i++) {
+        const t = sim.tick;
+        if (sim.step(makeInput()).some((e) => e.type === 'shieldRegen')) regen.push(t);
+      }
+      expect(regen).toEqual([H + msToTicksCeil(delayMs, hz)]);
+    }
+    expect(JSON.stringify(base)).toBe(JSON.stringify(raw)); // 원본은 바뀌지 않는다
   });
 
-  it('이슬차/수국 찻잔 → 최대 HP·MP 증가가 fullAtStart 로 반영된다', () => {
-    const data = upgraded({ dew_tea: 2, hydrangea_tea: 1 });
-    const soha = new RunSimulation({ data, characterId: 'soha', seed: 1 });
-    expect(soha.player.maxHp).toBe(14);
-    expect(soha.player.hp).toBe(14);
-    expect(soha.player.maxMp).toBe(65);
-    expect(soha.player.mp).toBe(65);
-    const yeonha = new RunSimulation({ data: structuredClone(data), characterId: 'yeonha', seed: 1 });
-    expect(yeonha.player.hp).toBe(10);
-    expect(yeonha.player.mp).toBe(95);
+  it('HP·방어막·MP 최대치 = 캐릭터 기본값 + 업그레이드 보너스, fullAtStart 로 가득 찬 채 시작 (레벨 0·혼합·최대)', () => {
+    const base = freshData();
+    expect(base.meta.rules.run.fullAtStart).toEqual(expect.arrayContaining(['shield', 'mp']));
+    const combos = [levelsOf(base, () => 0), levelsOf(base, (max, i) => (i % 2 === 0 ? Math.min(2, max) : 1)), levelsOf(base, (max) => max)];
+    for (const levels of combos) {
+      const data = buildRunData(base, levels);
+      base.characters.forEach((c, i) => {
+        const sim = new RunSimulation({ data: structuredClone(data), characterId: c.id, seed: 1 });
+        const p = sim.player;
+        const maxHp = c.stats.hp + bonusAt(base, levels, `characters.${i}.stats.hp`);
+        const maxShield = c.stats.shield + bonusAt(base, levels, `characters.${i}.stats.shield`);
+        const maxMp = c.stats.mp + bonusAt(base, levels, `characters.${i}.stats.mp`);
+        expect([p.maxHp, p.hp, p.maxShield, p.shield, p.maxMp, p.mp], `${c.id} ${JSON.stringify(levels)}`).toEqual([
+          maxHp,
+          maxHp,
+          maxShield,
+          maxShield,
+          maxMp,
+          maxMp,
+        ]);
+      });
+    }
+    // 최대 레벨 조합은 실제로 기본값보다 크다 (보너스가 0 인 우연한 통과 방지)
+    const maxed = levelsOf(base, (max) => max);
+    expect(bonusAt(base, maxed, 'characters.0.stats.hp')).toBeGreaterThan(0);
+    expect(bonusAt(base, maxed, 'characters.0.stats.mp')).toBeGreaterThan(0);
   });
 });

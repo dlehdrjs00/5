@@ -1,0 +1,481 @@
+/**
+ * 허브 키보드 조작(키 → 허브 동작 배치·해석)과 확정 키 입력 가드 — hubViewModel 의 순수 함수.
+ * - 확정 키 가드(idle 뒤 settleMs·귀환 정산 배너)와 출격 키 조용한 구간(departQuietMs): 결과 화면·대사부터 이어진
+ *   출격 키 연타는 가드·배너가 끝난 뒤에도 출격하지 않고, 손을 멈췄다가 새로 누른 키만 출격한다.
+ * - 허브 대사 진행 키(대화창 기본 진행 키 + 데이터 상호작용·공격 키)와 HubScene 연결.
+ * 기대 키는 데이터(meta.rules.defaultKeys)와 허브 UI 보조 키 상수(HUB_AUX_KEYS)에서 계산한다.
+ */
+import { describe, expect, it } from 'vitest';
+import raw from '../src/data/sunshower_mvp.json';
+import type { GameData, Rules } from '../src/types/gameData';
+import { DataManager } from '../src/systems/DataManager';
+import { keyLabel } from '../src/systems/InputManager';
+import { DIALOGUE_DEFAULT_ADVANCE_CODES } from '../src/ui/DialogueBox';
+import type { HubKeyAction, HubKeyBinding, HubKeyState } from '../src/scenes/hubViewModel';
+import {
+  HUB_AUX_KEYS,
+  HUB_INPUT_GUARD,
+  buildHubKeyMap,
+  departKeyAllowed,
+  departKeyQuiet,
+  departKeyReady,
+  hubCharacters,
+  hubDialogueAdvanceCodes,
+  hubInputSettled,
+  hubKeyActionFor,
+  hubKeyCaps,
+  hubKeyCodesOf,
+  isHubKey,
+  pressHubKey,
+  resolveHubKey,
+  stepCharacterSelection,
+  stepShopFocus,
+} from '../src/scenes/hubViewModel';
+
+/** node:fs 중 이 테스트가 쓰는 부분만 (tsconfig 에 @types/node 가 없어 필요한 모양만 적어 둔다) */
+interface NodeFsLike {
+  readFileSync(path: URL, encoding: 'utf8'): string;
+}
+
+// @types/node 없이 타입 검사를 통과하도록 지정자를 상수로 두고 동적 import 한다 (테스트는 node 환경)
+const NODE_FS_MODULE = 'node:fs';
+const fs = (await import(/* @vite-ignore */ NODE_FS_MODULE)) as NodeFsLike;
+
+const data: Readonly<GameData> = new DataManager(raw).data;
+const rules = data.meta.rules;
+const keys = rules.defaultKeys;
+const [UP, LEFT, DOWN, RIGHT] = keys.move;
+const GUARD = HUB_INPUT_GUARD.settleMs;
+const QUIET = HUB_INPUT_GUARD.departQuietMs;
+const IDLE_AT = 1000;
+/** 귀환 정산 배너가 idle 진입 뒤 사라지기까지 (HubScene 연출 값 HUB_FX.returnBannerHoldMs) */
+const BANNER_HOLD_MS = 2400;
+const map = buildHubKeyMap(rules);
+
+/** 서랍 닫힘 배치의 동작 / 서랍 열림 배치의 동작 */
+const ROOM_ACTIONS: readonly HubKeyAction[] = ['depart', 'talk', 'selectPrev', 'selectNext', 'openShop'];
+const SHOP_ACTIONS: readonly HubKeyAction[] = ['buy', 'closeShop', 'shopPrev', 'shopNext', 'talk', 'selectPrev', 'selectNext'];
+
+function uniq(codes: readonly string[]): string[] {
+  return codes.filter((code, index) => codes.indexOf(code) === index);
+}
+
+/** 가드가 막 끝난 idle 상태 (서랍 닫힘·배너 없음) */
+function state(partial: Partial<HubKeyState> = {}): HubKeyState {
+  return { idleSinceMs: IDLE_AT, nowMs: IDLE_AT + GUARD, shopOpen: false, returnBannerVisible: false, ...partial };
+}
+
+function allCodes(layout: readonly HubKeyBinding[]): string[] {
+  return layout.flatMap((binding) => [...binding.codes]);
+}
+
+function withKeys(patch: Partial<Rules['defaultKeys']>): Rules {
+  return { ...rules, defaultKeys: { ...keys, ...patch } };
+}
+
+describe('허브 키 배치: 데이터 키 + 허브 UI 보조 키', () => {
+  it('서랍 닫힘: 상호작용 = 출격, 공격 = 대화, 이동 왼쪽/오른쪽 + ←/→ = 이전/다음 선택, Q = 서랍 열기', () => {
+    expect(map.room.map((binding) => binding.action)).toEqual(ROOM_ACTIONS);
+    expect(hubKeyCodesOf(map.room, 'depart')).toEqual([keys.interact]);
+    expect(hubKeyCodesOf(map.room, 'talk')).toEqual([keys.attack]);
+    expect(hubKeyCodesOf(map.room, 'selectPrev')).toEqual(uniq([LEFT, ...HUB_AUX_KEYS.selectPrev]));
+    expect(hubKeyCodesOf(map.room, 'selectNext')).toEqual(uniq([RIGHT, ...HUB_AUX_KEYS.selectNext]));
+    expect(hubKeyCodesOf(map.room, 'openShop')).toEqual([...HUB_AUX_KEYS.openShop]);
+    // 서랍 동작은 닫힘 배치에 없다
+    for (const action of ['buy', 'closeShop', 'shopPrev', 'shopNext'] as const) {
+      expect(hubKeyCodesOf(map.room, action)).toEqual([]);
+    }
+    expect(hubKeyActionFor(map, keys.interact, false)).toBe('depart');
+    expect(hubKeyActionFor(map, keys.attack, false)).toBe('talk');
+    expect(hubKeyActionFor(map, LEFT, false)).toBe('selectPrev');
+    expect(hubKeyActionFor(map, 'ArrowRight', false)).toBe('selectNext');
+    expect(hubKeyActionFor(map, 'KeyQ', false)).toBe('openShop');
+    expect(hubKeyActionFor(map, 'Enter', false)).toBeNull();
+    expect(hubKeyActionFor(map, UP, false)).toBeNull();
+  });
+
+  it('서랍 열림: 상호작용·Enter = 고른 항목 강화(출격 없음), 이동 위/아래 + ↑/↓ = 고르기, Q·Esc = 닫기, 대화·선택은 그대로', () => {
+    expect(map.shop.map((binding) => binding.action)).toEqual(SHOP_ACTIONS);
+    expect(hubKeyCodesOf(map.shop, 'buy')).toEqual(uniq([keys.interact, ...HUB_AUX_KEYS.buy]));
+    expect(hubKeyCodesOf(map.shop, 'shopPrev')).toEqual(uniq([UP, ...HUB_AUX_KEYS.shopPrev]));
+    expect(hubKeyCodesOf(map.shop, 'shopNext')).toEqual(uniq([DOWN, ...HUB_AUX_KEYS.shopNext]));
+    expect(hubKeyCodesOf(map.shop, 'closeShop')).toEqual([...HUB_AUX_KEYS.closeShop]);
+    expect(hubKeyCodesOf(map.shop, 'depart')).toEqual([]);
+    expect(hubKeyActionFor(map, keys.interact, true)).toBe('buy');
+    expect(hubKeyActionFor(map, 'NumpadEnter', true)).toBe('buy');
+    expect(hubKeyActionFor(map, DOWN, true)).toBe('shopNext');
+    expect(hubKeyActionFor(map, 'ArrowUp', true)).toBe('shopPrev');
+    expect(hubKeyActionFor(map, 'Escape', true)).toBe('closeShop');
+    expect(hubKeyActionFor(map, 'KeyQ', true)).toBe('closeShop');
+    expect(hubKeyActionFor(map, keys.attack, true)).toBe('talk');
+    expect(hubKeyActionFor(map, RIGHT, true)).toBe('selectNext');
+    // 서랍이 열린 동안 어떤 키도 출격으로 해석되지 않는다
+    for (const code of allCodes(map.shop)) expect(hubKeyActionFor(map, code, true)).not.toBe('depart');
+  });
+
+  it('현재 데이터에서 모든 허브 동작에 키가 하나 이상 있고, 같은 배치 안에서 한 키는 한 동작에만 묶인다', () => {
+    for (const layout of [map.room, map.shop]) {
+      for (const binding of layout) expect(binding.codes.length, binding.action).toBeGreaterThan(0);
+      const codes = allCodes(layout);
+      expect(new Set(codes).size).toBe(codes.length);
+    }
+  });
+
+  it('데이터 키가 보조 키와 겹치면 데이터 키가 우선하고 보조 키는 그 배치에서 빠진다', () => {
+    const conflict = buildHubKeyMap(withKeys({ attack: 'KeyQ', interact: 'Enter' }));
+    expect(hubKeyCodesOf(conflict.room, 'talk')).toEqual(['KeyQ']);
+    expect(hubKeyCodesOf(conflict.room, 'openShop')).toEqual([]);
+    expect(hubKeyCodesOf(conflict.room, 'depart')).toEqual(['Enter']);
+    expect(hubKeyCodesOf(conflict.shop, 'buy')).toEqual(['Enter', 'NumpadEnter']);
+    expect(hubKeyCodesOf(conflict.shop, 'closeShop')).toEqual(['Escape']);
+    expect(hubKeyCodesOf(conflict.shop, 'talk')).toEqual(['KeyQ']);
+    // 이동 키를 방향키로 바꿔도 중복 없이 한 번만 묶인다
+    const arrows = buildHubKeyMap(withKeys({ move: ['ArrowUp', 'ArrowLeft', 'ArrowDown', 'ArrowRight'] }));
+    expect(hubKeyCodesOf(arrows.room, 'selectPrev')).toEqual(['ArrowLeft']);
+    expect(hubKeyCodesOf(arrows.shop, 'shopNext')).toEqual(['ArrowDown']);
+  });
+
+  it('isHubKey: 어느 배치든 묶인 키만 true (스킬 키·Tab·Space 는 허브에서 쓰지 않는다)', () => {
+    for (const code of [...allCodes(map.room), ...allCodes(map.shop)]) expect(isHubKey(map, code)).toBe(true);
+    expect(isHubKey(map, keys.skill)).toBe(false);
+    expect(isHubKey(map, 'Tab')).toBe(false);
+    expect(isHubKey(map, 'Space')).toBe(false);
+  });
+
+  it('키캡 라벨: 동작별 대체 키를 표시 라벨로 (같은 라벨은 한 번만 — Enter/NumpadEnter)', () => {
+    const caps = hubKeyCaps(map, keyLabel);
+    const labels = (codes: readonly string[]): string[] => uniq(codes.map(keyLabel));
+    expect(caps).toEqual({
+      selectPrev: labels([LEFT, ...HUB_AUX_KEYS.selectPrev]),
+      selectNext: labels([RIGHT, ...HUB_AUX_KEYS.selectNext]),
+      talk: labels([keys.attack]),
+      openShop: labels(HUB_AUX_KEYS.openShop),
+      closeShop: labels(HUB_AUX_KEYS.closeShop),
+      shopPrev: labels([UP, ...HUB_AUX_KEYS.shopPrev]),
+      shopNext: labels([DOWN, ...HUB_AUX_KEYS.shopNext]),
+      buy: labels([keys.interact, ...HUB_AUX_KEYS.buy]),
+    });
+    expect(caps.buy.filter((label) => label === keyLabel('Enter'))).toHaveLength(1);
+  });
+});
+
+describe('키 해석과 확정 키 가드', () => {
+  it('idle 이 아니면(대사·연출 중) 어떤 키도 실행하지 않는다', () => {
+    for (const shopOpen of [false, true]) {
+      for (const code of allCodes(shopOpen ? map.shop : map.room)) {
+        expect(resolveHubKey(map, code, state({ idleSinceMs: null, nowMs: IDLE_AT + 60_000, shopOpen }))).toBeNull();
+      }
+    }
+  });
+
+  it('출격 키: idle 진입 후 가드 경계 — 1ms 전에는 버리고, 정확히 가드 시간부터 출격', () => {
+    expect(resolveHubKey(map, keys.interact, state({ nowMs: IDLE_AT + GUARD - 1 }))).toBeNull();
+    expect(resolveHubKey(map, keys.interact, state({ nowMs: IDLE_AT + GUARD }))).toBe('depart');
+    expect(resolveHubKey(map, keys.interact, state({ nowMs: IDLE_AT }))).toBeNull();
+  });
+
+  it('귀환 정산 배너가 떠 있으면 가드 시간이 지나도 출격 키를 버린다 (배너가 사라지면 받는다)', () => {
+    const late = IDLE_AT + GUARD * 10;
+    expect(resolveHubKey(map, keys.interact, state({ nowMs: late, returnBannerVisible: true }))).toBeNull();
+    expect(resolveHubKey(map, keys.interact, state({ nowMs: late, returnBannerVisible: false }))).toBe('depart');
+  });
+
+  it('서랍이 열려 있으면 출격 키는 구매(확정)다 — 가드 안에서는 구매도 버리고 출격으로 새지 않는다', () => {
+    expect(resolveHubKey(map, keys.interact, state({ shopOpen: true }))).toBe('buy');
+    expect(resolveHubKey(map, keys.interact, state({ shopOpen: true, nowMs: IDLE_AT + GUARD - 1 }))).toBeNull();
+    expect(resolveHubKey(map, 'Enter', state({ shopOpen: true, nowMs: IDLE_AT + GUARD - 1 }))).toBeNull();
+    expect(resolveHubKey(map, 'Enter', state({ shopOpen: true }))).toBe('buy');
+    expect(resolveHubKey(map, 'Enter', state({ shopOpen: false }))).toBeNull();
+  });
+
+  it('대화도 가드를 거치고, 선택·서랍 열기/닫기·고르기는 가드 없이 바로 실행한다', () => {
+    const early = state({ nowMs: IDLE_AT + 1 });
+    expect(resolveHubKey(map, keys.attack, early)).toBeNull();
+    expect(resolveHubKey(map, keys.attack, state())).toBe('talk');
+    expect(resolveHubKey(map, LEFT, early)).toBe('selectPrev');
+    expect(resolveHubKey(map, 'ArrowRight', early)).toBe('selectNext');
+    expect(resolveHubKey(map, 'KeyQ', early)).toBe('openShop');
+    const earlyShop = state({ nowMs: IDLE_AT + 1, shopOpen: true });
+    expect(resolveHubKey(map, 'KeyQ', earlyShop)).toBe('closeShop');
+    expect(resolveHubKey(map, 'Escape', earlyShop)).toBe('closeShop');
+    expect(resolveHubKey(map, UP, earlyShop)).toBe('shopPrev');
+    expect(resolveHubKey(map, 'ArrowDown', earlyShop)).toBe('shopNext');
+    // 서랍이 닫혀 있으면 서랍 키(Esc·위/아래)는 아무것도 하지 않는다
+    expect(resolveHubKey(map, 'Escape', state())).toBeNull();
+    expect(resolveHubKey(map, DOWN, state())).toBeNull();
+    expect(resolveHubKey(map, 'KeyZ', state())).toBeNull();
+  });
+
+  it('hubInputSettled / departKeyAllowed 경계값', () => {
+    expect(hubInputSettled(null, IDLE_AT + 60_000)).toBe(false);
+    expect(hubInputSettled(IDLE_AT, IDLE_AT + GUARD - 1)).toBe(false);
+    expect(hubInputSettled(IDLE_AT, IDLE_AT + GUARD)).toBe(true);
+    expect(hubInputSettled(IDLE_AT, IDLE_AT - 5)).toBe(false);
+    expect(hubInputSettled(IDLE_AT, IDLE_AT, 0)).toBe(true);
+    expect(departKeyAllowed(IDLE_AT, IDLE_AT + GUARD, false)).toBe(true);
+    expect(departKeyAllowed(IDLE_AT, IDLE_AT + GUARD - 1, false)).toBe(false);
+    expect(departKeyAllowed(IDLE_AT, IDLE_AT + GUARD, true)).toBe(false);
+    expect(departKeyAllowed(null, IDLE_AT + GUARD, false)).toBe(false);
+  });
+});
+
+describe('키로 캐릭터 고르기·상점 커서 이동', () => {
+  const ids = hubCharacters(data).map((def) => def.id);
+  const first = ids[0] ?? '';
+  const last = ids[ids.length - 1] ?? '';
+
+  it('데이터의 허브 캐릭터는 왼쪽·오른쪽 두 자리', () => {
+    expect(ids).toEqual(data.hub.selectableIds);
+    expect(ids.length).toBe(2);
+  });
+
+  it('선택이 없으면 이전 = 맨 왼쪽, 다음 = 맨 오른쪽 캐릭터', () => {
+    expect(stepCharacterSelection(ids, null, -1)).toBe(first);
+    expect(stepCharacterSelection(ids, null, 1)).toBe(last);
+    expect(stepCharacterSelection(ids, 'unknown', 1)).toBe(last);
+  });
+
+  it('선택이 있으면 한 칸씩 옮기고, 끝에서는 그대로(null)', () => {
+    expect(stepCharacterSelection(ids, first, 1)).toBe(ids[1]);
+    expect(stepCharacterSelection(ids, first, -1)).toBeNull();
+    expect(stepCharacterSelection(ids, last, 1)).toBeNull();
+    expect(stepCharacterSelection(ids, last, -1)).toBe(ids[ids.length - 2]);
+    expect(stepCharacterSelection(['a', 'b', 'c'], 'b', 1)).toBe('c');
+    expect(stepCharacterSelection(['a', 'b', 'c'], 'b', -1)).toBe('a');
+    expect(stepCharacterSelection([], null, 1)).toBeNull();
+  });
+
+  it('상점 커서: 아래·위로 순환, 커서가 없으면 아래 = 첫 항목·위 = 마지막 항목', () => {
+    const count = data.upgrades.length;
+    expect(stepShopFocus(null, 1, count)).toBe(0);
+    expect(stepShopFocus(null, -1, count)).toBe(count - 1);
+    expect(stepShopFocus(0, 1, count)).toBe(1);
+    expect(stepShopFocus(0, -1, count)).toBe(count - 1);
+    expect(stepShopFocus(count - 1, 1, count)).toBe(0);
+    expect(stepShopFocus(count + 3, 1, count)).toBe(0);
+    expect(stepShopFocus(0, 1, 0)).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 출격 키 조용한 구간 (결과 화면·대사부터 이어진 연타가 가드·배너 뒤에 출격으로 새지 않게)
+// ---------------------------------------------------------------------------
+
+/** 키 입력 흉내 결과 */
+interface KeyRun {
+  /** 출격으로 해석된 첫 입력 시각 (없으면 null) */
+  departAt: number | null;
+  /** 마지막 입력까지 반영한 출격 키 기록 */
+  lastDepartKeyAtMs: number | null;
+}
+
+/**
+ * HubScene 의 키 처리(onKeyDown → pressHubKey → 기록 저장)를 순수 함수로 따라 한다.
+ * idleAt 전은 대사·연출 중(idleSinceMs = null), bannerHideAt 전에는 귀환 정산 배너가 떠 있다.
+ * 출격으로 해석되면 그 시각에서 멈춘다 (씬은 출격 대사 단계로 넘어간다).
+ */
+function runKeys(
+  times: readonly number[],
+  opts: { idleAt: number; bannerHideAt: number | null; code?: string; shopOpen?: boolean; last?: number | null },
+): KeyRun {
+  let last = opts.last ?? null;
+  for (const t of times) {
+    const press = pressHubKey(map, opts.code ?? keys.interact, {
+      idleSinceMs: t >= opts.idleAt ? opts.idleAt : null,
+      nowMs: t,
+      shopOpen: opts.shopOpen ?? false,
+      returnBannerVisible: opts.bannerHideAt !== null && t < opts.bannerHideAt,
+      lastDepartKeyAtMs: last,
+    });
+    last = press.lastDepartKeyAtMs;
+    if (press.action === 'depart') return { departAt: t, lastDepartKeyAtMs: last };
+  }
+  return { departAt: null, lastDepartKeyAtMs: last };
+}
+
+/** from 부터 to 직전까지 stepMs 간격의 입력 시각 */
+function every(stepMs: number, from: number, to: number): number[] {
+  const out: number[] = [];
+  for (let t = from; t < to; t += stepMs) out.push(t);
+  return out;
+}
+
+/** 간격 목록을 되풀이한 입력 시각 (from 부터 to 직전까지) */
+function withGaps(gaps: readonly number[], from: number, to: number): number[] {
+  const out: number[] = [];
+  let t = from;
+  for (let i = 0; t < to; i++) {
+    out.push(t);
+    t += gaps[i % gaps.length] ?? 0;
+  }
+  return out;
+}
+
+describe('출격 키 조용한 구간 (HUB_INPUT_GUARD.departQuietMs)', () => {
+  it('연출 값: 연타 간격보다 충분히 길고 일부러 다시 누르는 간격보다 짧다 (300~500ms)', () => {
+    expect(QUIET).toBeGreaterThanOrEqual(300);
+    expect(QUIET).toBeLessThanOrEqual(500);
+    expect(QUIET).toBeGreaterThan(150 * 2.5);
+  });
+
+  it('idle 진입 직후부터 80ms 간격으로 5초 동안 출격 키를 누르면 한 번도 출격하지 않는다 (귀환 배너가 2.4초 뒤 사라져도)', () => {
+    for (const bannerHideAt of [null, IDLE_AT + BANNER_HOLD_MS]) {
+      const times = every(80, IDLE_AT, IDLE_AT + 5000);
+      const run = runKeys(times, { idleAt: IDLE_AT, bannerHideAt });
+      expect(run.departAt, `배너 ${String(bannerHideAt)}`).toBeNull();
+      expect(run.lastDepartKeyAtMs).toBe(times[times.length - 1]);
+      // 결과 화면부터 누르기 시작해도 같다 (idle 전 입력은 기록하지 않는다)
+      expect(runKeys(every(80, IDLE_AT - 1300, IDLE_AT + 5000), { idleAt: IDLE_AT, bannerHideAt }).departAt).toBeNull();
+    }
+  });
+
+  it('연타 간격이 60~150ms 이거나 잠깐 머뭇거려도(조용한 구간보다 짧으면) 출격하지 않는다', () => {
+    const hesitant = [60, 150, 90, 375, 120, 80];
+    expect(Math.max(...hesitant)).toBeLessThan(QUIET);
+    for (const gaps of [[60], [100], [150], hesitant]) {
+      const run = runKeys(withGaps(gaps, IDLE_AT, IDLE_AT + 8000), { idleAt: IDLE_AT, bannerHideAt: IDLE_AT + BANNER_HOLD_MS });
+      expect(run.departAt, JSON.stringify(gaps)).toBeNull();
+    }
+  });
+
+  it('연타가 멈춘 뒤 departQuietMs 이상 지나 누르면 출격한다 (1ms 모자라면 버리고 그 입력부터 다시 잰다)', () => {
+    const bannerHideAt = IDLE_AT + BANNER_HOLD_MS;
+    const mash = every(80, IDLE_AT, IDLE_AT + 5000);
+    const last = mash[mash.length - 1] ?? IDLE_AT;
+    expect(runKeys([...mash, last + QUIET], { idleAt: IDLE_AT, bannerHideAt }).departAt).toBe(last + QUIET);
+    expect(runKeys([...mash, last + 1000], { idleAt: IDLE_AT, bannerHideAt }).departAt).toBe(last + 1000);
+    const early = runKeys([...mash, last + QUIET - 1], { idleAt: IDLE_AT, bannerHideAt });
+    expect(early).toEqual({ departAt: null, lastDepartKeyAtMs: last + QUIET - 1 });
+    const retry = last + QUIET - 1 + QUIET;
+    expect(runKeys([...mash, last + QUIET - 1, retry], { idleAt: IDLE_AT, bannerHideAt }).departAt).toBe(retry);
+  });
+
+  it('기록이 없으면 가드 뒤 첫 입력은 바로 출격한다 (새 필드가 없는 상태 = 기존 동작)', () => {
+    expect(pressHubKey(map, keys.interact, state())).toEqual({ action: 'depart', lastDepartKeyAtMs: IDLE_AT + GUARD });
+    expect(pressHubKey(map, keys.interact, state({ lastDepartKeyAtMs: null })).action).toBe('depart');
+    expect(resolveHubKey(map, keys.interact, state())).toBe('depart');
+    expect(runKeys([IDLE_AT + GUARD], { idleAt: IDLE_AT, bannerHideAt: null }).departAt).toBe(IDLE_AT + GUARD);
+    // 귀환 배너가 사라진 직후의 첫 입력도 바로 출격
+    const hide = IDLE_AT + BANNER_HOLD_MS;
+    expect(runKeys([hide], { idleAt: IDLE_AT, bannerHideAt: hide }).departAt).toBe(hide);
+  });
+
+  it('정확히 departQuietMs 가 지난 입력은 허용, 1ms 모자라면 버린다', () => {
+    const at = IDLE_AT + GUARD * 3;
+    expect(resolveHubKey(map, keys.interact, state({ nowMs: at, lastDepartKeyAtMs: at - QUIET }))).toBe('depart');
+    expect(resolveHubKey(map, keys.interact, state({ nowMs: at, lastDepartKeyAtMs: at - QUIET + 1 }))).toBeNull();
+    expect(departKeyQuiet(null, 0)).toBe(true);
+    expect(departKeyQuiet(100, 100 + QUIET)).toBe(true);
+    expect(departKeyQuiet(100, 100 + QUIET - 1)).toBe(false);
+    expect(departKeyQuiet(100, 100, 0)).toBe(true);
+    expect(departKeyAllowed(IDLE_AT, IDLE_AT + GUARD, false, GUARD, IDLE_AT + GUARD - QUIET)).toBe(true);
+    expect(departKeyAllowed(IDLE_AT, IDLE_AT + GUARD, false, GUARD, IDLE_AT + GUARD - QUIET + 1)).toBe(false);
+    // 조용한 구간이 지나도 가드·배너 조건은 그대로
+    expect(departKeyAllowed(IDLE_AT, IDLE_AT + GUARD - 1, false, GUARD, null)).toBe(false);
+    expect(departKeyAllowed(IDLE_AT, IDLE_AT + GUARD, true, GUARD, null)).toBe(false);
+  });
+
+  it('서랍이 열렸을 때 E 는 구매이고 조용한 구간의 영향을 받지 않으며, 출격 키 기록도 남기지 않는다', () => {
+    const at = IDLE_AT + GUARD;
+    expect(pressHubKey(map, keys.interact, state({ nowMs: at, shopOpen: true, lastDepartKeyAtMs: at - 1 }))).toEqual({
+      action: 'buy',
+      lastDepartKeyAtMs: at - 1,
+    });
+    expect(pressHubKey(map, 'Enter', state({ nowMs: at, shopOpen: true, lastDepartKeyAtMs: at }))).toEqual({
+      action: 'buy',
+      lastDepartKeyAtMs: at,
+    });
+    // 서랍 안에서 E 를 연타해 사도 기록이 없으므로, 닫자마자 누른 E 는 바로 출격한다
+    let last: number | null = null;
+    for (const t of every(80, at, at + 2000)) {
+      const press = pressHubKey(map, keys.interact, state({ nowMs: t, shopOpen: true, lastDepartKeyAtMs: last }));
+      expect(press.action).toBe('buy');
+      last = press.lastDepartKeyAtMs;
+    }
+    expect(last).toBeNull();
+    expect(runKeys([at + 2000 + 1], { idleAt: IDLE_AT, bannerHideAt: null, last }).departAt).toBe(at + 2000 + 1);
+    // 가드 안의 구매는 여전히 버린다
+    expect(pressHubKey(map, keys.interact, state({ nowMs: IDLE_AT + GUARD - 1, shopOpen: true })).action).toBeNull();
+  });
+
+  it('대화·선택·서랍 키는 조용한 구간과 관계없고 출격 키 기록을 바꾸지 않는다', () => {
+    const fresh = state({ lastDepartKeyAtMs: IDLE_AT + GUARD });
+    expect(resolveHubKey(map, keys.interact, fresh)).toBeNull();
+    expect(resolveHubKey(map, keys.attack, fresh)).toBe('talk');
+    expect(resolveHubKey(map, LEFT, fresh)).toBe('selectPrev');
+    expect(resolveHubKey(map, 'ArrowRight', fresh)).toBe('selectNext');
+    expect(resolveHubKey(map, 'KeyQ', fresh)).toBe('openShop');
+    for (const code of [keys.attack, LEFT, 'KeyQ', 'Escape', 'KeyZ']) {
+      expect(pressHubKey(map, code, fresh).lastDepartKeyAtMs).toBe(IDLE_AT + GUARD);
+    }
+  });
+
+  it('idle 이 아닐 때(대사·연출 중) 누른 출격 키는 기록하지 않는다', () => {
+    for (const last of [null, 123]) {
+      expect(pressHubKey(map, keys.interact, state({ idleSinceMs: null, lastDepartKeyAtMs: last }))).toEqual({
+        action: null,
+        lastDepartKeyAtMs: last,
+      });
+    }
+  });
+
+  it('data-depart-key(departKeyReady)는 출격 키를 누르면 출격하는지와 매 순간 같다 — 연타 중 wait, 멈추고 조용한 구간 뒤 ready', () => {
+    const bannerHideAt = IDLE_AT + BANNER_HOLD_MS;
+    const presses = every(80, IDLE_AT, IDLE_AT + 5000);
+    const lastPress = presses[presses.length - 1] ?? IDLE_AT;
+    let index = 0;
+    let last: number | null = null;
+    for (let t = IDLE_AT - 200; t <= IDLE_AT + 6000; t += 10) {
+      while (index < presses.length && (presses[index] ?? Infinity) <= t) {
+        last = presses[index] ?? null;
+        index += 1;
+      }
+      const now: HubKeyState = {
+        idleSinceMs: t >= IDLE_AT ? IDLE_AT : null,
+        nowMs: t,
+        shopOpen: false,
+        returnBannerVisible: t < bannerHideAt,
+        lastDepartKeyAtMs: last,
+      };
+      const ready = departKeyReady(now);
+      expect(ready, `t=${t}`).toBe(resolveHubKey(map, keys.interact, now) === 'depart');
+      expect(ready, `t=${t}`).toBe(t >= lastPress + QUIET);
+      expect(departKeyReady({ ...now, shopOpen: true })).toBe(false);
+    }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 허브 대사 진행 키와 HubScene 연결
+// ---------------------------------------------------------------------------
+
+describe('허브 대사 진행 키 (DialogueBox 기본 진행 키 + 데이터 상호작용·공격 키)', () => {
+  it('대화창 기본 진행 키를 그대로 쓰고 데이터 키를 중복 없이 더한다 (Space·Enter·NumpadEnter + 상호작용·공격)', () => {
+    expect(hubDialogueAdvanceCodes(rules)).toEqual(uniq([...DIALOGUE_DEFAULT_ADVANCE_CODES, keys.interact, keys.attack]));
+    expect(hubDialogueAdvanceCodes(rules)).toEqual(['Space', 'Enter', 'NumpadEnter', keys.interact, keys.attack]);
+    expect(hubDialogueAdvanceCodes({ ...rules, defaultKeys: { ...keys, interact: 'Enter' } })).toEqual([
+      ...DIALOGUE_DEFAULT_ADVANCE_CODES,
+      keys.attack,
+    ]);
+  });
+});
+
+describe('HubScene 연결 (씬은 node 환경에서 만들 수 없어 원문으로 확인한다)', () => {
+  const source = fs.readFileSync(new URL('../src/scenes/HubScene.ts', import.meta.url), 'utf8');
+
+  it('대사 진행 키는 자체 목록 없이 hubDialogueAdvanceCodes(대화창 기본 진행 키 기반)로 만든다', () => {
+    expect(source).not.toMatch(/DIALOGUE_BASE_ADVANCE_CODES/);
+    expect(source).not.toMatch(/'NumpadEnter'/);
+    expect(source).toMatch(/advanceCodes:\s*hubDialogueAdvanceCodes\(/);
+  });
+
+  it('키 입력은 pressHubKey 로 처리해 출격 키 기록을 이어 받고, data-depart-key 는 departKeyReady 로 같은 상태를 본다', () => {
+    expect(source).toMatch(/pressHubKey\(/);
+    expect(source).toMatch(/this\.lastDepartKeyAtMs\s*=\s*\w+\.lastDepartKeyAtMs/);
+    expect(source).toMatch(/lastDepartKeyAtMs:\s*this\.lastDepartKeyAtMs/);
+    expect(source).toMatch(/departKeyReady\(/);
+    // 기록을 건너뛰는 직접 해석·옛 판정이 없다
+    expect(source).not.toMatch(/resolveHubKey\(/);
+    expect(source).not.toMatch(/departKeyAllowed\(/);
+  });
+});

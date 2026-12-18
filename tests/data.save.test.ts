@@ -20,7 +20,7 @@ function silenceWarn() {
   return vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 }
 
-const DEFAULT_HUB = { lastKeeperId: null, lastSelectedId: null, dialogueCursors: {}, hubLineCursors: {} };
+const DEFAULT_HUB = { lastKeeperId: null, lastSelectedId: null, dialogueCursors: {}, hubLineCursors: {}, pendingReturn: null };
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -61,6 +61,8 @@ describe('저장/불러오기', () => {
     save.setNumber('dew_tea', 2);
     save.updateHub({ lastKeeperId: 'yeonha', lastSelectedId: 'soha', dialogueCursors: { hubEnter: 1 } });
     save.updateHub({ hubLineCursors: { soha: 2 }, dialogueCursors: { return: 1 } });
+    const pending = { outcome: 'clear', characterId: 'soha', keeperId: 'yeonha', shardsEarned: 24, roomsCleared: 4, roomsTotal: 5 };
+    save.updateHub({ pendingReturn: pending });
 
     const reloaded = makeSave(storage);
     expect(reloaded.data).toEqual({
@@ -71,9 +73,30 @@ describe('저장/불러오기', () => {
         lastSelectedId: 'soha',
         dialogueCursors: { hubEnter: 1, return: 1 },
         hubLineCursors: { soha: 2 },
+        pendingReturn: pending,
       },
     });
     expect(reloaded.loadIssues).toEqual([]);
+    expect(Object.isFrozen(reloaded.data.hub.pendingReturn)).toBe(true);
+
+    save.updateHub({ pendingReturn: null });
+    expect(makeSave(storage).data.hub.pendingReturn).toBeNull();
+  });
+
+  it('pendingReturn 필드가 없는 기존 저장(버전 1)은 null 로 읽고 복구 내역으로 세지 않는다', () => {
+    const storage = new MemoryStorage();
+    storage.setItem(
+      storageKey,
+      JSON.stringify({
+        version: 1,
+        economy: { ...saveDefault, [currencyId]: 7 },
+        hub: { lastKeeperId: 'soha', lastSelectedId: 'yeonha', dialogueCursors: {}, hubLineCursors: {} },
+      }),
+    );
+    const save = makeSave(storage);
+    expect(save.data.hub.pendingReturn).toBeNull();
+    expect(save.loadIssues).toEqual([]);
+    expect(save.getNumber(currencyId)).toBe(7);
   });
 
   it('updateEconomy 는 여러 값을 한 번에 저장한다', () => {
@@ -196,8 +219,84 @@ describe('저장 손상 복구', () => {
       lastSelectedId: null,
       dialogueCursors: { hubEnter: 1 },
       hubLineCursors: { soha: 2 },
+      pendingReturn: null,
     });
     expect(Object.getPrototypeOf(save.data.hub.hubLineCursors)).toBe(Object.prototype);
+  });
+
+  it('economy 값은 0 이상 안전 정수만 유효: 소수는 내림, 안전 정수 초과는 기본값이며 모두 복구 내역에 남는다', () => {
+    silenceWarn();
+    const [levelA, levelB, levelC] = raw.upgrades.map((upgrade) => upgrade.id);
+    const storage = new MemoryStorage();
+    storage.setItem(
+      storageKey,
+      JSON.stringify({
+        version: 1,
+        economy: { ...saveDefault, [currencyId]: 3.5, [levelA]: 1e21, [levelB]: 2.9, [levelC]: Number.MAX_SAFE_INTEGER + 2 },
+        hub: DEFAULT_HUB,
+      }),
+    );
+    const save = makeSave(storage);
+    expect(save.getNumber(currencyId)).toBe(3);
+    expect(save.getNumber(levelA)).toBe(saveDefault[levelA]);
+    expect(save.getNumber(levelB)).toBe(2);
+    expect(save.getNumber(levelC)).toBe(saveDefault[levelC]);
+    const issues = save.loadIssues.join('\n');
+    expect(issues).toContain(`economy.${currencyId}: 소수 값(3.5) → 내림 3`);
+    expect(issues).toContain(`economy.${levelA}: 안전 정수 범위를 넘는 값(1e+21)`);
+    expect(issues).toContain(`economy.${levelB}: 소수 값(2.9) → 내림 2`);
+    expect(issues).toContain(`economy.${levelC}: 안전 정수 범위를 넘는 값`);
+    for (const value of Object.values(save.data.economy)) expect(Number.isSafeInteger(value)).toBe(true);
+  });
+
+  it('지갑 1e21 은 기본값으로 복구되어 이후 정산이 정확히 더해지고, 최대 안전 정수는 그대로 유지된다', () => {
+    const warn = silenceWarn();
+    const storage = new MemoryStorage();
+    storage.setItem(storageKey, JSON.stringify({ version: 1, economy: { ...saveDefault, [currencyId]: 1e21 }, hub: DEFAULT_HUB }));
+    const save = makeSave(storage);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(save.getNumber(currencyId))).toBe(String(saveDefault[currencyId]));
+    expect(save.addNumber(currencyId, 4)).toBe(saveDefault[currencyId] + 4);
+
+    const edge = new MemoryStorage();
+    edge.setItem(storageKey, JSON.stringify({ version: 1, economy: { ...saveDefault, [currencyId]: Number.MAX_SAFE_INTEGER }, hub: DEFAULT_HUB }));
+    const edgeSave = makeSave(edge);
+    expect(edgeSave.getNumber(currencyId)).toBe(Number.MAX_SAFE_INTEGER);
+    expect(edgeSave.loadIssues).toEqual([]);
+  });
+
+  it('형태가 틀린 pendingReturn 은 버리고(null) 복구 내역에 남긴다. 소수 수량은 내림한다', () => {
+    silenceWarn();
+    const valid = { outcome: 'clear', characterId: 'soha', keeperId: 'yeonha', shardsEarned: 12, roomsCleared: 3, roomsTotal: 5 };
+    const missingKeeper: Record<string, unknown> = { ...valid };
+    delete missingKeeper.keeperId;
+    const cases: Array<[unknown, string]> = [
+      ['broken', 'hub.pendingReturn:'],
+      [[valid], 'hub.pendingReturn:'],
+      [{ ...valid, outcome: 3 }, 'hub.pendingReturn.outcome'],
+      [{ ...valid, characterId: '' }, 'hub.pendingReturn.characterId'],
+      [{ ...valid, keeperId: 5 }, 'hub.pendingReturn.keeperId'],
+      [missingKeeper, 'hub.pendingReturn.keeperId'],
+      [{ ...valid, shardsEarned: -3 }, 'hub.pendingReturn.shardsEarned'],
+      [{ ...valid, roomsTotal: 1e21 }, 'hub.pendingReturn.roomsTotal'],
+      [{ ...valid, roomsCleared: '3' }, 'hub.pendingReturn.roomsCleared'],
+    ];
+    for (const [pendingReturn, issue] of cases) {
+      const storage = new MemoryStorage();
+      storage.setItem(storageKey, JSON.stringify({ version: 1, economy: saveDefault, hub: { ...DEFAULT_HUB, pendingReturn } }));
+      const save = makeSave(storage);
+      expect(save.data.hub.pendingReturn).toBeNull();
+      expect(save.loadIssues.join('\n')).toContain(issue);
+    }
+
+    const storage = new MemoryStorage();
+    storage.setItem(
+      storageKey,
+      JSON.stringify({ version: 1, economy: saveDefault, hub: { ...DEFAULT_HUB, pendingReturn: { ...valid, shardsEarned: 12.7 } } }),
+    );
+    const save = makeSave(storage);
+    expect(save.data.hub.pendingReturn).toEqual(valid);
+    expect(save.loadIssues.join('\n')).toContain('hub.pendingReturn.shardsEarned: 소수 값(12.7) → 내림 12');
   });
 
   it('저장소 읽기 예외는 기본값으로 시작한다', () => {
@@ -226,22 +325,71 @@ describe('저장 실패 / 저장소 대체', () => {
       removeItem: () => undefined,
     };
     const save = makeSave(storage);
+    expect(save.canPersist).toBe(true);
+    expect(save.lastWriteFailed).toBe(false);
     save.setNumber(currencyId, 9);
     expect(warn).toHaveBeenCalled();
     expect(save.getNumber(currencyId)).toBe(9);
+    expect(save.lastWriteFailed).toBe(true);
+    expect(save.canPersist).toBe(false);
     save.updateHub({ lastKeeperId: 'soha' });
     expect(save.data.hub.lastKeeperId).toBe('soha');
   });
 
-  it('localStorage 가 없으면 메모리 저장소로 동작한다 (node 환경)', () => {
+  it('쓰기가 다시 성공하면 저장 실패 상태가 풀리고 메모리에만 있던 변경도 함께 기록된다', () => {
+    silenceWarn();
+    const backing = new MemoryStorage();
+    let full = true;
+    const storage: StorageLike = {
+      getItem: (k) => backing.getItem(k),
+      setItem: (k, v) => {
+        if (full) throw new Error('QuotaExceededError');
+        backing.setItem(k, v);
+      },
+      removeItem: (k) => backing.removeItem(k),
+    };
+    const save = makeSave(storage);
+    save.setNumber(currencyId, 6);
+    expect(save.lastWriteFailed).toBe(true);
+    expect(backing.getItem(storageKey)).toBeNull();
+    full = false;
+    save.updateHub({ lastKeeperId: 'yeonha' });
+    expect(save.lastWriteFailed).toBe(false);
+    expect(save.canPersist).toBe(true);
+    const reloaded = makeSave(backing);
+    expect(reloaded.getNumber(currencyId)).toBe(6);
+    expect(reloaded.data.hub.lastKeeperId).toBe('yeonha');
+  });
+
+  it('reset 의 지우기가 실패해도 저장 실패 상태로 알린다', () => {
+    silenceWarn();
+    const storage: StorageLike = {
+      getItem: () => null,
+      setItem: () => undefined,
+      removeItem: () => {
+        throw new Error('SecurityError');
+      },
+    };
+    const save = makeSave(storage);
+    expect(save.reset()).toEqual({ version: 1, economy: saveDefault, hub: DEFAULT_HUB });
+    expect(save.lastWriteFailed).toBe(true);
+    expect(save.canPersist).toBe(false);
+  });
+
+  it('localStorage 가 없으면 메모리 저장소로 동작한다 (node 환경, 저장 불가로 공개)', () => {
     const save = makeSaveWithDefaultStorage();
     expect(save.storageKind).toBe('memory');
+    expect(save.canPersist).toBe(false);
     save.setNumber(currencyId, 5);
     expect(save.getNumber(currencyId)).toBe(5);
+    expect(save.lastWriteFailed).toBe(false);
+    expect(save.canPersist).toBe(false);
   });
 
   it('storage: null 이면 메모리 저장소', () => {
-    expect(makeSave(null).storageKind).toBe('memory');
+    const save = makeSave(null);
+    expect(save.storageKind).toBe('memory');
+    expect(save.canPersist).toBe(false);
   });
 
   it('globalThis.localStorage 가 있으면 사용한다', () => {
@@ -249,6 +397,7 @@ describe('저장 실패 / 저장소 대체', () => {
     vi.stubGlobal('localStorage', fake);
     const save = makeSaveWithDefaultStorage();
     expect(save.storageKind).toBe('localStorage');
+    expect(save.canPersist).toBe(true);
     save.setNumber(currencyId, 21);
     expect(JSON.parse(fake.getItem(storageKey) ?? '{}')).toMatchObject({ version: 1, economy: { [currencyId]: 21 } });
   });
@@ -263,6 +412,7 @@ describe('저장 실패 / 저장소 대체', () => {
     try {
       const save = makeSaveWithDefaultStorage();
       expect(save.storageKind).toBe('memory');
+      expect(save.canPersist).toBe(false);
       save.setNumber(currencyId, 1);
       expect(save.getNumber(currencyId)).toBe(1);
     } finally {
@@ -293,8 +443,44 @@ describe('값 검증', () => {
     expect(save.data.hub.lastKeeperId).toBeNull();
   });
 
+  it('economy 인자는 0 이상 안전 정수만 받는다 (소수·안전 정수 초과는 RangeError 이며 아무것도 바뀌지 않는다)', () => {
+    const storage = new MemoryStorage();
+    const setItem = vi.spyOn(storage, 'setItem');
+    const save = makeSave(storage);
+    const upgradeId = raw.upgrades[0].id;
+    expect(() => save.setNumber(currencyId, 3.5)).toThrow(RangeError);
+    expect(() => save.setNumber(currencyId, Number.MAX_SAFE_INTEGER + 1)).toThrow(RangeError);
+    expect(() => save.setNumber(currencyId, 1e21)).toThrow(RangeError);
+    expect(() => save.updateEconomy({ [currencyId]: 1, [upgradeId]: 0.5 })).toThrow(RangeError);
+    expect(() => save.addNumber(currencyId, 0.5)).toThrow(RangeError);
+    expect(() => save.addNumber(currencyId, 1e21)).toThrow(RangeError);
+    expect(setItem).not.toHaveBeenCalled();
+    expect(save.data.economy).toEqual(saveDefault);
+
+    save.setNumber(currencyId, Number.MAX_SAFE_INTEGER);
+    expect(() => save.addNumber(currencyId, 1)).toThrow(RangeError);
+    expect(save.getNumber(currencyId)).toBe(Number.MAX_SAFE_INTEGER);
+    expect(save.addNumber(currencyId, -Number.MAX_SAFE_INTEGER)).toBe(0);
+  });
+
+  it('pendingReturn 인자는 런 결과 형태(문자열 id, 0 이상 안전 정수 수량)만 받는다', () => {
+    const save = makeSave();
+    const valid = { outcome: 'defeat', characterId: 'yeonha', keeperId: null, shardsEarned: 9, roomsCleared: 2, roomsTotal: 5 };
+    expect(() => save.updateHub({ pendingReturn: { ...valid, outcome: '' } })).toThrow(TypeError);
+    expect(() => save.updateHub({ pendingReturn: { ...valid, characterId: '' } })).toThrow(TypeError);
+    expect(() => save.updateHub({ pendingReturn: { ...valid, keeperId: '' } })).toThrow(TypeError);
+    expect(() => save.updateHub({ pendingReturn: { ...valid, shardsEarned: 1.5 } })).toThrow(RangeError);
+    expect(() => save.updateHub({ pendingReturn: { ...valid, roomsTotal: -1 } })).toThrow(RangeError);
+    expect(save.data.hub.pendingReturn).toBeNull();
+    save.updateHub({ pendingReturn: valid });
+    expect(save.data.hub.pendingReturn).toEqual(valid);
+    expect(save.data.hub.pendingReturn).not.toBe(valid);
+  });
+
   it('잘못된 saveDefault 로는 생성할 수 없다', () => {
     expect(() => new SaveManager({ saveDefault: { coin: -1 }, storageKey, storage: new MemoryStorage() })).toThrow(RangeError);
+    expect(() => new SaveManager({ saveDefault: { coin: 0.5 }, storageKey, storage: new MemoryStorage() })).toThrow(RangeError);
+    expect(() => new SaveManager({ saveDefault: { coin: 1e21 }, storageKey, storage: new MemoryStorage() })).toThrow(RangeError);
     expect(() => new SaveManager({ saveDefault, storageKey: '', storage: new MemoryStorage() })).toThrow(TypeError);
   });
 });

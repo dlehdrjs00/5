@@ -13,13 +13,24 @@
  *
  * - 모든 배치는 월드 크기와 rules.tilePx 비율로 계산한다 (게임 규칙 수치가 아닌 표시용 배치 값).
  * - 캐릭터·마스코트·색은 데이터(hub.selectableIds, characters[].palette/stats/mascot)에서 읽는다.
+ *   들보·기둥·창틀·마루 끝(나무), 연못 반영·물무늬, 초롱 불빛, 거울 기본 빛은 environmentColors(data)
+ *   — 캐릭터 색에서 파생한 환경 팔레트 — 를 쓰고, 창밖 하늘·구름·지붕만 연출 전용 HUB_COLORS 를 쓴다.
  * - 순수 장식이다. 게임 상태를 바꾸지 않으며 Math.random 은 파티클·물무늬 같은 장식에만 쓴다.
  */
 import * as Phaser from 'phaser';
 import type { CharacterDef, GameData } from '../types/gameData';
 import type { ScreenLayout } from '../config/layout';
 import { AnimKeys, SpriteFrames, TextureKeys } from '../systems/textureKeys';
-import { FALLBACK_COLORS, HUB_COLORS, RENDER_COLORS, hexToNumber, lightenColor, toRgb } from './colors';
+import {
+  FALLBACK_COLORS,
+  HUB_COLORS,
+  RENDER_COLORS,
+  environmentColors,
+  hexToNumber,
+  lightenColor,
+  toRgb,
+  type EnvironmentColors,
+} from './colors';
 import { HUB_DEPTH, hubPropDepth } from './depth';
 import { MascotFollower } from './MascotFollower';
 import { frameSize, playLoop, resolveTexture, textureOr } from './textures';
@@ -128,7 +139,7 @@ interface Cloud {
 
 /** 한 프레임 dt 상한(ms) — 탭 전환 후 복귀 등에서 순간이동하지 않게 */
 const MAX_FRAME_DT_MS = 100;
-/** 거울 표시 배율 (픽셀아트 정수 배율) */
+/** 거울 표시 배율 (캔버스 px 기준 정수 배율. 화면에서는 FIT 배율이 곱해져 1280×720 과 그 정수배 창에서만 정수배) */
 const MIRROR_SCALE = 2;
 /** 거울 받침 다리 높이 */
 const MIRROR_LEG_PX = 6;
@@ -193,6 +204,8 @@ export class HubBackdrop {
   private readonly worldH: number;
   private readonly tile: number;
   private readonly geo: HubGeometry;
+  /** 찻집 구조물·연못·초롱·거울 기본 빛 — 데이터 색에서 파생한 환경 팔레트 */
+  private readonly env: EnvironmentColors;
 
   /** destroy() 때 일괄 정리할 게임 오브젝트 (파티클 이미터 포함) */
   private readonly objects: Phaser.GameObjects.GameObject[] = [];
@@ -200,7 +213,8 @@ export class HubBackdrop {
   private readonly lanterns: Lantern[] = [];
   private readonly ripples: Ripple[] = [];
 
-  private clouds!: Phaser.GameObjects.Graphics;
+  /** 구름 하나당 한 번만 그린 Graphics — 매 프레임 위치만 옮긴다 (CLOUDS 와 같은 순서) */
+  private readonly cloudShapes: Phaser.GameObjects.Graphics[] = [];
   private sunbeams!: Phaser.GameObjects.Graphics;
   private water!: Phaser.GameObjects.TileSprite;
   private reflection: Phaser.GameObjects.TileSprite | null = null;
@@ -233,6 +247,7 @@ export class HubBackdrop {
     this.worldW = Math.round(layout.width / zoom);
     this.worldH = Math.round(layout.height / zoom);
     this.tile = Math.max(1, data.meta.rules.tilePx);
+    this.env = environmentColors(data);
 
     const cam = scene.cameras.main;
     cam.setViewport(0, 0, layout.width, layout.height);
@@ -241,8 +256,8 @@ export class HubBackdrop {
     cam.setRoundPixels(true);
     cam.setBackgroundColor(RENDER_COLORS.hubBg);
 
-    this.mirrorRgb = toRgb(HUB_COLORS.mirrorNeutral);
-    this.mirrorTargetRgb = toRgb(HUB_COLORS.mirrorNeutral);
+    this.mirrorRgb = toRgb(this.env.mirrorNeutral);
+    this.mirrorTargetRgb = toRgb(this.env.mirrorNeutral);
 
     this.geo = this.computeGeometry();
     this.buildOutside();
@@ -300,6 +315,7 @@ export class HubBackdrop {
     this.characters.clear();
     for (const o of this.objects) o.destroy();
     this.objects.length = 0;
+    this.cloudShapes.length = 0;
     this.lanterns.length = 0;
     this.ripples.length = 0;
   }
@@ -417,7 +433,17 @@ export class HubBackdrop {
       sky.strokePath();
     });
 
-    this.clouds = this.track(scene.add.graphics()).setDepth(HUB_DEPTH.clouds);
+    // 구름 모양은 한 번만 그리고(원점 기준) 매 프레임 위치만 옮긴다 — 매 프레임 clear/fill 하지 않는다
+    for (const c of CLOUDS) {
+      const g = this.track(scene.add.graphics()).setDepth(HUB_DEPTH.clouds);
+      g.fillStyle(HUB_COLORS.cloudShade, 0.9);
+      g.fillEllipse(0, c.r * 0.45, c.r * 3.2, c.r * 1.1);
+      g.fillStyle(HUB_COLORS.cloud, 0.92);
+      g.fillCircle(0, 0, c.r);
+      g.fillCircle(c.r * 0.95, c.r * 0.25, c.r * 0.75);
+      g.fillCircle(-c.r * 0.95, c.r * 0.3, c.r * 0.65);
+      this.cloudShapes.push(g);
+    }
 
     // 수상도시 지붕 실루엣 + 물길
     const roofs = this.track(scene.add.graphics()).setDepth(HUB_DEPTH.roofs);
@@ -478,19 +504,12 @@ export class HubBackdrop {
 
   private updateClouds(t: number): void {
     const win = this.geo.window;
-    const g = this.clouds;
-    g.clear();
     const span = win.w + 60;
-    for (const c of CLOUDS) {
+    CLOUDS.forEach((c, i) => {
       const cx = win.x - 30 + ((c.start * span + t * c.speed) % span);
       const cy = win.y + win.h * c.y;
-      g.fillStyle(HUB_COLORS.cloudShade, 0.9);
-      g.fillEllipse(cx, cy + c.r * 0.45, c.r * 3.2, c.r * 1.1);
-      g.fillStyle(HUB_COLORS.cloud, 0.92);
-      g.fillCircle(cx, cy, c.r);
-      g.fillCircle(cx + c.r * 0.95, cy + c.r * 0.25, c.r * 0.75);
-      g.fillCircle(cx - c.r * 0.95, cy + c.r * 0.3, c.r * 0.65);
-    }
+      this.cloudShapes[i]?.setPosition(cx, cy);
+    });
   }
 
   // -------------------------------------------------------------------------
@@ -529,26 +548,26 @@ export class HubBackdrop {
 
     const s = this.track(scene.add.graphics()).setDepth(HUB_DEPTH.structure);
     // 들보
-    s.fillStyle(HUB_COLORS.beam, 1);
+    s.fillStyle(this.env.beam, 1);
     s.fillRect(0, 0, W, BEAM_PX);
-    s.fillStyle(HUB_COLORS.windowFrameLight, 1);
+    s.fillStyle(this.env.frameLight, 1);
     s.fillRect(0, BEAM_PX - 2, W, 1);
-    s.fillStyle(HUB_COLORS.windowFrameDark, 1);
+    s.fillStyle(this.env.frameDark, 1);
     s.fillRect(0, BEAM_PX - 1, W, 1);
     // 기둥
     const pillarH = g.wallBottom - BEAM_PX;
     for (const px of g.pillarXs) {
-      s.fillStyle(HUB_COLORS.windowFrame, 1);
+      s.fillStyle(this.env.frame, 1);
       s.fillRect(px, BEAM_PX, PILLAR_PX, pillarH);
-      s.fillStyle(HUB_COLORS.windowFrameLight, 1);
+      s.fillStyle(this.env.frameLight, 1);
       s.fillRect(px + 1, BEAM_PX, 1, pillarH);
-      s.fillStyle(HUB_COLORS.windowFrameDark, 1);
+      s.fillStyle(this.env.frameDark, 1);
       s.fillRect(px + PILLAR_PX - 1, BEAM_PX, 1, pillarH);
     }
     // 굽도리 + 벽 밑 그늘
-    s.fillStyle(HUB_COLORS.baseboard, 1);
+    s.fillStyle(this.env.baseboard, 1);
     s.fillRect(0, g.wallBottom - BASEBOARD_PX, W, BASEBOARD_PX);
-    s.fillStyle(HUB_COLORS.windowFrameLight, 1);
+    s.fillStyle(this.env.frameLight, 1);
     s.fillRect(0, g.wallBottom - BASEBOARD_PX, W, 1);
     s.fillStyle(HUB_COLORS.occlusion, 0.22);
     s.fillRect(0, g.wallBottom, W, 3);
@@ -557,20 +576,20 @@ export class HubBackdrop {
 
     // 창틀
     const f = WINDOW_FRAME_PX;
-    s.fillStyle(HUB_COLORS.windowFrame, 1);
+    s.fillStyle(this.env.frame, 1);
     s.fillRect(win.x - f, win.y - f, win.w + f * 2, f);
     s.fillRect(win.x - f, win.y + win.h, win.w + f * 2, f);
     s.fillRect(win.x - f, win.y, f, win.h);
     s.fillRect(win.x + win.w, win.y, f, win.h);
-    s.fillStyle(HUB_COLORS.windowFrameLight, 1);
+    s.fillStyle(this.env.frameLight, 1);
     s.fillRect(win.x - f, win.y - f, win.w + f * 2, 1);
     s.fillRect(win.x - f, win.y - f, 1, win.h + f * 2);
-    s.fillStyle(HUB_COLORS.windowFrameDark, 1);
+    s.fillStyle(this.env.frameDark, 1);
     s.fillRect(win.x, win.y, win.w, 1);
     s.fillRect(win.x, win.y, 1, win.h);
     // 창살 (세로 칸 나눔 + 가로 살 하나)
     const paneW = win.w / WINDOW_PANES;
-    s.fillStyle(HUB_COLORS.windowFrame, 1);
+    s.fillStyle(this.env.frame, 1);
     for (let k = 1; k < WINDOW_PANES; k++) {
       s.fillRect(Math.round(win.x + paneW * k - MULLION_PX / 2), win.y, MULLION_PX, win.h);
     }
@@ -586,9 +605,9 @@ export class HubBackdrop {
     const sillX = win.x - f - 4;
     const sillW = win.w + (f + 4) * 2;
     const sillY = win.y + win.h + f;
-    s.fillStyle(HUB_COLORS.windowFrameLight, 1);
+    s.fillStyle(this.env.frameLight, 1);
     s.fillRect(sillX, sillY, sillW, 2);
-    s.fillStyle(HUB_COLORS.windowFrame, 1);
+    s.fillStyle(this.env.frame, 1);
     s.fillRect(sillX, sillY + 2, sillW, SILL_PX - 2);
     s.fillStyle(HUB_COLORS.occlusion, 0.18);
     s.fillRect(sillX + 2, sillY + SILL_PX, sillW - 4, 2);
@@ -645,7 +664,7 @@ export class HubBackdrop {
       refl.setOrigin(0, 0);
       refl.setFlipY(true);
       refl.setAlpha(REFLECTION_ALPHA);
-      refl.setTint(HUB_COLORS.reflectionTint);
+      refl.setTint(this.env.reflectionTint);
       refl.setDepth(HUB_DEPTH.waterReflection);
       this.reflection = refl;
     }
@@ -655,7 +674,7 @@ export class HubBackdrop {
       const gate = this.track(scene.add.image(g.mirror.x, this.gateBaseY, TextureKeys.doorOpen));
       gate.setFlipY(true);
       gate.setAlpha(GATE_REFLECTION_ALPHA);
-      gate.setTint(HUB_COLORS.reflectionTint);
+      gate.setTint(this.env.reflectionTint);
       gate.setDepth(HUB_DEPTH.waterReflection + 0.1);
       this.gateReflection = gate;
     }
@@ -666,16 +685,16 @@ export class HubBackdrop {
 
     // 마루 끝 테두리 + 말뚝
     const deck = this.track(scene.add.graphics()).setDepth(HUB_DEPTH.deck);
-    deck.fillStyle(HUB_COLORS.deckEdge, 1);
+    deck.fillStyle(this.env.deckEdge, 1);
     deck.fillRect(0, g.pondTop - 2, W, 5);
-    deck.fillStyle(HUB_COLORS.deckEdgeLight, 1);
+    deck.fillStyle(this.env.deckEdgeLight, 1);
     deck.fillRect(0, g.pondTop - 2, W, 1);
     for (let x = POST_SPACING_PX / 2; x < W; x += POST_SPACING_PX) {
-      deck.fillStyle(HUB_COLORS.deckEdge, 1);
+      deck.fillStyle(this.env.deckEdge, 1);
       deck.fillRect(x - 3, g.pondTop + 3, 6, 9);
-      deck.fillStyle(HUB_COLORS.deckEdgeLight, 1);
+      deck.fillStyle(this.env.deckEdgeLight, 1);
       deck.fillRect(x - 3, g.pondTop + 3, 1, 9);
-      deck.fillStyle(HUB_COLORS.ripple, 0.35);
+      deck.fillStyle(this.env.ripple, 0.35);
       deck.fillRect(x - 5, g.pondTop + 12, 10, 1);
     }
 
@@ -765,7 +784,7 @@ export class HubBackdrop {
       }
       const k = r.age / r.life;
       const radius = 1 + r.maxR * Phaser.Math.Easing.Quadratic.Out(k);
-      g.lineStyle(1, HUB_COLORS.ripple, 0.55 * (1 - k));
+      g.lineStyle(1, this.env.ripple, 0.55 * (1 - k));
       g.strokeEllipse(r.x, r.y, radius * 2, radius * 0.8);
     }
   }
@@ -798,9 +817,9 @@ export class HubBackdrop {
       const gx = l.image.x - Math.sin(rad) * l.bodyOffset;
       const gy = l.image.y + Math.cos(rad) * l.bodyOffset;
       const flicker = 0.85 + 0.15 * Math.sin((t / LANTERN_FLICKER_PERIOD_MS + l.phase * 7) * Math.PI * 2);
-      g.fillStyle(HUB_COLORS.lanternGlow, 0.1 * flicker);
+      g.fillStyle(this.env.lanternGlow, 0.1 * flicker);
       g.fillCircle(gx, gy, 16);
-      g.fillStyle(HUB_COLORS.lanternGlow, 0.16 * flicker);
+      g.fillStyle(this.env.lanternGlow, 0.16 * flicker);
       g.fillCircle(gx, gy, 9);
     }
   }
@@ -834,9 +853,9 @@ export class HubBackdrop {
     const legs = this.track(scene.add.graphics()).setDepth(depth - 0.002);
     for (const side of [-1, 1]) {
       const lx = m.x + side * m.halfW * 0.5;
-      legs.fillStyle(HUB_COLORS.windowFrameDark, 1);
+      legs.fillStyle(this.env.frameDark, 1);
       legs.fillRect(lx - 3, m.baseY - MIRROR_LEG_PX - 4, 6, MIRROR_LEG_PX + 4);
-      legs.fillStyle(HUB_COLORS.windowFrame, 1);
+      legs.fillStyle(this.env.frame, 1);
       legs.fillRect(lx - 6, m.baseY - 2, 12, 2);
     }
 
@@ -864,7 +883,7 @@ export class HubBackdrop {
       speedY: { min: -6, max: -2 },
       scale: { start: 1, end: 0 },
       alpha: { start: 0.9, end: 0 },
-      tint: HUB_COLORS.mirrorNeutral,
+      tint: this.env.mirrorNeutral,
       blendMode: Phaser.BlendModes.ADD,
       emitZone: { type: 'random', source: surface },
       maxParticles: 16,
@@ -1024,7 +1043,7 @@ export class HubBackdrop {
       }
     }
     const selected = sel !== null ? this.characters.get(sel) : undefined;
-    this.mirrorTargetRgb = toRgb(selected !== undefined ? hexToNumber(selected.def.palette.accent) : HUB_COLORS.mirrorNeutral);
+    this.mirrorTargetRgb = toRgb(selected !== undefined ? hexToNumber(selected.def.palette.accent) : this.env.mirrorNeutral);
     this.mirrorTargetStrength = selected !== undefined ? 1 : MIRROR_GLOW.idleStrength;
     if (snap) {
       for (let i = 0; i < 3; i++) this.mirrorRgb[i] = this.mirrorTargetRgb[i];

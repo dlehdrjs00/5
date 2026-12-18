@@ -2,7 +2,13 @@
  * TextureBridge — Phaser 텍스처(플레이스홀더 캔버스 또는 로드된 PNG)를 DOM(<img>)에서 쓸 수 있는 data URL 로 바꾼다.
  *
  * - LD 포트레이트(192×256)·무기 아이콘·SD 프레임 등을 DOM UI 레이어에 그대로 표시할 때 사용한다.
- *   (DOM 쪽은 image-rendering: pixelated 로 정수 배율 확대)
+ *   여기서는 원본 크기 그대로 바꾸기만 하고, 표시 배율은 DOM 쪽이 정한다 (디자인 px 기준):
+ *   · 허브 LD 포트레이트 384×512 = 원본의 2배, image-rendering: pixelated. 화면에서는 #ui-layer 배율
+ *     (캔버스 FIT 과 같은 연속값)이 더 곱해지므로 PortraitFrame 이 기기 픽셀 정수 배율로 다시 맞춘다.
+ *   · 결과 화면 포트레이트 192×256 = 1배, pixelated (화면 배율은 FIT 연속값 그대로).
+ *   · HUD 포트레이트 96×128 = 0.5배 축소 — HUD 블록 CSS 가 image-rendering: auto 로 부드럽게 줄인다
+ *     (최근접 축소는 1px 선을 버린다).
+ *   · 스킬 컷인 포트레이트 192×256 = 1배, 무기 아이콘은 HUD 무기 칸 32×32 (원본 16×16 의 2배), 모두 pixelated.
  * - 결과는 (key|frame) 으로 캐시한다. 텍스처를 교체·재생성했다면 clearTextureDataUrlCache() 를 호출한다.
  */
 import type * as Phaser from 'phaser';

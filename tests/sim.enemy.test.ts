@@ -1,8 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import raw from '../src/data/sunshower_mvp.json';
-import type { GameData } from '../src/types/gameData';
+import type { EnemyDef, GameData } from '../src/types/gameData';
 import { RunSimulation } from '../src/sim/RunSimulation';
 import type { EnemyState, SimEvent } from '../src/sim/simTypes';
+import { msToTicksCeil } from '../src/sim/time';
 import {
   clearCombatantsForTest,
   enterRoomForTest,
@@ -257,5 +258,227 @@ describe('일반 적 AI (dungeon.enemyAI)', () => {
     stepN(sim, 5);
     expect(sim.projectiles).toContain(shot);
     expect(shot?.x).toBeLessThan(xBefore);
+  });
+});
+
+describe('적 정의 수치가 그대로 쓰인다 (enemies[] — 기대값은 모두 데이터에서 계산)', () => {
+  const ENEMY_IDS = freshData().enemies.map((d) => d.id);
+
+  function defOf(data: GameData, id: string): EnemyDef {
+    const def = data.enemies.find((d) => d.id === id);
+    if (def === undefined) throw new Error(`적 정의 없음: ${id}`);
+    return def;
+  }
+
+  /** 1번 방 전투(로스터 비움) — god 이면 피격 무시 */
+  function enemySim(data: GameData, god: boolean): RunSimulation {
+    const sim = new RunSimulation({ data, characterId: 'soha', seed: 21 });
+    sim.step(makeInput());
+    enterRoomForTest(sim, 1);
+    clearCombatantsForTest(sim);
+    if (god) sim.queueDebug({ type: 'setGodMode', on: true });
+    return sim;
+  }
+
+  /** 적을 (x, y) 에 행동 상태로 두고 플레이어를 오른쪽으로 밴드 한가운데 거리에 둔다 → 첫 틱에 선딜 시작 */
+  function inBand(sim: RunSimulation, def: EnemyDef, x: number, y: number): EnemyState {
+    const e = spawnEnemyForTest(sim, def.id, x, y, { active: true });
+    placePlayer(sim, x + (def.minPx + def.maxPx) / 2, y);
+    return e;
+  }
+
+  it('실제 방 입장으로 생성된 적: hp = maxHp = hp, radius = radiusPx (모든 로스터의 적 종류)', () => {
+    const data = freshData();
+    const seen = new Set<string>();
+    for (const seed of [1, 2, 3, 4, 5, 6]) {
+      const sim = new RunSimulation({ data: freshData(), characterId: 'soha', seed });
+      sim.plan.rooms.forEach((room, index) => {
+        if (room.kind !== 'normal') return;
+        enterRoomForTest(sim, index);
+        expect(sim.enemies.map((e) => e.defId)).toEqual(room.rosterIds);
+        for (const e of sim.enemies) {
+          const def = defOf(data, e.defId);
+          expect([e.hp, e.maxHp, e.radius, e.alive, e.ai]).toEqual([def.hp, def.hp, def.radiusPx, true, 'grace']);
+          seen.add(e.defId);
+        }
+      });
+    }
+    expect([...seen].sort()).toEqual([...new Set(data.dungeon.normalRosters.flat())].sort());
+  });
+
+  it.each(ENEMY_IDS)('%s: 밴드보다 멀면 틱당 movePxS / tickHz 만큼 다가간다 (movePxS 0 이면 제자리에서 바로 선딜)', (id) => {
+    const data = freshData();
+    const def = defOf(data, id);
+    const sim = enemySim(data, true);
+    const e = spawnEnemyForTest(sim, id, 40, 144, { active: true });
+    const far = Math.min(def.maxPx + 20, data.meta.rules.roomSizePx[0] - 40 - 40); // 방 안에 둔다
+    placePlayer(sim, 40 + far, 144);
+    sim.step(makeInput());
+    if (def.movePxS > 0) {
+      expect(far).toBeGreaterThan(def.maxPx + def.movePxS / data.meta.rules.tickHz);
+      expect(e.ai).toBe('move');
+      expect(e.x - 40).toBeCloseTo(def.movePxS / data.meta.rules.tickHz, 9);
+      expect(e.y).toBe(144);
+    } else {
+      expect(e.ai).toBe('windup');
+      expect([e.x, e.y]).toEqual([40, 144]);
+    }
+  });
+
+  it.each(ENEMY_IDS)('%s: 선딜 windupMs → 공격(돌진이면 durationMs) → 후딜 recoveryMs → 다시 선딜 (틱 = ms 올림)', (id) => {
+    const data = freshData();
+    const def = defOf(data, id);
+    const hz = data.meta.rules.tickHz;
+    const atk = def.attack;
+    const wT = msToTicksCeil(def.windupMs, hz);
+    const dT = atk.kind === 'charge' ? msToTicksCeil(atk.durationMs, hz) : 0;
+    const rT = msToTicksCeil(def.recoveryMs, hz);
+    const sim = enemySim(data, true);
+    inBand(sim, def, 40, 144);
+    const W = sim.tick;
+    const ev = stepN(sim, wT + dT + rT + 1);
+    expect(ofType(ev, 'enemyWindup').map((x) => x.tick)).toEqual([W, W + wT + dT + rT]);
+    expect(ofType(ev, 'enemyAttack').map((x) => [x.tick, x.ev.attackKind])).toEqual([[W + wT, atk.kind]]);
+    if (atk.kind === 'charge') {
+      expect(ofType(ev, 'chargeEnded').map((x) => [x.tick, x.ev.reason])).toEqual([[W + wT + dT, 'duration']]);
+    }
+  });
+
+  for (const id of ENEMY_IDS) {
+    const kind = freshData().enemies.find((d) => d.id === id)?.attack.kind;
+    if (kind === 'line' || kind === 'fan') {
+      it(`${id}: 탄 수·상대각·속도·피해·사거리·지우기 가능·색, 사거리 끝(rangePx)에서 사라진다`, () => {
+        const data = freshData();
+        const def = defOf(data, id);
+        const atk = def.attack;
+        if (atk.kind !== 'line' && atk.kind !== 'fan') throw new Error('탄 공격이 아니다');
+        const rules = data.meta.rules;
+        const stepPx = atk.speedPxS / rules.tickHz;
+        const sim = enemySim(data, true);
+        // 대각선으로 쏘게 해 사거리 끝이 벽보다 먼저 오도록 한다
+        const e = spawnEnemyForTest(sim, id, 20, 20, { active: true });
+        const [roomW, roomH] = rules.roomSizePx;
+        const ux = roomW - 40;
+        const uy = roomH - 40;
+        const len = Math.hypot(ux, uy);
+        const mid = (def.minPx + def.maxPx) / 2;
+        placePlayer(sim, 20 + (ux / len) * mid, 20 + (uy / len) * mid);
+        sim.step(makeInput());
+        expect(e.ai).toBe('windup');
+        const locked = e.lockedDirDeg;
+        expect(locked).toBeCloseTo((Math.atan2(uy, ux) * 180) / Math.PI, 9);
+        placePlayer(sim, 20, roomH - 20); // 탄 경로 밖으로 비킨다
+        const ev = stepN(sim, msToTicksCeil(def.windupMs, rules.tickHz));
+        const fired = ofType(ev, 'enemyAttack');
+        expect(fired).toHaveLength(1);
+        const origin = fired[0]?.ev ?? { x: NaN, y: NaN }; // 발사 위치 (적은 후딜 뒤 다시 움직일 수 있다)
+        const shots = sim.projectiles.filter((p) => p.ownerUid === e.uid);
+        expect(shots.map((p) => p.dirDeg - locked).map((a) => Math.round(a * 1e6) / 1e6)).toEqual(atk.anglesDeg);
+        for (const p of shots) {
+          expect(p).toMatchObject({
+            owner: 'enemy',
+            sourceId: id,
+            speedPxS: atk.speedPxS,
+            maxRangePx: atk.rangePx,
+            damage: atk.damage,
+            erasable: atk.erasable,
+            attackKind: atk.kind,
+            color: def.color,
+            radius: rules.attacks.projectileRadiusPx,
+          });
+        }
+        // 가운데(상대각 0) 탄을 사거리 끝까지 따라간다
+        const center = shots[atk.anglesDeg.indexOf(0)];
+        if (center === undefined) throw new Error('상대각 0 탄이 없다');
+        const before = center.traveledPx;
+        stepN(sim, 1);
+        expect(center.traveledPx - before).toBeCloseTo(stepPx, 9);
+        let ticks = 1;
+        while (sim.projectiles.includes(center) && ticks < 10_000) {
+          stepN(sim, 1);
+          ticks += 1;
+        }
+        expect(center.traveledPx).toBeCloseTo(atk.rangePx, 9);
+        expect(Math.hypot(center.x - origin.x, center.y - origin.y)).toBeCloseTo(atk.rangePx, 6);
+        // 발사 틱 이동 1회 + 이후 이동 횟수 = 사거리 / 틱당 이동 (올림)
+        expect(ticks + 1).toBe(Math.ceil(atk.rangePx / stepPx - 1e-9));
+      });
+
+      it(`${id}: 갓 모드가 아니면 가운데 탄이 플레이어에게 attack.damage 피해 (sourceKind = 공격 종류)`, () => {
+        const data = freshData();
+        const def = defOf(data, id);
+        const atk = def.attack;
+        if (atk.kind !== 'line' && atk.kind !== 'fan') throw new Error('탄 공격이 아니다');
+        expect(atk.anglesDeg).toContain(0);
+        const sim = enemySim(data, false);
+        inBand(sim, def, 40, 144);
+        const hz = data.meta.rules.tickHz;
+        const ev = stepN(sim, msToTicksCeil(def.windupMs, hz) + Math.ceil(atk.rangePx / (atk.speedPxS / hz)));
+        const hits = ofType(ev, 'playerDamaged');
+        expect(hits.length).toBeGreaterThan(0);
+        expect(hits[0]?.ev).toMatchObject({ amount: atk.damage, sourceKind: atk.kind });
+      });
+    }
+  }
+
+  it('돌진(charge): 틱당 speedPxS / tickHz 로 durationMs 동안 이동, 경로에서 hitRadiusPx + 플레이어 반지름 이내만 attack.damage 피해', () => {
+    const data = freshData();
+    const def = data.enemies.find((d) => d.attack.kind === 'charge');
+    if (def === undefined || def.attack.kind !== 'charge') throw new Error('돌진 적 정의가 없다');
+    const atk = def.attack;
+    const rules = data.meta.rules;
+    const hz = rules.tickHz;
+    const wT = msToTicksCeil(def.windupMs, hz);
+    const dT = msToTicksCeil(atk.durationMs, hz);
+    const reach = atk.hitRadiusPx + rules.playerRadiusPx;
+    for (const [offset, hit] of [
+      [reach, true],
+      [reach + 0.5, false],
+    ] as const) {
+      const sim = enemySim(freshData(), false);
+      const e = inBand(sim, def, 40, 144);
+      sim.step(makeInput()); // 선딜 시작 — 조준 방향 고정(0°)
+      expect(e.ai).toBe('windup');
+      expect(e.lockedDirDeg).toBe(0);
+      const px = sim.player.x;
+      placePlayer(sim, px, 144 + offset); // 돌진선에서 offset 만큼 옆
+      const x0 = e.x;
+      const ev = stepN(sim, wT + dT);
+      const attackTick = ofType(ev, 'enemyAttack')[0]?.tick ?? -1;
+      expect(ofType(ev, 'chargeEnded').map((x) => [x.tick - attackTick, x.ev.reason])).toEqual([[dT, 'duration']]);
+      expect(e.x - x0).toBeCloseTo((atk.speedPxS / hz) * dT, 6);
+      expect(e.x).toBeGreaterThan(px); // 플레이어 옆을 지나쳤다
+      const hits = ofType(ev, 'playerDamaged');
+      expect(hits.map((x) => [x.ev.amount, x.ev.sourceKind])).toEqual(hit ? [[atk.damage, 'charge']] : []);
+    }
+  });
+
+  it('지면 폭발(ground): 선딜 시작 때 플레이어 위치에서 터지고, 중심에서 radiusPx + 플레이어 반지름 이내만 attack.damage 피해', () => {
+    const data = freshData();
+    const def = data.enemies.find((d) => d.attack.kind === 'ground');
+    if (def === undefined || def.attack.kind !== 'ground') throw new Error('지면 폭발 적 정의가 없다');
+    const atk = def.attack;
+    const rules = data.meta.rules;
+    const wT = msToTicksCeil(def.windupMs, rules.tickHz);
+    const reach = atk.radiusPx + rules.playerRadiusPx;
+    for (const [offset, hit] of [
+      [reach, true],
+      [reach + 0.5, false],
+    ] as const) {
+      const sim = enemySim(freshData(), false);
+      const e = inBand(sim, def, 40, 144);
+      sim.step(makeInput()); // 선딜 시작 — 폭발 위치 고정
+      expect(e.ai).toBe('windup');
+      const [cx, cy] = [sim.player.x, sim.player.y];
+      expect([e.lockedX, e.lockedY]).toEqual([cx, cy]);
+      expect(sim.telegraphs[0]).toMatchObject({ kind: 'groundCircle', x: cx, y: cy, radiusPx: atk.radiusPx, color: def.color });
+      placePlayer(sim, cx, cy + offset);
+      const ev = stepN(sim, wT);
+      expect(ofType(ev, 'groundBlast').map((x) => x.ev)).toEqual([
+        { type: 'groundBlast', ownerUid: e.uid, isBoss: false, x: cx, y: cy, radiusPx: atk.radiusPx, color: def.color },
+      ]);
+      const hits = ofType(ev, 'playerDamaged');
+      expect(hits.map((x) => [x.ev.amount, x.ev.sourceKind])).toEqual(hit ? [[atk.damage, 'ground']] : []);
+    }
   });
 });

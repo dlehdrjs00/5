@@ -1,10 +1,12 @@
 /**
  * 던전 HUD — 1280×720 디자인 좌표 기준, 월드 영역(layout.world)은 CSS 변수(--world-*)로 비워 둔다.
  *
- * - 좌 패널 (x 0 ~ world.x): 작은 포트레이트(96×128) + 이름 + HP/방어막/MP 바, 무적 표시.
+ * - 좌 패널 (x 0 ~ world.x): 작은 포트레이트(96×128, 192×256 원본을 부드럽게 축소) + 이름 + HP/방어막/MP 바, 무적 표시.
  * - 우 패널 (x world.x+world.w ~ width): 기본·루팅 무기 슬롯, 스킬(쿨타임 원형) 박스.
  * - 상단 바 (y 0 ~ world.y): 던전명 · 방 이름 · 진행 핍, 이번 런 획득 통화.
- * - 보스 HP 바: 보스가 있으면 월드 영역 상단 안쪽 (이름 + 바 + 2페이즈 임계선 + 페이즈).
+ * - 보스 HP 바: 보스가 있으면 상단 바 가운데, 진행 핍 오른쪽 (이름 + 페이즈 + HP + 바 + 2페이즈 임계선).
+ *   월드 영역을 덮지 않아 위쪽 벽 근처의 탄·보스·플레이어가 가려지지 않는다. 보스가 있는 동안(.has-boss)은
+ *   진행 핍 사이 간격을 줄여 바 자리를 만든다.
  * - 하단 바 (y world.y+world.h ~ height): 안내 문구(prompt), 키 안내.
  *
  * update() 는 매 프레임 호출되므로 Memo 로 이전 값을 기억해 바뀐 DOM 만 갱신한다.
@@ -29,7 +31,7 @@ import { UI_TEXT, formatText } from './strings';
 
 /** 최대치가 이 값 이하면 바를 1칸 = 1 로 나눠 표시 (HP·방어막) */
 const MAX_SEGMENTS = 30;
-/** HUD 포트레이트 가로 (192×256 의 0.5배) */
+/** HUD 포트레이트 가로 (192×256 의 0.5배 — 축소 표시라 ui.css 가 이 자리만 부드러운 축소를 쓴다) */
 const HUD_PORTRAIT_WIDTH = 96;
 
 type BarKind = 'hp' | 'shield' | 'mp';
@@ -263,7 +265,7 @@ class RoomPipsView {
   }
 }
 
-/** 보스 HP 바 */
+/** 보스 HP 바 (상단 바 진행 영역 안) */
 class BossBarView {
   readonly el: HTMLElement;
   private readonly hidden: Memo<boolean>;
@@ -350,6 +352,7 @@ export class HudView {
   private readonly characterName: Memo<string>;
   private readonly portraitKey: Memo<string>;
   private readonly invulnerable: Memo<boolean>;
+  private readonly hasBoss: Memo<boolean>;
   private readonly dungeonName: Memo<string>;
   private readonly roomName: Memo<string>;
   private readonly roomCounter: Memo<string>;
@@ -398,12 +401,13 @@ export class HudView {
       h('div', { className: 'ss-hud__section ss-hud__section--skill' }, [this.skillBox.el]),
     ]);
 
-    // ── 상단 바 ──
+    // ── 상단 바 (보스 바는 진행 핍 오른쪽 — 월드 영역 밖) ──
     const dungeonEl = h('div', { className: 'ss-hud__dungeon' });
     const roomNameEl = h('span', { className: 'ss-hud__room-name' });
     const roomCountEl = h('span', { className: 'ss-hud__room-count' });
     const roomStateEl = h('span', { className: 'ss-chip ss-hud__room-state' });
     this.pipsView = new RoomPipsView();
+    this.bossBar = new BossBarView();
     const currencyNameEl = h('span', { className: 'ss-hud__earned-name' });
     this.shardsEl = h('b', { className: 'ss-hud__earned-amount' });
     const top = h('div', { className: 'ss-panel ss-hud__top' }, [
@@ -411,22 +415,19 @@ export class HudView {
         dungeonEl,
         h('div', { className: 'ss-hud__room-line' }, [roomNameEl, roomCountEl, roomStateEl]),
       ]),
-      h('div', { className: 'ss-hud__progress' }, [this.pipsView.el]),
+      h('div', { className: 'ss-hud__progress' }, [this.pipsView.el, this.bossBar.el]),
       h('div', { className: 'ss-hud__earned' }, [
         h('span', { className: 'ss-label', text: UI_TEXT.runEarnedLabel }),
         h('div', { className: 'ss-hud__earned-line' }, [shardIcon(), this.shardsEl, currencyNameEl]),
       ]),
     ]);
 
-    // ── 보스 바 (월드 영역 상단 안쪽) ──
-    this.bossBar = new BossBarView();
-
     // ── 하단 바 ──
     const hintsEl = h('div', { className: 'ss-hud__hints' });
     const promptEl = h('div', { className: 'ss-hud__prompt' });
     const bottom = h('div', { className: 'ss-panel ss-hud__bottom' }, [hintsEl, promptEl]);
 
-    this.root = h('div', { className: 'ss-hud' }, [top, left, right, bottom, this.bossBar.el]);
+    this.root = h('div', { className: 'ss-hud' }, [top, left, right, bottom]);
 
     this.accent = new Memo<string>((color) => {
       this.root.style.setProperty('--accent', color);
@@ -438,6 +439,7 @@ export class HudView {
     });
     this.portraitKey = new Memo<string>((url) => this.portrait.setPortraitUrl(url));
     this.invulnerable = memoClass(this.root, 'is-invulnerable');
+    this.hasBoss = memoClass(this.root, 'has-boss');
     this.dungeonName = memoText(dungeonEl);
     this.roomName = memoText(roomNameEl);
     this.roomCounter = memoText(roomCountEl);
@@ -487,7 +489,8 @@ export class HudView {
     }
     this.lastShards = state.shardsEarned;
 
-    // 보스 바
+    // 보스 바 (상단 바 진행 영역: 보스가 있는 동안 핍을 좁혀 바 자리를 만든다)
+    this.hasBoss.set(state.boss !== null);
     this.bossBar.update(state.boss);
 
     // 하단 바

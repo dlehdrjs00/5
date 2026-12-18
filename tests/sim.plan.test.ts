@@ -4,7 +4,8 @@ import type { GameData } from '../src/types/gameData';
 import { Rng } from '../src/core/Rng';
 import { planDungeon } from '../src/sim/DungeonPlanner';
 import { RunSimulation } from '../src/sim/RunSimulation';
-import { autopilotInput, snapshotState } from '../src/sim/testSupport';
+import type { SimEvent } from '../src/sim/simTypes';
+import { autopilotInput, simState, snapshotState } from '../src/sim/testSupport';
 
 const freshData = (): GameData => structuredClone(raw) as unknown as GameData;
 
@@ -21,7 +22,7 @@ function runAutopilot(seed: number, characterId: string, ticks: number): { sim: 
 }
 
 describe('결정론 (같은 시드 + 같은 입력 → 같은 상태)', () => {
-  it('두 시뮬레이션의 상태 스냅샷과 이벤트 로그가 완전히 같다', () => {
+  it('갓 모드 자동 조종 2500틱: 두 시뮬레이션의 최종 상태 스냅샷과 틱별 이벤트 로그가 같다', () => {
     for (const characterId of ['soha', 'yeonha']) {
       const a = runAutopilot(12345, characterId, 2500);
       const b = runAutopilot(12345, characterId, 2500);
@@ -31,14 +32,32 @@ describe('결정론 (같은 시드 + 같은 입력 → 같은 상태)', () => {
     }
   });
 
-  it('중간 스냅샷도 매 틱 일치한다', () => {
-    const data = freshData();
-    const a = new RunSimulation({ data: structuredClone(data), characterId: 'soha', seed: 99 });
-    const b = new RunSimulation({ data: structuredClone(data), characterId: 'soha', seed: 99 });
-    for (let i = 0; i < 600; i++) {
-      a.step(autopilotInput(a));
-      b.step(autopilotInput(b));
-      if (i % 50 === 0) expect(snapshotState(a)).toBe(snapshotState(b));
+  it('갓 모드 없이 런이 끝날 때까지 매 틱 상태 스냅샷·이벤트·RNG 상태가 같다 — 피격과 방어막 회복이 실제로 일어나는 런 (소하/연하 × 시드 3개)', () => {
+    const MAX_TICKS = 4000; // 이 시드들은 그 전에 런이 끝난다 (자동 조종은 회피하지 않으므로 보통 패배)
+    for (const characterId of ['soha', 'yeonha']) {
+      for (const seed of [3, 77, 99]) {
+        // 데이터 사본도 따로 둔다 (공유 객체에 기대지 않는 결정론)
+        const a = new RunSimulation({ data: freshData(), characterId, seed });
+        const b = new RunSimulation({ data: freshData(), characterId, seed });
+        const counts = new Map<SimEvent['type'], number>();
+        let ticks = 0;
+        while (a.outcome === null && ticks < MAX_TICKS) {
+          const ea = a.step(autopilotInput(a));
+          const eb = b.step(autopilotInput(b));
+          ticks += 1;
+          const at = `${characterId}/${seed} tick ${a.tick}`;
+          expect(snapshotState(b), at).toBe(snapshotState(a));
+          expect(JSON.stringify(eb), at).toBe(JSON.stringify(ea));
+          expect(simState(b).rng.state, at).toBe(simState(a).rng.state);
+          for (const e of ea) counts.set(e.type, (counts.get(e.type) ?? 0) + 1);
+        }
+        expect(b.outcome).toBe(a.outcome);
+        expect(a.outcome, `${characterId}/${seed}`).not.toBeNull();
+        // 비교 구간에 피격·방어막 회복 경로가 실제로 들어 있어야 의미가 있다
+        expect(counts.get('playerDamaged') ?? 0, `${characterId}/${seed} playerDamaged`).toBeGreaterThan(0);
+        expect(counts.get('shieldRegen') ?? 0, `${characterId}/${seed} shieldRegen`).toBeGreaterThan(0);
+        expect(counts.get('roomCleared') ?? 0, `${characterId}/${seed} roomCleared`).toBeGreaterThan(0);
+      }
     }
   });
 

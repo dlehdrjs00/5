@@ -3,6 +3,7 @@ import raw from '../src/data/sunshower_mvp.json';
 import type { GameData } from '../src/types/gameData';
 import { RunSimulation } from '../src/sim/RunSimulation';
 import type { SimEvent } from '../src/sim/simTypes';
+import { msToTicksCeil } from '../src/sim/time';
 import {
   clearCombatantsForTest,
   enterRoomForTest,
@@ -78,6 +79,26 @@ describe('소하 스킬 petal_step (dash)', () => {
     expect(sim.projectiles).not.toContain(fanShot);
     expect(ofType(ev, 'playerHitIgnored')).toHaveLength(1);
     expect(ofType(ev, 'playerDamaged')).toHaveLength(0);
+  });
+
+  it('탄 제거 경계: 대시 이동 구간에서 hitRadiusPx + 탄 반지름 이내면 지우고(by dash, vfxColor) 0.5px 더 멀면 남긴다 (양쪽)', () => {
+    const data = freshData();
+    const skill = data.characters.find((c) => c.id === 'soha')?.skill;
+    if (skill === undefined || skill.type !== 'dash') throw new Error('소하 대시 스킬 정의가 없다');
+    expect(skill.canClearBullets).toBe(true);
+    const reach = skill.hitRadiusPx + data.meta.rules.attacks.projectileRadiusPx;
+    const sim = combatSim('soha');
+    spawnEnemyForTest(sim, 'rain_haechi', 60, 260, { frozen: true }); // 방 정리를 막는다 (경로 밖)
+    const p = sim.player;
+    const x = p.x + skill.range / 2; // 대시 경로 한가운데 (오른쪽으로 대시)
+    const near = [spawnEnemyBulletForTest(sim, { x, y: p.y + reach - 0.5 }), spawnEnemyBulletForTest(sim, { x, y: p.y - (reach - 0.5) })];
+    const far = [spawnEnemyBulletForTest(sim, { x, y: p.y + reach + 0.5 }), spawnEnemyBulletForTest(sim, { x, y: p.y - (reach + 0.5) })];
+    const ev = stepN(sim, 1, makeInput({ skillPressed: true, moveX: 1 }));
+    ev.push(...stepN(sim, msToTicksCeil(skill.duration, data.meta.rules.tickHz)));
+    expect(ofType(ev, 'dashEnded')).toHaveLength(1);
+    expect(ofType(ev, 'bulletErased').map((x) => [x.ev.by, x.ev.color])).toEqual(near.map(() => ['dash', skill.vfxColor]));
+    for (const b of near) expect(sim.projectiles).not.toContain(b);
+    expect(sim.projectiles).toEqual(far);
   });
 
   it('벽에 막히면 그 자리에서 멈춘다 (wall)', () => {

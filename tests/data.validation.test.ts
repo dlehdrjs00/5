@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import raw from '../src/data/sunshower_mvp.json';
 import { DataError, DataManager, deepFreeze, formatDataProblems, validateGameData } from '../src/systems/DataManager';
+import { buildBindings } from '../src/systems/InputManager';
 
 type RawData = typeof raw;
 
@@ -381,5 +382,458 @@ describe('DataManager', () => {
     deepFreeze(tree);
     expect(Object.isFrozen(tree.a[0])).toBe(true);
     expect(Object.isFrozen(tree.c.d.e)).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 지원 값 고정 · 규칙 간 검사 · 강화 적용 사본 검사
+// (기대값은 가능한 한 동봉 JSON 에서 계산한다 — 지원 값 = 동봉 JSON 의 현재 값)
+// ---------------------------------------------------------------------------
+
+type PathSegment = string | number;
+
+function getAt(root: object, segments: readonly PathSegment[]): unknown {
+  let node: unknown = root;
+  for (const segment of segments) node = Reflect.get(node as object, segment);
+  return node;
+}
+
+function setAt(root: object, segments: readonly PathSegment[], value: unknown): void {
+  const parent = getAt(root, segments.slice(0, -1)) as object;
+  Reflect.set(parent, segments[segments.length - 1], value);
+}
+
+/** DataManager 의 문제 경로 표기 (배열 원소에 id 가 있으면 [i:id]) */
+function problemPath(root: object, segments: readonly PathSegment[]): string {
+  let node: unknown = root;
+  let path = '';
+  for (const segment of segments) {
+    node = Reflect.get(node as object, segment);
+    if (typeof segment === 'number') {
+      const id: unknown = typeof node === 'object' && node !== null ? Reflect.get(node, 'id') : undefined;
+      path += typeof id === 'string' && id !== '' ? `[${segment}:${id}]` : `[${segment}]`;
+    } else {
+      path = path === '' ? segment : `${path}.${segment}`;
+    }
+  }
+  return path;
+}
+
+/** 동봉 JSON 에서 조건에 맞는 첫 원소의 인덱스 (없으면 테스트 전제가 깨진 것이므로 실패) */
+function indexWhere<T>(items: readonly T[], predicate: (item: T) => boolean, what: string): number {
+  const index = items.findIndex(predicate);
+  if (index < 0) throw new Error(`동봉 JSON 에 ${what} 이(가) 없습니다`);
+  return index;
+}
+
+/** base + perLevel × level 이 valid 를 처음 어기는 레벨 (1..maxLevel, 없으면 0) */
+function firstFailingLevel(base: number, perLevel: number, maxLevel: number, valid: (value: number) => boolean): number {
+  for (let level = 1; level <= maxLevel; level++) {
+    if (!valid(base + perLevel * level)) return level;
+  }
+  return 0;
+}
+
+const PULSE_CHARACTER = indexWhere(raw.characters, (character) => character.skill.type === 'targetPulse', 'targetPulse 스킬 캐릭터');
+const MELEE_WEAPON = indexWhere(raw.weapons, (weapon) => weapon.category === 'melee', '근접 무기');
+const RANGED_WEAPON = indexWhere(raw.weapons, (weapon) => weapon.category === 'ranged', '원거리 무기');
+const CHARGE_ENEMY = indexWhere(raw.enemies, (enemy) => enemy.attack.kind === 'charge', '돌진 적');
+const GROUND_ENEMY = indexWhere(raw.enemies, (enemy) => enemy.attack.kind === 'ground', '지면 공격 적');
+const LINE_ENEMY = indexWhere(raw.enemies, (enemy) => enemy.attack.kind === 'line', 'line 공격 적');
+const CHARGE_PATTERN = indexWhere(raw.boss.patterns, (pattern) => pattern.kind === 'charge', '보스 돌진 패턴');
+const GROUND_PATTERN = indexWhere(raw.boss.patterns, (pattern) => pattern.kind === 'ground', '보스 지면 패턴');
+
+/** 현재 구현이 한 값의 동작만 가진 규칙 값의 경로 */
+const PINNED_VALUE_PATHS: ReadonlyArray<readonly PathSegment[]> = [
+  ['meta', 'rules', 'interiorObstacles'],
+  ['meta', 'rules', 'attacks', 'enemyOwnerDeathCancelsShots'],
+  ['meta', 'rules', 'attacks', 'allowBodyOverlap'],
+  ['meta', 'rules', 'damage', 'critEnabled'],
+  ['meta', 'rules', 'run', 'cutInPausesGame'],
+  ['hub', 'solo'],
+  ['hub', 'partySize'],
+  ['hub', 'economy', 'accountWide'],
+  ['hub', 'economy', 'shop', 'applyBeforeRefill'],
+  ['characters', 0, 'stats', 'critRate'],
+  ['characters', 0, 'mascot', 'cosmeticOnly'],
+  ['characters', 0, 'mascot', 'hasCollision'],
+  ['characters', 0, 'mascot', 'targetable'],
+  ['characters', 0, 'mascot', 'canAttack'],
+  ['characters', PULSE_CHARACTER, 'skill', 'maxHitsPerEnemyPerPulse'],
+  ['characters', PULSE_CHARACTER, 'skill', 'canClearBullets'],
+  ['weapons', MELEE_WEAPON, 'projectileSpeed'],
+  ['weapons', RANGED_WEAPON, 'canClearBullets'],
+  ['enemies', CHARGE_ENEMY, 'attack', 'erasable'],
+  ['enemies', GROUND_ENEMY, 'attack', 'erasable'],
+  ['enemies', GROUND_ENEMY, 'attack', 'maxHits'],
+  ['boss', 'baseMovePxS'],
+  ['boss', 'patterns', CHARGE_PATTERN, 'erasable'],
+  ['boss', 'patterns', GROUND_PATTERN, 'erasable'],
+  ['boss', 'patterns', GROUND_PATTERN, 'maxHitsPerBlast'],
+  ['dungeon', 'returnAllowed'],
+  ['dungeon', 'killAllForClear'],
+  ['dungeon', 'zone'],
+  ['dungeon', 'loot', 'starterLocked'],
+  ['dungeon', 'loot', 'maxLootWeapons'],
+  ['dungeon', 'loot', 'manualSwitch'],
+  ['dungeon', 'loot', 'discardFloorItemsOnRoomExit'],
+  ['dungeon', 'loot', 'discardEquippedLootOnReturn'],
+];
+
+describe('validateGameData — 지원 값 고정 (구현되지 않은 값은 거부)', () => {
+  const cases = PINNED_VALUE_PATHS.map((segments) => ({ name: problemPath(raw, segments), segments }));
+
+  it.each(cases)('$name: 동봉 JSON 의 값만 지원하고 다른 값은 거부한다', ({ name, segments }) => {
+    const supported = getAt(raw, segments);
+    expect(['boolean', 'number']).toContain(typeof supported);
+    const data = cloneRaw();
+    setAt(data, segments, typeof supported === 'boolean' ? !supported : Number(supported) + 1);
+    expectProblem(validateGameData(data), name, `지원하지 않는 값(현재 구현은 ${String(supported)} 만 지원)`);
+  });
+
+  it('타입이 틀리면 지원 값 문구 대신 타입 문제를 보고한다', () => {
+    const data = cloneRaw();
+    setField(data.hub, 'solo', 'yes');
+    setField(data.dungeon.loot, 'maxLootWeapons', 'one');
+    const problems = validateGameData(data);
+    expectProblem(problems, 'hub.solo', 'true/false');
+    expectProblem(problems, 'dungeon.loot.maxLootWeapons', '숫자');
+    expect(problems.some((problem) => problem.includes('지원하지 않는 값'))).toBe(false);
+  });
+
+  it('selectableIds 는 정확히 2명이다 (선택되지 않은 1명이 지킴이, 허브 2열)', () => {
+    expect(raw.hub.selectableIds).toHaveLength(2);
+
+    const one = cloneRaw();
+    one.hub.selectableIds = one.hub.selectableIds.slice(0, 1);
+    expectProblem(validateGameData(one), 'hub.selectableIds', '지원하지 않는 값(현재 구현은 캐릭터 2명 만 지원)');
+
+    const three = cloneRaw();
+    const extra = structuredClone(three.characters[0]);
+    extra.id = `${extra.id}_extra`;
+    extra.mascot.id = `${extra.mascot.id}_extra`;
+    three.characters.push(extra);
+    three.hub.selectableIds.push(extra.id);
+    expectProblem(validateGameData(three), 'hub.selectableIds', '3명');
+  });
+
+  it('line 공격의 anglesDeg 는 [0] 하나뿐이다 (예고선이 조준 방향 하나만 그린다)', () => {
+    const segments = ['enemies', LINE_ENEMY, 'attack', 'anglesDeg'];
+    expect(getAt(raw, segments)).toEqual([0]);
+    for (const angles of [[0, 15], [10]]) {
+      const data = cloneRaw();
+      setAt(data, segments, angles);
+      expectProblem(validateGameData(data), problemPath(raw, segments), '지원하지 않는 값(현재 구현은 [0] 만 지원)');
+    }
+  });
+
+  it('fireRate 는 intervalMs 로 계산한 초당 공격 수와 같아야 한다 (소수 둘째 자리 반올림 허용)', () => {
+    const stale = cloneRaw();
+    stale.weapons[RANGED_WEAPON].fireRate += 0.5;
+    expectProblem(validateGameData(stale), `${problemPath(raw, ['weapons', RANGED_WEAPON])}.fireRate`, 'intervalMs');
+
+    const rounded = cloneRaw();
+    for (const weapon of rounded.weapons) weapon.fireRate = Number((1000 / weapon.intervalMs).toFixed(2));
+    expect(validateGameData(rounded)).toEqual([]);
+  });
+
+  it('캐릭터 기본 무기는 MP 를 쓰지 않는다 (MP 가 모자랄 때 대신 쓰는 무기)', () => {
+    for (const character of raw.characters) {
+      expect(raw.weapons.find((weapon) => weapon.id === character.startingWeaponId)?.mpCost).toBe(0);
+    }
+    const starter = indexWhere(raw.weapons, (weapon) => weapon.id === raw.characters[0].startingWeaponId, '기본 무기');
+    const data = cloneRaw();
+    data.weapons[starter].mpCost = 3;
+    const problems = validateGameData(data);
+    expectProblem(problems, `${problemPath(raw, ['weapons', starter])}.mpCost`, '지원하지 않는 값(현재 구현은 0 만 지원)');
+    expectProblem(problems, `${problemPath(raw, ['weapons', starter])}.mpCost`, problemPath(raw, ['characters', 0]));
+  });
+});
+
+describe('validateGameData — tickOrder 와 우선순위 플래그', () => {
+  const flags = [
+    { name: 'skillPriorityOverBasic', segments: ['meta', 'rules', 'run', 'skillPriorityOverBasic'], first: 'skill', second: 'basic' },
+    {
+      name: 'playerAttacksBeforeEnemyDamage',
+      segments: ['meta', 'rules', 'damage', 'playerAttacksBeforeEnemyDamage'],
+      first: 'damageEnemies',
+      second: 'damagePlayer',
+    },
+  ];
+
+  it.each(flags)('$name 은 tickOrder 의 $first / $second 순서와 일치해야 한다', ({ segments, first, second }) => {
+    const order = raw.meta.rules.tickOrder;
+    const flag = getAt(raw, segments);
+    expect(flag).toBe(order.indexOf(first) < order.indexOf(second));
+    const path = problemPath(raw, segments);
+
+    // 순서만 뒤집으면 플래그와 어긋난다
+    const swapped = cloneRaw();
+    const swappedOrder = swapped.meta.rules.tickOrder;
+    const firstIndex = swappedOrder.indexOf(first);
+    const secondIndex = swappedOrder.indexOf(second);
+    [swappedOrder[firstIndex], swappedOrder[secondIndex]] = [swappedOrder[secondIndex], swappedOrder[firstIndex]];
+    expectProblem(validateGameData(swapped), path, 'tickOrder');
+
+    // 순서와 플래그를 함께 뒤집으면 통과한다 (플래그는 고정하지 않고 tickOrder 와의 일치만 본다)
+    setAt(swapped, segments, !flag);
+    expect(validateGameData(swapped)).toEqual([]);
+
+    // 플래그만 뒤집어도 어긋난다
+    const flagOnly = cloneRaw();
+    setAt(flagOnly, segments, !flag);
+    expectProblem(validateGameData(flagOnly), path, 'tickOrder');
+  });
+});
+
+describe('validateGameData — 공격 한 주기 > 0', () => {
+  const enemyCases = raw.enemies.map((_, index) => ({ name: problemPath(raw, ['enemies', index]), index }));
+
+  it.each(enemyCases)('$name: windupMs + recoveryMs 가 0 이면 거부한다 (돌진 durationMs 는 벽에서 첫 틱에 끝날 수 있어 주기에 넣지 않음)', ({ name, index }) => {
+    expect(raw.enemies[index].windupMs + raw.enemies[index].recoveryMs).toBeGreaterThan(0);
+
+    const zero = cloneRaw();
+    zero.enemies[index].windupMs = 0;
+    zero.enemies[index].recoveryMs = 0;
+    expectProblem(validateGameData(zero), name, '한 주기');
+
+    const minimal = cloneRaw();
+    minimal.enemies[index].windupMs = 0;
+    minimal.enemies[index].recoveryMs = 1;
+    expect(validateGameData(minimal)).toEqual([]);
+  });
+
+  /** 패턴 phase 의 주기에 드는 시간을 모두 0 으로 만든다 (있는 키만 바꾸고, 돌진 durationMs 는 그대로 둔다) */
+  function zeroCycle(pattern: object, phase: object): void {
+    for (const key of ['windupMs', 'windupPerBlastMs', 'recoveryMs']) {
+      if (Reflect.has(phase, key)) setField(phase, key, 0);
+    }
+    const volleys = Reflect.get(phase, 'volleyTimesMs');
+    if (Array.isArray(volleys)) setField(phase, 'volleyTimesMs', volleys.map(() => 0));
+    if (Reflect.has(pattern, 'gapAfterBlastMs')) setField(pattern, 'gapAfterBlastMs', 0);
+  }
+
+  it('보스 패턴의 각 phase 한 주기가 0 이면 그 phase 경로로 거부한다', () => {
+    raw.boss.patterns.forEach((_, index) => {
+      for (const phaseKey of ['phase1', 'phase2'] as const) {
+        const data = cloneRaw();
+        const target = data.boss.patterns[index];
+        zeroCycle(target, target[phaseKey]);
+        expectProblem(validateGameData(data), `${problemPath(raw, ['boss', 'patterns', index])}.${phaseKey}`, '한 주기');
+      }
+    });
+  });
+
+  it('지면 패턴은 폭발 사이 간격(gapAfterBlastMs)도 주기에 넣는다 (폭발 2회 이상)', () => {
+    const data = cloneRaw();
+    const target = data.boss.patterns[GROUND_PATTERN];
+    for (const phaseKey of ['phase1', 'phase2'] as const) {
+      expect(Reflect.get(target[phaseKey], 'blasts')).toBeGreaterThan(1);
+      zeroCycle(target, target[phaseKey]);
+    }
+    setField(target, 'gapAfterBlastMs', 1);
+    expect(validateGameData(data)).toEqual([]);
+  });
+});
+
+describe('validateGameData — 적 거리 밴드 폭', () => {
+  const tickHz = raw.meta.rules.tickHz;
+
+  it('동봉 JSON 의 움직이는 적은 밴드 폭이 한 틱 이동량 이상이다', () => {
+    for (const enemy of raw.enemies) {
+      if (enemy.movePxS > 0) expect(enemy.maxPx - enemy.minPx).toBeGreaterThanOrEqual(enemy.movePxS / tickHz);
+    }
+  });
+
+  it('밴드 폭이 한 틱 이동량보다 좁으면 거부하고, 같으면 통과한다', () => {
+    const index = indexWhere(raw.enemies, (enemy) => enemy.movePxS > 0, '움직이는 적');
+    const stepPx = raw.enemies[index].movePxS / tickHz;
+
+    const narrow = cloneRaw();
+    narrow.enemies[index].maxPx = narrow.enemies[index].minPx + stepPx / 2;
+    expectProblem(validateGameData(narrow), `${problemPath(raw, ['enemies', index])}.maxPx`, '한 틱 이동량');
+
+    const exact = cloneRaw();
+    exact.enemies[index].maxPx = exact.enemies[index].minPx + stepPx;
+    expect(validateGameData(exact)).toEqual([]);
+  });
+
+  it('정지형 적(movePxS 0)은 폭 0 밴드도 허용한다', () => {
+    const index = indexWhere(raw.enemies, (enemy) => enemy.movePxS === 0, '정지형 적');
+    const data = cloneRaw();
+    data.enemies[index].maxPx = data.enemies[index].minPx;
+    expect(validateGameData(data)).toEqual([]);
+  });
+});
+
+describe('validateGameData — saveDefault 와 shop.levelStart', () => {
+  const economy = raw.hub.economy;
+
+  it('동봉 JSON: 업그레이드 기본 레벨은 levelStart 이고, 키는 통화 + 업그레이드 id 뿐이다', () => {
+    for (const upgrade of raw.upgrades) expect(Reflect.get(economy.saveDefault, upgrade.id)).toBe(economy.shop.levelStart);
+    expect(Object.keys(economy.saveDefault).sort()).toEqual([economy.currency.id, ...raw.upgrades.map((upgrade) => upgrade.id)].sort());
+  });
+
+  it('levelStart 와 다른 업그레이드 기본 레벨은 거부한다', () => {
+    const data = cloneRaw();
+    data.hub.economy.shop.levelStart = economy.shop.levelStart + 1;
+    const problems = validateGameData(data);
+    for (const upgrade of raw.upgrades) expectProblem(problems, `hub.economy.saveDefault.${upgrade.id}`, 'levelStart');
+  });
+
+  it('levelStart 와 saveDefault 를 함께 바꾸면 통과한다', () => {
+    const data = cloneRaw();
+    const level = economy.shop.levelStart + 1;
+    data.hub.economy.shop.levelStart = level;
+    for (const upgrade of raw.upgrades) Reflect.set(data.hub.economy.saveDefault, upgrade.id, level);
+    expect(validateGameData(data)).toEqual([]);
+  });
+
+  it('통화·업그레이드 어느 쪽도 아닌 saveDefault 키는 거부한다', () => {
+    const data = cloneRaw();
+    Reflect.set(data.hub.economy.saveDefault, 'ghost_upgrade', 0);
+    expectProblem(validateGameData(data), 'hub.economy.saveDefault.ghost_upgrade', '알 수 없는 키');
+  });
+});
+
+describe('validateGameData — 알 수 없는 키', () => {
+  const cases: Array<{ segments: PathSegment[]; key: string }> = [
+    { segments: [], key: 'extraSection' },
+    { segments: ['meta', 'rules', 'attacks'], key: 'contactDamge' },
+    { segments: ['weapons', 0], key: 'critMultiplier' },
+    { segments: ['boss'], key: 'phase3AtOrBelowHp' },
+    { segments: ['dungeon', 'loot'], key: 'maxLootWeapon' },
+  ];
+
+  it.each(cases)('$key 같은 선언되지 않은 키는 경로와 함께 거부한다', ({ segments, key }) => {
+    const data = cloneRaw();
+    setField(getAt(data, segments) as object, key, 1);
+    const parent = problemPath(raw, segments);
+    expectProblem(validateGameData(data), parent === '' ? key : `${parent}.${key}`, '알 수 없는 키');
+  });
+});
+
+describe('validateGameData — defaultKeys', () => {
+  const keys = raw.meta.rules.defaultKeys;
+  const bindings = buildBindings(new DataManager(raw).rules);
+  const attackAux = bindings.codes.attack.filter((code) => code !== keys.attack);
+  const skillAux = bindings.codes.skill.filter((code) => code !== keys.skill);
+
+  it('동봉 JSON 의 기본 키는 서로 다르고 다른 동작의 보조 키와 겹치지 않는다', () => {
+    const all = [...keys.move, keys.attack, keys.skill, keys.interact];
+    expect(new Set(all).size).toBe(all.length);
+    expect(attackAux.length).toBeGreaterThan(0);
+    expect(skillAux.length).toBeGreaterThan(0);
+    for (const aux of [...attackAux, ...skillAux]) expect(all).not.toContain(aux);
+  });
+
+  it('KeyboardEvent.code 형식이 아니면 거부하고, 한 글자 키는 바꿔 쓸 코드를 알려 준다', () => {
+    const letter = cloneRaw();
+    letter.meta.rules.defaultKeys.skill = 'K';
+    expectProblem(validateGameData(letter), 'meta.rules.defaultKeys.skill', '"KeyK"');
+
+    const digit = cloneRaw();
+    digit.meta.rules.defaultKeys.attack = '1';
+    expectProblem(validateGameData(digit), 'meta.rules.defaultKeys.attack', '"Digit1"');
+
+    // Ctrl/Alt/Meta 는 InputManager 가 무시하고, Escape·Tab·F 키는 UI·브라우저가 쓴다
+    for (const code of ['ControlLeft', 'AltLeft', 'MetaLeft', 'Escape', 'Tab', 'F5', 'keyj', '']) {
+      const data = cloneRaw();
+      data.meta.rules.defaultKeys.interact = code;
+      expectProblem(validateGameData(data), 'meta.rules.defaultKeys.interact', 'KeyboardEvent.code');
+    }
+  });
+
+  it('두 동작에 같은 키를 쓰면 뒤쪽 동작 경로로 거부한다', () => {
+    const attack = cloneRaw();
+    attack.meta.rules.defaultKeys.attack = keys.move[0];
+    expectProblem(validateGameData(attack), 'meta.rules.defaultKeys.attack', 'move[0]');
+
+    const interact = cloneRaw();
+    interact.meta.rules.defaultKeys.interact = keys.move[3];
+    expectProblem(validateGameData(interact), 'meta.rules.defaultKeys.interact', 'move[3]');
+  });
+
+  it('InputManager 보조 키를 다른 동작의 기본 키로 쓰면 거부하고, 같은 동작이면 허용한다', () => {
+    const interact = cloneRaw();
+    interact.meta.rules.defaultKeys.interact = attackAux[0];
+    expectProblem(validateGameData(interact), 'meta.rules.defaultKeys.interact', '보조 키');
+
+    const moveUp = cloneRaw();
+    moveUp.meta.rules.defaultKeys.move[0] = skillAux[0];
+    expectProblem(validateGameData(moveUp), 'meta.rules.defaultKeys.move[0]', 'skill');
+
+    const sameAction = cloneRaw();
+    sameAction.meta.rules.defaultKeys.attack = attackAux[0];
+    sameAction.meta.rules.defaultKeys.skill = skillAux[0];
+    expect(validateGameData(sameAction)).toEqual([]);
+  });
+});
+
+describe('validateGameData — 업그레이드 비용과 강화 적용 사본', () => {
+  const shieldUpgrade = indexWhere(raw.upgrades, (upgrade) => upgrade.target === 'meta.rules.damage.shieldDelayMs', '방어막 지연 업그레이드');
+  const hpUpgrade = indexWhere(raw.upgrades, (upgrade) => upgrade.target === 'characters.*.stats.hp', '최대 HP 업그레이드');
+
+  it('업그레이드 비용은 0 이상의 정수다', () => {
+    for (const upgrade of raw.upgrades) {
+      for (const cost of upgrade.costs) expect(Number.isInteger(cost) && cost >= 0).toBe(true);
+    }
+    const data = cloneRaw();
+    data.upgrades[0].costs[0] = 7.5;
+    expectProblem(validateGameData(data), `${problemPath(raw, ['upgrades', 0])}.costs[0]`, '정수');
+  });
+
+  it('단독 강화가 방어막 지연을 음수로 만들면 처음 어긋나는 레벨 하나만 보고한다', () => {
+    const base = raw.meta.rules.damage.shieldDelayMs;
+    const upgrade = raw.upgrades[shieldUpgrade];
+    const label = problemPath(raw, ['upgrades', shieldUpgrade]);
+    for (const perLevel of [-1000, -700]) {
+      const level = firstFailingLevel(base, perLevel, upgrade.maxLevel, (value) => value >= 0);
+      expect(level).toBeGreaterThan(0);
+      const data = cloneRaw();
+      data.upgrades[shieldUpgrade].perLevel = perLevel;
+      const problems = validateGameData(data);
+      expectProblem(problems, `${label} Lv ${level} 적용 후 meta.rules.damage.shieldDelayMs`, '0 이상');
+      expect(problems.filter((problem) => problem.startsWith(label))).toHaveLength(1);
+    }
+  });
+
+  it('단독 강화가 최대 HP 를 0 이하로 만들면 그 캐릭터 경로로 보고한다', () => {
+    const upgrade = raw.upgrades[hpUpgrade];
+    const perLevel = -3;
+    const failures = raw.characters
+      .map((character, index) => ({ index, level: firstFailingLevel(character.stats.hp, perLevel, upgrade.maxLevel, (value) => value > 0) }))
+      .filter((failure) => failure.level > 0);
+    expect(failures.length).toBeGreaterThan(0);
+    const firstLevel = Math.min(...failures.map((failure) => failure.level));
+
+    const data = cloneRaw();
+    data.upgrades[hpUpgrade].perLevel = perLevel;
+    const problems = validateGameData(data);
+    for (const failure of failures.filter((entry) => entry.level === firstLevel)) {
+      const characterPath = problemPath(raw, ['characters', failure.index]);
+      expectProblem(problems, `${problemPath(raw, ['upgrades', hpUpgrade])} Lv ${firstLevel} 적용 후 ${characterPath}.stats.hp`, '0보다 커야');
+    }
+  });
+
+  it('단독으로는 괜찮지만 모두 최대 레벨일 때 범위를 벗어나는 조합을 보고한다', () => {
+    const base = raw.meta.rules.damage.shieldDelayMs;
+    const upgrade = raw.upgrades[shieldUpgrade];
+    expect(upgrade.perLevel).toBeLessThan(0);
+    const remaining = base + upgrade.perLevel * upgrade.maxLevel;
+    expect(remaining).toBeGreaterThan(0);
+
+    // 같은 값을 깎는 두 번째 업그레이드: 혼자 최대 레벨이면 (base − remaining) / 2 ≥ 0, 함께면 (remaining − base) / 2 < 0
+    const data = cloneRaw();
+    const extra = structuredClone(data.upgrades[shieldUpgrade]);
+    extra.id = `${extra.id}_extra`;
+    extra.perLevel = -(base + remaining) / 2 / extra.maxLevel;
+    data.upgrades.push(extra);
+    Reflect.set(data.hub.economy.saveDefault, extra.id, data.hub.economy.shop.levelStart);
+
+    const problems = validateGameData(data);
+    expectProblem(problems, 'upgrades[*] 전부 최대 레벨', 'meta.rules.damage.shieldDelayMs');
+    expect(problems.every((problem) => problem.startsWith('upgrades[*]'))).toBe(true);
+    expect(() => new DataManager(data)).toThrow(DataError);
   });
 });

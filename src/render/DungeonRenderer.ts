@@ -6,6 +6,10 @@
  * - buildRoom(view): 방 생성 직후 + roomEntered 후 호출 (render 도 방이 바뀐 것을 감지하면 스스로 다시 만든다).
  * - render(view, dt): 매 프레임 상태 동기화 (uid 기반 스프라이트 풀).
  * - handleEvents(events, view): 일회성 VFX (데미지 숫자·파티클·플래시·카메라 흔들림).
+ *   대시 스킬이 적탄을 지우면(bulletErased, by 'dash') skill.clearVfx 이름(SkillClearVfx)으로 연출을 고른다.
+ * - 상호작용 키 힌트는 플레이어 스프라이트와 겹치지 않는 자리(문틀 바깥 양옆 → 머리 위, 아이템 위 → 옆 → 머리 위)
+ *   가운데 고르고 방 안전 영역 안으로 들인다. 고른 자리는 자리 이름(HintSlot)으로 기억해 비어 있는 동안 유지한다
+ *   (renderMath.chooseHintAnchor).
  * - 시각 연출은 렌더러 전용이며 시뮬레이션 상태를 바꾸지 않는다.
  *
  * 내부 구성 (깊이 순): RoomLayer(바닥·문) → FloorItemLayer → TelegraphLayer → EntityLayer(그림자·엔티티·HP 바)
@@ -15,10 +19,21 @@ import * as Phaser from 'phaser';
 import type { CharacterDef, GameData } from '../types/gameData';
 import type { ScreenLayout } from '../config/layout';
 import type { RunSimView, SimEvent } from '../sim/simTypes';
-import { TextureKeys } from '../systems/textureKeys';
+import { SkillClearVfx, TextureKeys } from '../systems/textureKeys';
 import { keyLabel } from '../systems/InputManager';
 import { DEPTH } from './depth';
 import { RENDER_COLORS, hexToNumber, lightenColor, numberToHex, toRgb } from './colors';
+import {
+  chooseHintAnchor,
+  doorHintCandidates,
+  headHintCandidate,
+  lootHintCandidates,
+  nearestWall,
+  spriteAvoidBox,
+  type Box,
+  type HintCandidate,
+  type HintSlot,
+} from './renderMath';
 import { EntityLayer } from './EntityLayer';
 import { FloorItemLayer } from './FloorItemLayer';
 import { ProjectileLayer } from './ProjectileLayer';
@@ -39,6 +54,8 @@ const ROOM_FADE_IN_MS = 240;
 const HINT_FONT_FAMILY = 'Galmuri11, monospace';
 const HINT_FONT_SIZE_PX = 6;
 const HINT_RESOLUTION = 4;
+/** 힌트 둥실 흔들림 (renderMath.INTERACT_HINT_PLACEMENT.bobPx 이내) */
+const HINT_BOB = { amplitudePx: 1.5, periodMs: 180 } as const;
 /** 카메라 흔들림 (연출 값) */
 const SHAKE = {
   playerHit: { ms: 140, intensity: 0.0022 },
@@ -72,6 +89,10 @@ export class DungeonRenderer {
 
   private timeMs = 0;
   private builtRoomKey: string | null = null;
+  /** 힌트 대상(문/아이템 uid) — 대상이 바뀌면 자리 유지를 풀고 처음부터 고른다 */
+  private hintTargetKey = '';
+  /** 지금 힌트가 놓인 자리 이름 (다음 프레임에 그 자리를 유지하는 데 쓴다) */
+  private hintSlot: HintSlot | null = null;
   private destroyed = false;
 
   constructor(scene: Phaser.Scene, data: Readonly<GameData>, opts: DungeonRendererOptions) {
@@ -99,9 +120,9 @@ export class DungeonRenderer {
     this.vfx = new VfxLayer(scene, roomW, roomH);
     this.floorItems = new FloorItemLayer(scene, data, this.vfx);
     this.telegraphs = new TelegraphLayer(scene);
-    this.entities = new EntityLayer(scene, data, this.vfx);
+    this.entities = new EntityLayer(scene, data, this.vfx, this.room.safeArea);
     this.swings = new SwingLayer(scene, data);
-    this.projectiles = new ProjectileLayer(scene, this.vfx);
+    this.projectiles = new ProjectileLayer(scene, this.vfx, world.zoom);
 
     this.hint = scene.add.text(0, 0, keyLabel(data.meta.rules.defaultKeys.interact), {
       fontFamily: HINT_FONT_FAMILY,
@@ -131,6 +152,8 @@ export class DungeonRenderer {
     this.room.build(view);
     this.entities.resetRoom(view);
     this.hint.setVisible(false);
+    this.hintTargetKey = '';
+    this.hintSlot = null;
     const [r, g, b] = toRgb(RENDER_COLORS.dungeonBg);
     this.scene.cameras.main.fadeIn(ROOM_FADE_IN_MS, r, g, b);
   }
@@ -192,8 +215,8 @@ export class DungeonRenderer {
           this.vfx.droplets(ev.x, ev.y, lightenColor(hexToNumber(ev.color), 0.35), 8);
           break;
         case 'bulletErased':
-          this.vfx.petals(ev.x, ev.y, hexToNumber(ev.color), 5);
-          this.vfx.sparks(ev.x, ev.y, lightenColor(hexToNumber(ev.color), 0.6), 2);
+          if (ev.by === 'dash') this.onSkillClearedBullet(ev, view);
+          else this.playBulletErased(ev.x, ev.y, hexToNumber(ev.color));
           break;
         case 'skillCast':
           this.onSkillCast(ev);
@@ -382,6 +405,33 @@ export class DungeonRenderer {
     this.vfx.ring(ev.x, ev.y, 3, 18, lightenColor(c, 0.4), 300, { width: 2 });
   }
 
+  /** 기본 적탄 지우기 연출 (무기로 베어 낸 탄, 알 수 없는 clearVfx) */
+  private playBulletErased(x: number, y: number, color: number): void {
+    this.vfx.petals(x, y, color, 5);
+    this.vfx.sparks(x, y, lightenColor(color, 0.6), 2);
+  }
+
+  /**
+   * 대시 스킬이 지운 적탄: 현재 캐릭터 skill.clearVfx 이름으로 연출을 고른다.
+   * 알 수 없는 이름은 기본 연출(부팅 때 AssetLoader 가 경고).
+   */
+  private onSkillClearedBullet(ev: Extract<SimEvent, { type: 'bulletErased' }>, view: RunSimView): void {
+    const skill = this.characterOf(view)?.skill;
+    const color = hexToNumber(ev.color);
+    const clearVfx = skill !== undefined && skill.type === 'dash' ? skill.clearVfx : '';
+    switch (clearVfx) {
+      case SkillClearVfx.cherryPetalBurst:
+        // 벚꽃잎 다발: 꽃잎을 더 많이 흩고 연한 꽃빛 고리가 퍼진다
+        this.vfx.petals(ev.x, ev.y, color, 8);
+        this.vfx.petals(ev.x, ev.y, lightenColor(color, 0.45), 4);
+        this.vfx.ring(ev.x, ev.y, 2, 12, lightenColor(color, 0.35), 260, { alpha: 0.7, width: 1, additive: true });
+        break;
+      default:
+        this.playBulletErased(ev.x, ev.y, color);
+        break;
+    }
+  }
+
   private onSkillCast(ev: Extract<SimEvent, { type: 'skillCast' }>): void {
     const c = this.skillColor.get(ev.skillId) ?? RENDER_COLORS.white;
     if (ev.skillType === 'dash') {
@@ -437,37 +487,63 @@ export class DungeonRenderer {
     this.vfx.twinkles(this.roomW / 2, this.roomH / 2, RENDER_COLORS.clearSparkle, 14, Math.min(this.roomW, this.roomH) * 0.45);
     const door = this.room.doorPosition;
     if (door !== null) {
+      const glow = this.room.doorGlowColor;
       this.room.playDoorOpen();
-      this.vfx.ring(door.x, door.y, 6, 34, RENDER_COLORS.doorGlow, 600, { width: 2, additive: true });
-      this.vfx.rays(door.x, door.y, 10, 30, RENDER_COLORS.doorGlow, 10, 520);
-      this.vfx.droplets(door.x, door.y, RENDER_COLORS.doorGlow, 10);
+      this.vfx.ring(door.x, door.y, 6, 34, glow, 600, { width: 2, additive: true });
+      this.vfx.rays(door.x, door.y, 10, 30, glow, 10, 520);
+      this.vfx.droplets(door.x, door.y, glow, 10);
     }
   }
 
   private updateHint(view: RunSimView, timeMs: number): void {
     const prompt = view.getInteraction();
-    let target: { x: number; y: number } | null = null;
-    if (prompt !== null) {
+    const hintW = this.hint.displayWidth;
+    const hintH = this.hint.displayHeight;
+    let candidates: HintCandidate[] | null = null;
+    let targetKey = '';
+    if (prompt !== null && view.player.alive) {
       if (prompt.kind === 'loot') {
-        const pos = this.floorItems.positionOf(prompt.floorUid);
-        if (pos !== null) target = { x: pos.x, y: pos.y - 10 };
+        const item = this.floorItems.iconBoundsOf(prompt.floorUid);
+        if (item !== null) {
+          candidates = lootHintCandidates(item, item.halfWidth, hintW, hintH);
+          targetKey = `loot:${prompt.floorUid}`;
+        }
       } else if (prompt.open) {
         const door = this.room.doorPosition;
         if (door !== null) {
-          // 문에서 방 안쪽으로 조금 들어온 곳
-          const dx = this.roomW / 2 - door.x;
-          const dy = this.roomH / 2 - door.y;
-          const len = Math.max(1, Math.hypot(dx, dy));
-          target = { x: door.x + (dx / len) * 22, y: door.y + (dy / len) * 22 - 6 };
+          const wall = nearestWall(door.x, door.y, this.roomW, this.roomH);
+          candidates = doorHintCandidates(door, this.room.doorHalfSize, wall, hintW, hintH, view.player);
+          targetKey = 'door';
         }
       }
     }
-    if (target === null || !view.player.alive) {
+    if (candidates === null) {
+      this.hint.setVisible(false);
+      this.hintTargetKey = '';
+      this.hintSlot = null;
+      return;
+    }
+    // 플레이어 스프라이트(얼굴)를 가리지 않는 자리 — 모든 후보가 겹치면 머리 위
+    const sprite = this.entities.playerSprite;
+    const avoid = sprite !== null ? this.hintAvoidBox(sprite) : null;
+    if (sprite !== null && avoid !== null) candidates.push(headHintCandidate(sprite.x, avoid.top));
+    if (targetKey !== this.hintTargetKey) {
+      this.hintTargetKey = targetKey;
+      this.hintSlot = null;
+    }
+    const choice = chooseHintAnchor(candidates, hintW, hintH, avoid, this.room.safeArea, this.hintSlot);
+    if (choice === null) {
       this.hint.setVisible(false);
       return;
     }
-    const bob = Math.round(Math.sin(timeMs / 180) * 1.5);
-    this.hint.setPosition(Math.round(target.x), Math.round(target.y) + bob);
+    this.hintSlot = choice.slot;
+    const bob = Math.round(Math.sin(timeMs / HINT_BOB.periodMs) * HINT_BOB.amplitudePx);
+    this.hint.setPosition(Math.round(choice.x), Math.round(choice.y) + bob);
     this.hint.setVisible(true);
+  }
+
+  /** 힌트가 피할 플레이어 영역 (SD 프레임에서 좌우 투명 여백을 뺀 사각형, renderMath.spriteAvoidBox) */
+  private hintAvoidBox(sprite: Phaser.GameObjects.Sprite): Box {
+    return spriteAvoidBox(sprite.x, sprite.y, sprite.displayWidth, sprite.displayHeight, sprite.originX, sprite.originY);
   }
 }
