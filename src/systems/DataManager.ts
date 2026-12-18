@@ -5,13 +5,18 @@
  *   1) 구조 검사: 필수 키, 알 수 없는 키(기본 거부), 값 타입, 리터럴(열거) 값, 수치 범위, 무기 category/kind·적 attack.kind 별 필드.
  *      구조 스키마는 Shape<T> 매핑으로 GameData 타입과 컴파일 타임에 1:1 로 묶여 있고, 객체는 선언되지 않은 키를 거부하므로
  *      JSON ↔ 스키마 ↔ 타입의 키 집합이 런타임에도 1:1 로 맞는다.
- *      - 지원 값 고정: 현재 구현이 한 값의 동작만 가진 규칙 값(fixedBool/fixedNum)은 다른 값을 "지원하지 않는 값" 으로 거부한다.
- *        (읽는 코드가 없어 조용히 무시되던 값. 목록은 docs/IMPLEMENTATION_SPEC.md §3.1)
- *      - 규칙 간 검사: tickOrder ↔ 우선순위 플래그, defaultKeys 형식·중복·InputManager 보조 키 충돌, 공격 한 주기 시간 > 0 등.
+ *      - 지원 값 고정: 현재 구현이 일부 값의 동작만 가진 규칙 값(fixedBool/fixedNum/supportedNum)은 다른 값을
+ *        "지원하지 않는 값" 으로 거부한다. (읽는 코드가 없거나 구별되는 동작이 없어 조용히 무시되던 값.
+ *        목록은 docs/IMPLEMENTATION_SPEC.md §3.1)
+ *      - 저장·정산 수량(업그레이드 비용·레벨, saveDefault, 보상 금액)은 0 이상 안전 정수(Number.isSafeInteger)만 받는다.
+ *      - 규칙 간 검사: tickOrder ↔ 우선순위 플래그, defaultKeys 형식·중복·InputManager 보조 키 충돌·허브 보조 키 가림,
+ *        공격 한 주기 시간 > 0 등.
  *   2) 교차 참조 검사: 무기/적/캐릭터/패턴 id 참조, saveDefault 키 집합과 초기 레벨(levelStart), 업그레이드 target 경로,
- *      대사 화자, 좌표 범위, 적 거리 밴드 폭(한 틱 이동량 이상), 기본 무기 MP 비용.
+ *      대사 화자, 좌표 범위, 적 거리 밴드 폭(한 틱 이동량 이상), 기본 무기 MP 비용, 한 런 최대 보상(안전 정수 이하).
  *      교차 검사는 구조가 일부 망가져 있어도 확인 가능한 항목은 모두 보고하도록 방어적으로 읽는다.
- *   3) 강화 적용 사본 검사: 1)·2) 가 모두 통과하면 런 시작과 같은 buildRunData 로 업그레이드를 적용한 사본
+ *   3) 원본 전용 검사: 런타임이 읽지 않는 설명용 사본(weapons[].fireRate)이 실제 값(intervalMs)과 맞는지 본다.
+ *      강화는 실제 값만 바꾸고 설명용 사본은 그대로 두므로 강화 적용 사본에는 적용하지 않는다.
+ *   4) 강화 적용 사본 검사: 1)~3) 이 모두 통과하면 런 시작과 같은 buildRunData 로 업그레이드를 적용한 사본
  *      (업그레이드마다 단독 Lv 1..maxLevel, 그 뒤 전부 최대 레벨)을 1)·2) 로 다시 검사한다.
  *   문제는 "경로: 설명" 형식의 한글 문자열 배열로 반환한다. 빈 배열 = 정상.
  * - DataManager.get(): JSON import 로 1회 생성하는 싱글톤. 검증 실패 시 console.error 후 DataError 를 던진다.
@@ -91,6 +96,7 @@ import type {
   WeaponDef,
   WeightedId,
 } from '../types/gameData';
+import { buildHubKeyMap, findHubKeyGaps, hubKeyActionFor, type HubKeyAction, type HubKeyLayoutName } from './hubKeys';
 import { buildBindings, INPUT_ACTIONS, type InputAction } from './InputManager';
 import { buildRunData, resolvePath } from './UpgradeApplier';
 
@@ -260,13 +266,37 @@ const nonNegativeInt = (): Validator<number> => num({ int: true, min: 0 });
 const positiveInt = (): Validator<number> => num({ int: true, min: 1 });
 const probability = (): Validator<number> => num({ min: 0, max: 1 });
 
+/** 문제 문구용 안전 정수 상한 표기 */
+const SAFE_INTEGER_LIMIT_TEXT = `2^53 − 1 = ${Number.MAX_SAFE_INTEGER}`;
+
+/** 0 이상 안전 정수인가 (교차 검사의 방어적 읽기용 — 구조 검사의 nonNegativeSafeInt 와 같은 기준) */
+function isNonNegativeSafeInteger(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+/**
+ * 0 이상 안전 정수(Number.isSafeInteger) — 업그레이드 비용·레벨, saveDefault, 보상 금액처럼 저장(SaveManager)과
+ * 정산(GameSession·Economy)에서 정수로 쌓이는 수량. 저장은 0 이상 안전 정수만 받으므로(saveDefault 위반은 SaveManager 생성 RangeError,
+ * 비용 위반은 구매 불가 noCost, 런 결과 위반은 0 으로 정규화), 1e21 처럼 Number.isInteger 로는 정수지만
+ * 더하고 빼는 계산이 정확하지 않은 값을 부팅 검증에서 미리 거부한다.
+ */
+function nonNegativeSafeInt(): Validator<number> {
+  const base = nonNegativeInt();
+  return makeValidator<number>((value, path, out) => {
+    if (!base.check(value, path, out)) return false;
+    return isNonNegativeSafeInteger(value)
+      ? true
+      : report(out, path, `안전 정수 상한(${SAFE_INTEGER_LIMIT_TEXT}) 이하여야 합니다 — 저장·정산은 0 이상 안전 정수만 정확히 다룬다 (받은 값: ${describe(value)})`);
+  });
+}
+
 function bool(): Validator<boolean> {
   return makeValidator<boolean>((value, path, out) =>
     typeof value === 'boolean' ? true : report(out, path, `true/false 여야 합니다 (받은 값: ${describe(value)})`),
   );
 }
 
-/** 지원 값 고정 규칙의 문제 문구 (현재 구현이 supported 한 가지 동작만 가진 값) */
+/** 지원 값 고정 규칙의 문제 문구 (현재 구현이 supported 에 적은 값의 동작만 가진 값) */
 function unsupportedValue(supported: string, reason: string, received: string): string {
   return `지원하지 않는 값(현재 구현은 ${supported} 만 지원): ${reason} (받은 값: ${received})`;
 }
@@ -283,14 +313,26 @@ function fixedBool(supported: boolean, reason: string): Validator<boolean> {
   });
 }
 
-/** fixedBool 의 숫자판: 현재 구현이 supported 한 값의 동작만 가진 수치 규칙 */
-function fixedNum(supported: number, reason: string): Validator<number> {
+/**
+ * fixedBool 의 숫자판(여러 값): 현재 구현이 supported 에 든 값들만 서로 구별되는 동작으로 가진 수치 규칙.
+ * 예: 횟수 상한 0 = 효과 없음, 1 = 한 번 — 2 이상이 1 과 같은 동작이면 구별되는 동작이 없으므로 거부한다.
+ */
+function supportedNum(supported: readonly number[], reason: string): Validator<number> {
   const base = num();
+  const label = supported.map(String).join(' 또는 ');
   return makeValidator<number>((value, path, out) => {
     if (!base.check(value, path, out)) return false;
-    return value === supported ? true : report(out, path, unsupportedValue(String(supported), reason, describe(value)));
+    return supported.some((allowed) => allowed === value) ? true : report(out, path, unsupportedValue(label, reason, describe(value)));
   });
 }
+
+/** fixedBool 의 숫자판: 현재 구현이 supported 한 값의 동작만 가진 수치 규칙 */
+function fixedNum(supported: number, reason: string): Validator<number> {
+  return supportedNum([supported], reason);
+}
+
+/** 0(효과 없음)과 1(한 번)만 서로 다른 동작을 가진 횟수·칸 수 규칙의 지원 값 */
+const ZERO_OR_ONE: readonly number[] = [0, 1];
 
 function str(nonEmpty: boolean): Validator<string> {
   return makeValidator<string>((value, path, out) => {
@@ -316,14 +358,28 @@ function hexColor(): Validator<string> {
 }
 
 /**
- * meta.rules.defaultKeys 에 쓸 수 있는 KeyboardEvent.code (InputManager 는 event.code 로 키를 비교한다).
- * 제외: Ctrl/Alt/Meta(InputManager 가 이 키가 눌린 입력을 무시), Escape(대화 건너뛰기·상점 닫기 UI 키),
- * Tab(브라우저 포커스 이동), F1~F12 등 브라우저 기능 키.
+ * meta.rules.defaultKeys 에 쓸 수 있는 KeyboardEvent.code (InputManager·허브는 event.code 로 키를 비교한다).
+ * 허용: KeyA~Z, Digit0~9, 숫자패드(Numpad0~9·NumpadEnter·NumpadAdd/Subtract/Multiply/Divide/Decimal), 방향키, Space, Enter,
+ *       ShiftLeft/Right, 문장부호 키(Comma·Period·Slash·Semicolon·Quote·BracketLeft/Right·Backslash·Minus·Equal·Backquote).
+ * 제외와 이유:
+ * - ControlLeft/Right·AltLeft/Right·MetaLeft/Right: 이 키의 keydown 은 ctrlKey·altKey·metaKey 가 켜진 채 오고,
+ *   InputManager·허브·대화창·결과창은 이런 입력을 브라우저 단축키로 보고 무시한다(눌러도 동작하지 않는다).
+ *   한국어 배열에서는 오른쪽 Alt·Ctrl 이 한/영·한자 키로 쓰이기도 한다(IME).
+ * - Escape: 대화 건너뛰기·상점 닫기 UI 키. Tab: 브라우저 포커스 이동. F1~F12: 브라우저 기능 키(도움말·새로고침·전체 화면 등).
+ * - Backspace·Delete·Insert·Home·End·PageUp·PageDown: 글자 편집·페이지 탐색 키. Mac 키보드와 많은 노트북에는
+ *   Insert·Home·End·PageUp·PageDown·(앞으로 지우는) Delete 가 따로 없거나 Fn 조합으로만 눌린다(배열 의존).
+ *   Backspace 는 예전 브라우저·일부 브라우저 설정에서 '뒤로 가기'라, 그 키를 막지 않는 화면에서 누르면 게임을 떠난다.
+ * - CapsLock·NumLock·ScrollLock: 켜짐/꺼짐을 바꾸는 토글 키. macOS 브라우저는 CapsLock 의 keydown·keyup 을 누르고 뗄 때가 아니라
+ *   켜고 끌 때 보내고, 한국어 입력에서는 CapsLock 으로 한/영을 바꾸기도 한다(IME).
+ * - ContextMenu: 브라우저 문맥 메뉴를 연다. PrintScreen: OS 가 가로채 keydown 이 오지 않는 경우가 많다. Pause: 대부분의 노트북에 없다.
+ * - Lang1(한/영)·Lang2(한자)·KanaMode·Convert·NonConvert: IME 전환 키.
+ *   IntlBackslash·IntlRo·IntlYen·NumpadEqual·NumpadComma: 일부 배열(ISO·JIS·Mac 숫자패드)에만 있는 키.
  */
 const KEYBOARD_CODE_PATTERN =
-  /^(?:Key[A-Z]|Digit[0-9]|Numpad[0-9]|NumpadEnter|Arrow(?:Up|Down|Left|Right)|Space|Enter|Shift(?:Left|Right)|Comma|Period|Slash|Semicolon|Quote|Bracket(?:Left|Right)|Backslash|Minus|Equal|Backquote)$/;
+  /^(?:Key[A-Z]|Digit[0-9]|Numpad(?:[0-9]|Enter|Add|Subtract|Multiply|Divide|Decimal)|Arrow(?:Up|Down|Left|Right)|Space|Enter|Shift(?:Left|Right)|Comma|Period|Slash|Semicolon|Quote|Bracket(?:Left|Right)|Backslash|Minus|Equal|Backquote)$/;
 const KEYBOARD_CODE_HINT =
-  'KeyA~KeyZ, Digit0~Digit9, Numpad0~Numpad9, NumpadEnter, ArrowUp/Down/Left/Right, Space, Enter, ShiftLeft/ShiftRight, ' +
+  'KeyA~KeyZ, Digit0~Digit9, Numpad0~Numpad9, NumpadEnter·NumpadAdd·NumpadSubtract·NumpadMultiply·NumpadDivide·NumpadDecimal, ' +
+  'ArrowUp/Down/Left/Right, Space, Enter, ShiftLeft/ShiftRight, ' +
   'Comma·Period·Slash·Semicolon·Quote·BracketLeft·BracketRight·Backslash·Minus·Equal·Backquote';
 
 /** 한 글자 키를 KeyboardEvent.code 로 바꿔 쓰는 방법 (예: "K" → "KeyK", "1" → "Digit1") */
@@ -640,6 +696,62 @@ function checkAuxKeyConflicts(rules: Rules, path: string, out: string[]): void {
   }
 }
 
+/** 허브 키 배치 이름표 (검증 문구용 — hubKeys 의 room / shop 배치) */
+const HUB_LAYOUT_LABELS: Readonly<Record<HubKeyLayoutName, string>> = {
+  room: '서랍(강화 상점)이 닫혀 있을 때',
+  shop: '서랍(강화 상점)이 열려 있을 때',
+};
+
+/** 허브 키보드 동작 이름표 (검증 문구용) */
+const HUB_ACTION_LABELS: Readonly<Record<HubKeyAction, string>> = {
+  selectPrev: '이전 캐릭터 선택',
+  selectNext: '다음 캐릭터 선택',
+  talk: '대화',
+  depart: '출격',
+  openShop: '상점 열기',
+  closeShop: '상점 닫기',
+  shopPrev: '이전 강화 항목 고르기',
+  shopNext: '다음 강화 항목 고르기',
+  buy: '구매',
+};
+
+/**
+ * defaultKeys 가 허브 UI 보조 키(hubKeys.HUB_AUX_KEYS — ←/→ 선택, Q 서랍 열기·닫기, Esc 서랍 닫기, ↑/↓ 강화 항목 고르기,
+ * Enter·NumpadEnter 구매)를 가려 어떤 허브 동작에 키가 하나도 남지 않는지 검사한다 (hubKeys.findHubKeyGaps).
+ * 허브는 서랍 상태별 배치마다 데이터 키를 먼저 묶고 보조 키는 남은 것만 더한다. 그래서 예컨대 interact = "KeyQ" 면
+ * 서랍이 닫혀 있을 때 Q 가 출격 키가 되어 키보드만으로는 상점을 열 수 없다.
+ * 빈 동작마다 그 동작의 보조 키를 차지한 데이터 키의 경로로 보고한다. 기본 보조 키 표에서는 한 배치의 보조 키가 서로 겹치지 않고
+ * 보조 키가 없는 동작(대화·출격)은 늘 자기 데이터 키를 가지므로, 빈 동작에는 늘 그런 데이터 키가 있다.
+ * 그런 키가 없는 빈 동작(보조 키 표가 바뀐 경우)도 빠뜨리지 않도록 defaultKeys 경로로 보고한다.
+ * rulesSchema refine 에서 돌므로 defaultKeys 의 형식·중복 검사가 통과한 뒤에만 실행된다.
+ */
+function checkHubKeyGaps(rules: Rules, path: string, out: string[]): void {
+  const gaps = findHubKeyGaps(rules);
+  if (gaps.length === 0) return;
+  const byAction = defaultKeyByAction(rules.defaultKeys);
+  const map = buildHubKeyMap(rules);
+  for (const gap of gaps) {
+    const layoutLabel = HUB_LAYOUT_LABELS[gap.layout];
+    const actionLabel = HUB_ACTION_LABELS[gap.action];
+    const auxText = `${actionLabel} 허브 보조 키: ${gap.auxCodes.length > 0 ? gap.auxCodes.join(', ') : '없음'}`;
+    const covering = INPUT_ACTIONS.filter((action) => gap.auxCodes.includes(byAction[action]));
+    if (covering.length === 0) {
+      report(out, joinPath(path, 'defaultKeys'), `허브에서 ${layoutLabel} ${actionLabel} 키가 하나도 없습니다 (${auxText})`);
+      continue;
+    }
+    for (const action of covering) {
+      const code = byAction[action];
+      const holder = hubKeyActionFor(map, code, gap.layout === 'shop');
+      const becomes = holder === null ? '' : ` 이 키는 ${HUB_ACTION_LABELS[holder]} 키가 되어`;
+      report(
+        out,
+        joinPath(path, `defaultKeys.${DEFAULT_KEY_PATHS[action]}`),
+        `${quote(code)} 는 허브 보조 키(${actionLabel})와 겹칩니다 — 허브는 데이터 키를 먼저 묶으므로 ${layoutLabel}${becomes} ${actionLabel} 키가 하나도 남지 않습니다. 다른 키를 쓰세요 (${auxText})`,
+      );
+    }
+  }
+}
+
 /** tickOrder 로 실행 순서가 정해지는 우선순위 플래그: true 면 first 단계가 second 단계보다 먼저 실행된다 */
 interface TickOrderFlag {
   readonly path: string;
@@ -783,6 +895,7 @@ const rulesSchema = obj<Rules>(
       }
       checkTickOrderFlags(rules, path, out);
       checkAuxKeyConflicts(rules, path, out);
+      checkHubKeyGaps(rules, path, out);
     },
   },
 );
@@ -816,12 +929,18 @@ const dialoguePolicySchema = obj<DialoguePolicy>({
 
 const economySchema = obj<Economy>({
   currency: obj<CurrencyDef>({ id: nonEmptyText(), name: nonEmptyText() }),
+  /**
+   * 보상 금액(start/normalClear/bossClear/treasure/perKill)은 런 동안 shardsEarned 에 그대로 더해지는 조각 수다.
+   * 조각은 정수로만 저장·표시되므로(HUD·방 정리 알림은 누계를 그대로 보여 주고, 정산 때 GameSession 이 0 이상 안전 정수로
+   * 내림·정규화하며 안전 정수를 넘으면 0 으로 버린다) 0 이상 안전 정수만 받는다. 한 런 누계의 상한은 checkRunRewardLimit.
+   * 보존율(deathRetention/clearRetention)은 정산 때 곱한 뒤 내림하는 비율이라 0 이상 실수다.
+   */
   reward: obj<RewardDef>({
-    normalClear: nonNegative(),
-    bossClear: nonNegative(),
-    start: nonNegative(),
-    treasure: nonNegative(),
-    perKill: nonNegative(),
+    normalClear: nonNegativeSafeInt(),
+    bossClear: nonNegativeSafeInt(),
+    start: nonNegativeSafeInt(),
+    treasure: nonNegativeSafeInt(),
+    perKill: nonNegativeSafeInt(),
     deathRetention: nonNegative(),
     clearRetention: nonNegative(),
   }),
@@ -829,7 +948,8 @@ const economySchema = obj<Economy>({
   grantAt: lit('returnOnce'),
   shop: obj<ShopRules>({
     targetSyntax: lit('dotPathWithArrayWildcard'),
-    levelStart: nonNegativeInt(),
+    /** 새 저장의 업그레이드 레벨 (= saveDefault 의 업그레이드 값) — 저장 값이므로 0 이상 안전 정수 */
+    levelStart: nonNegativeSafeInt(),
     costIndex: lit('currentLevel'),
     buyLevelsAtOnce: positiveInt(),
     requireFunds: bool(),
@@ -838,8 +958,11 @@ const economySchema = obj<Economy>({
     applyTo: lit('freshRunCopy'),
     applyBeforeRefill: fixedBool(true, '강화는 런 사본에 먼저 적용되고 그 뒤 fullAtStart 로 자원을 채운다'),
   }),
-  /** 키 집합 = {통화 id} ∪ {업그레이드 id}, 업그레이드 기본 레벨 = shop.levelStart (checkHubRefs) */
-  saveDefault: dict(nonNegative()),
+  /**
+   * 새 저장의 economy 값 — SaveManager 가 0 이상 안전 정수만 받으므로(위반은 생성자 RangeError) 값도 같은 규칙으로 검사한다.
+   * 키 집합 = {통화 id} ∪ {업그레이드 id}, 업그레이드 기본 레벨 = shop.levelStart ≤ maxLevel (checkHubRefs)
+   */
+  saveDefault: dict(nonNegativeSafeInt()),
 });
 
 /** 선택 가능 캐릭터 수: 선택되지 않은 1명이 찻집 지킴이(keeper: unselectedCharacter)가 되고 허브 화면은 2열로 배치된다 */
@@ -936,7 +1059,10 @@ const pulseSkillSchema = obj<TargetPulseSkillDef>(
     retargetEachPulse: bool(),
     missingTarget: lit('skipPulse'),
     areaRadiusPx: nonNegative(),
-    maxHitsPerEnemyPerPulse: fixedNum(1, '펄스는 한 틱의 순간 판정이라 범위 안의 적을 펄스마다 1회씩만 맞힌다'),
+    maxHitsPerEnemyPerPulse: supportedNum(
+      ZERO_OR_ONE,
+      '펄스는 한 틱의 순간 판정이라 범위 안의 적을 펄스마다 1회씩 맞히거나(1) 하나도 맞히지 않는다(0, 연출만) — 2 이상이어도 1회다',
+    ),
     targeting: lit('nearest'),
     hitShape: lit('targetCenteredCircle'),
   },
@@ -998,6 +1124,7 @@ function weaponBaseShape() {
     name: nonEmptyText(),
     rarity: oneOf<Rarity>(RARITIES),
     damage: nonNegative(),
+    /** intervalMs 의 설명용 사본(초당 공격 수) — intervalMs 와 맞는지는 원본에서만 본다 (checkDescriptiveCopies) */
     fireRate: nonNegative(),
     intervalMs: positive(),
     range: positive(),
@@ -1011,33 +1138,15 @@ function weaponBaseShape() {
   };
 }
 
-/** fireRate 허용 오차(초당 공격 수): 소수 둘째 자리 반올림까지 허용 */
-const FIRE_RATE_TOLERANCE = 0.005;
-
-/** fireRate 는 설명용 사본이고 실제 공격 간격은 intervalMs 로만 정해진다 — 둘이 어긋나면 거부한다 */
-function checkFireRate(weapon: WeaponDef, path: string, out: string[]): void {
-  const expected = MS_PER_SECOND / weapon.intervalMs;
-  if (Math.abs(weapon.fireRate - expected) > FIRE_RATE_TOLERANCE) {
-    report(
-      out,
-      joinPath(path, 'fireRate'),
-      `intervalMs(${weapon.intervalMs}) 로 계산한 초당 공격 수 ${roundForMessage(expected)} 와 같아야 합니다 — 공격 간격은 intervalMs 로만 정해진다 (받은 값: ${weapon.fireRate})`,
-    );
-  }
-}
-
-const meleeWeaponSchema = obj<MeleeWeaponDef>(
-  {
-    ...weaponBaseShape(),
-    projectileSpeed: fixedNum(0, '근접 무기는 투사체를 쏘지 않는다'),
-    category: lit('melee'),
-    kind: lit('sector', 'category "melee" 무기는 kind 가 "sector" 여야 합니다'),
-    arcDeg: num({ gt: 0, max: 360 }),
-    activeMs: positive(),
-    maxContactsPerEnemyPerSwing: positiveInt(),
-  },
-  { refine: checkFireRate },
-);
+const meleeWeaponSchema = obj<MeleeWeaponDef>({
+  ...weaponBaseShape(),
+  projectileSpeed: fixedNum(0, '근접 무기는 투사체를 쏘지 않는다'),
+  category: lit('melee'),
+  kind: lit('sector', 'category "melee" 무기는 kind 가 "sector" 여야 합니다'),
+  arcDeg: num({ gt: 0, max: 360 }),
+  activeMs: positive(),
+  maxContactsPerEnemyPerSwing: positiveInt(),
+});
 
 const rangedWeaponSchema = obj<RangedWeaponDef>(
   {
@@ -1055,7 +1164,6 @@ const rangedWeaponSchema = obj<RangedWeaponDef>(
       if (!(weapon.projectileSpeed > 0)) {
         report(out, joinPath(path, 'projectileSpeed'), `원거리 무기는 0보다 커야 합니다 (받은 값: ${weapon.projectileSpeed})`);
       }
-      checkFireRate(weapon, path, out);
     },
   },
 );
@@ -1068,8 +1176,9 @@ const weaponSchema = tagged<WeaponDef, 'category'>('category', { melee: meleeWea
 
 /** 탄 제거(eraseProjectiles)는 투사체(line/fan/radial)만 대상으로 한다 — 돌진·지면 공격의 erasable 고정 이유 */
 const NOT_PROJECTILE_ERASE_REASON = '탄 제거는 투사체(line/fan/radial)에만 적용되고 돌진·지면 공격은 지울 수 없다';
-/** 지면 폭발은 한 틱의 순간 판정이라 범위 안의 대상을 폭발마다 1회만 맞힌다 */
-const GROUND_BLAST_HIT_REASON = '지면 폭발은 한 틱의 순간 판정이라 범위 안의 대상을 폭발마다 1회만 맞힌다';
+/** 지면 폭발은 한 틱의 순간 판정이라 범위 안의 대상을 폭발마다 1회 맞히거나(1) 맞히지 않는다(0, 예고·연출만) */
+const GROUND_BLAST_HIT_REASON =
+  '지면 폭발은 한 틱의 순간 판정이라 범위 안의 대상을 폭발마다 1회 맞히거나(1) 맞히지 않는다(0, 예고·연출만) — 2 이상이어도 1회다';
 
 /**
  * 공격·패턴 한 주기(ms)가 0 이면 같은 틱 안에서 상태 전이 상한까지 공격이 반복된다.
@@ -1112,7 +1221,7 @@ const projectileAttackSchema = obj<ProjectileAttackDef>(
           joinPath(path, 'anglesDeg'),
           unsupportedValue(
             '[0]',
-            'line 공격은 조준 방향으로 한 발만 쏘고 예고선(aimLine)도 그 방향 하나만 그린다 — 여러 갈래는 kind "fan" 을 쓴다',
+            '탄은 fan 과 같이 anglesDeg 항목마다 나가지만 line 의 예고선(aimLine)은 조준 방향 한 줄만 그린다 — 각도 오프셋·여러 갈래는 갈래마다 예고선을 그리는 kind "fan" 을 쓴다',
             `[${attack.anglesDeg.join(', ')}]`,
           ),
         );
@@ -1125,7 +1234,7 @@ const groundAttackSchema = obj<GroundAttackDef>({
   kind: lit('ground'),
   damage: nonNegative(),
   radiusPx: nonNegative(),
-  maxHits: fixedNum(1, GROUND_BLAST_HIT_REASON),
+  maxHits: supportedNum(ZERO_OR_ONE, GROUND_BLAST_HIT_REASON),
   name: nonEmptyText(),
   telegraph: text(),
   erasable: fixedBool(false, NOT_PROJECTILE_ERASE_REASON),
@@ -1249,7 +1358,7 @@ const groundPatternSchema = obj<GroundPatternDef>(
     kind: lit('ground'),
     lockAt: lit('eachWindupStart'),
     damage: nonNegative(),
-    maxHitsPerBlast: fixedNum(1, GROUND_BLAST_HIT_REASON),
+    maxHitsPerBlast: supportedNum(ZERO_OR_ONE, GROUND_BLAST_HIT_REASON),
     gapAfterBlastMs: nonNegative(),
     phase1: groundPhaseSchema,
     phase2: groundPhaseSchema,
@@ -1333,7 +1442,10 @@ const enemyAiSchema = obj<EnemyAIRules>({
 const lootSchema = obj<LootRules>(
   {
     starterLocked: fixedBool(true, '기본 무기는 항상 유지되며 버리거나 바꿀 수 없다'),
-    maxLootWeapons: fixedNum(1, '루팅 무기 슬롯은 1칸만 구현되어 있다'),
+    maxLootWeapons: supportedNum(
+      ZERO_OR_ONE,
+      '루팅 무기 슬롯은 1칸(1)과 슬롯 없음(0, 바닥 무기를 집을 수 없다)만 구현되어 있다 — 2칸 이상은 구현되지 않았다',
+    ),
     manualSwitch: fixedBool(false, '무기 수동 전환은 구현되지 않았다 (MP 가 모자라면 그 공격만 기본 무기로 자동 대체)'),
     insufficientMp: lit('useStarterForThisAttack'),
     mpCostPerAttack: bool(),
@@ -1388,7 +1500,7 @@ const dungeonSchema = obj<DungeonDef>(
     lockExitUntilAllDead: bool(),
     normalRosters: list(list(nonEmptyText(), { min: 1 }), { min: 1 }),
     killAllForClear: fixedBool(true, '전투 방은 항상 모든 적을 쓰러뜨려야 정리된다'),
-    zone: fixedNum(1, '구역 번호는 진행·표시에 쓰이지 않으며 MVP 던전은 1구역 하나뿐이다'),
+    zone: fixedNum(1, '구역 번호를 읽는 코드가 없어(진행·표시 모두) 다른 값은 조용히 무시된다 — MVP 던전은 1구역 하나뿐이다'),
     objective: text(),
     roomNames: obj<Record<RoomKindKey, string>>({
       start: nonEmptyText(),
@@ -1434,9 +1546,10 @@ const upgradeSchema = obj<UpgradeDef>(
     name: nonEmptyText(),
     target: nonEmptyText(),
     mode: lit('add'),
-    maxLevel: nonNegativeInt(),
-    /** 재화는 정수로만 쌓이므로 비용도 0 이상의 정수 */
-    costs: list(nonNegativeInt()),
+    /** 업그레이드 레벨은 저장(economy)에 정수로 기록되므로 상한도 0 이상 안전 정수 */
+    maxLevel: nonNegativeSafeInt(),
+    /** 지갑은 0 이상 안전 정수로만 쌓이므로 비용도 0 이상 안전 정수 (Economy.getNextUpgradeCost 는 그 밖의 비용을 구매 불가로 본다) */
+    costs: list(nonNegativeSafeInt()),
     perLevel: anyNumber(),
     description: text(),
   },
@@ -1567,15 +1680,9 @@ function checkHubRefs(
   const currencyId = stringFieldOf(fieldOf(economy, 'currency'), 'id');
   const levelStart = fieldOf(fieldOf(economy, 'shop'), 'levelStart');
   checkSaveDefaultKeys(saveDefault, currencyId, upgrades, out);
-  if (currencyId !== null) {
-    if (!Object.hasOwn(saveDefault, currencyId)) {
-      report(out, 'hub.economy.saveDefault', `통화 id ${quote(currencyId)} 키가 없습니다`);
-    } else {
-      const amount = saveDefault[currencyId];
-      if (typeof amount === 'number' && !Number.isInteger(amount)) {
-        report(out, `hub.economy.saveDefault.${currencyId}`, `통화 기본값은 정수여야 합니다 (받은 값: ${amount})`);
-      }
-    }
+  // 값 형식(0 이상 안전 정수)은 구조 검사(dict(nonNegativeSafeInt()))가 보고하므로 여기서는 키와 레벨 규칙만 본다
+  if (currencyId !== null && !Object.hasOwn(saveDefault, currencyId)) {
+    report(out, 'hub.economy.saveDefault', `통화 id ${quote(currencyId)} 키가 없습니다`);
   }
   upgrades.forEach((upgrade, index) => {
     const id = stringFieldOf(upgrade, 'id');
@@ -1589,11 +1696,12 @@ function checkHubRefs(
       return;
     }
     const level = saveDefault[id];
-    if (typeof level !== 'number') return;
+    // 0 이상 안전 정수가 아닌 레벨은 구조 검사가 보고한다
+    if (!isNonNegativeSafeInteger(level)) return;
     const maxLevel = fieldOf(upgrade, 'maxLevel');
-    if (typeof maxLevel === 'number' && (!Number.isInteger(level) || level > maxLevel)) {
-      report(out, `hub.economy.saveDefault.${id}`, `0..maxLevel(${maxLevel}) 범위의 정수여야 합니다 (받은 값: ${level})`);
-    } else if (typeof levelStart === 'number' && level !== levelStart) {
+    if (typeof maxLevel === 'number' && level > maxLevel) {
+      report(out, `hub.economy.saveDefault.${id}`, `0..maxLevel(${maxLevel}) 범위여야 합니다 (받은 값: ${level})`);
+    } else if (isNonNegativeSafeInteger(levelStart) && level !== levelStart) {
       // 새 저장은 saveDefault 로 시작하므로, 두 값이 다르면 "처음 레벨" 규칙이 둘로 갈린다
       report(
         out,
@@ -1760,6 +1868,61 @@ function checkPositions(root: unknown, out: string[]): void {
   checkPoint(fieldOf(fieldOf(root, 'boss'), 'spawnPx'), 'boss.spawnPx');
 }
 
+/** 값이 0 이상 안전 정수인 필드 (아니면 null — 구조 검사가 보고한다) */
+function safeIntFieldOf(value: unknown, key: string): number | null {
+  const field = fieldOf(value, key);
+  return isNonNegativeSafeInteger(field) ? field : null;
+}
+
+/** 일반 방 rooms 개의 적 수 합 — 일반 방 i 의 로스터는 normalRosters[i % 로스터 수] (DungeonPlanner.rosterFor 와 같은 규칙) */
+function normalRoomEnemyCount(rosterSizes: readonly number[], rooms: number): number {
+  if (rosterSizes.length === 0) return 0;
+  const remainder = rooms % rosterSizes.length;
+  const cycles = (rooms - remainder) / rosterSizes.length;
+  return cycles * sumOf(rosterSizes) + sumOf(rosterSizes.slice(0, remainder));
+}
+
+/**
+ * 한 런에서 쌓일 수 있는 조각 수(shardsEarned)의 상한이 안전 정수 이하인지 본다.
+ * 시뮬레이션은 보상 금액을 런 동안 그대로 더하고(start 로 시작, 보물 방 treasure, 전투 방 정리 normalClear/bossClear,
+ * 적·보스 처치 perKill), 정산(GameSession.finishRun)은 런 결과를 0 이상 안전 정수로 정규화하면서 안전 정수를 넘는 값은
+ * 0 으로 버린다 — 금액마다 안전 정수여도 누계가 넘으면 많이 벌수록 한 조각도 받지 못한다.
+ * 상한 = start + treasure × 보물 방 수 + bossClear × 보스 방 수 + normalClear × n + perKill × (일반 방 n개의 적 수 + 보스 방 수).
+ * n 은 가중치와 관계없이 normalCountOptions 의 최댓값이고, 일반 방은 order 토큰과 관계없이 n개 모두 있다고 크게 어림한다.
+ * 보물·보스 방 수는 dungeon.order 의 토큰 수다. 구조가 망가진 값이 있으면 건너뛴다 (구조 검사가 보고).
+ * 강화 적용 사본에도 실행되므로 보상 금액을 올리는 강화의 최대 레벨도 이 상한으로 확인된다.
+ */
+function checkRunRewardLimit(root: unknown, out: string[]): void {
+  const reward = fieldOf(fieldOf(fieldOf(root, 'hub'), 'economy'), 'reward');
+  const start = safeIntFieldOf(reward, 'start');
+  const treasure = safeIntFieldOf(reward, 'treasure');
+  const normalClear = safeIntFieldOf(reward, 'normalClear');
+  const bossClear = safeIntFieldOf(reward, 'bossClear');
+  const perKill = safeIntFieldOf(reward, 'perKill');
+  if (start === null || treasure === null || normalClear === null || bossClear === null || perKill === null) return;
+
+  const dungeon = fieldOf(root, 'dungeon');
+  const counts = elementsOf(fieldOf(dungeon, 'normalCountOptions'));
+  if (counts.length === 0 || !counts.every(isNonNegativeSafeInteger)) return;
+  const order = elementsOf(fieldOf(dungeon, 'order'));
+  const treasureRooms = order.filter((token) => token === 'treasure').length;
+  const bossRooms = order.filter((token) => token === 'boss').length;
+  const normalRooms = Math.max(...counts);
+  const rosterSizes = elementsOf(fieldOf(dungeon, 'normalRosters')).map((roster) => elementsOf(roster).length);
+  const kills = normalRoomEnemyCount(rosterSizes, normalRooms) + bossRooms;
+
+  // 모든 항이 0 이상 정수라 참값이 안전 정수 이하면 부동소수 계산도 정확하고, 넘으면 결과도 상한을 넘는다
+  const total = start + treasure * treasureRooms + bossClear * bossRooms + normalClear * normalRooms + perKill * kills;
+  if (total <= Number.MAX_SAFE_INTEGER) return;
+  report(
+    out,
+    'hub.economy.reward',
+    `한 런에서 쌓일 수 있는 조각 수가 안전 정수 상한(${SAFE_INTEGER_LIMIT_TEXT})을 넘습니다 — 정산은 안전 정수를 넘는 런 결과를 0 으로 버린다 ` +
+      `(상한 어림: start ${start} + treasure ${treasure} × 보물 방 ${treasureRooms} + bossClear ${bossClear} × 보스 방 ${bossRooms} + ` +
+      `normalClear ${normalClear} × 일반 방 ${normalRooms} + perKill ${perKill} × 처치 ${kills} = ${total})`,
+  );
+}
+
 function checkCrossReferences(root: unknown, out: string[]): void {
   if (!isRecord(root)) return;
   const characters = elementsOf(root.characters);
@@ -1778,6 +1941,7 @@ function checkCrossReferences(root: unknown, out: string[]): void {
   checkUpgradeTargets(root, upgrades, out);
   checkDialogueRefs(root.dialogues, characterIds, out);
   checkPositions(root, out);
+  checkRunRewardLimit(root, out);
 }
 
 /** 구조 검사 + 교차 참조 검사 (강화 적용 사본도 이 검사로 다시 확인한다) */
@@ -1786,15 +1950,42 @@ function checkStructure(raw: unknown, out: string[]): void {
   checkCrossReferences(raw, out);
 }
 
+/** fireRate 허용 오차(초당 공격 수): 소수 둘째 자리 반올림까지 허용 */
+const FIRE_RATE_TOLERANCE = 0.005;
+
+/**
+ * 원본 전용 검사 — 런타임이 읽지 않는 설명용 사본이 실제 값과 맞는지 본다.
+ * weapons[].fireRate 는 intervalMs 의 설명용 사본(초당 공격 수 = 1000 / intervalMs)이고 공격 간격은 intervalMs 로만 정해진다.
+ * 업그레이드(mode add)는 실제 값(intervalMs)만 바꾸고 사본은 그대로 두므로 강화 적용 사본에는 이 검사를 하지 않는다
+ * (강화로 바뀐 공격 간격은 fireRate 에 반영되지 않는다 — 1000 / intervalMs 는 레벨에 선형이 아니어서 fireRate 강화로 맞출 수도 없다).
+ * 구조 검사가 거부할 값(0 이하 intervalMs, 음수·비숫자 fireRate)은 건너뛴다.
+ */
+function checkDescriptiveCopies(root: unknown, out: string[]): void {
+  elementsOf(fieldOf(root, 'weapons')).forEach((weapon, index) => {
+    const intervalMs = fieldOf(weapon, 'intervalMs');
+    const fireRate = fieldOf(weapon, 'fireRate');
+    if (typeof intervalMs !== 'number' || !Number.isFinite(intervalMs) || !(intervalMs > 0)) return;
+    if (typeof fireRate !== 'number' || !Number.isFinite(fireRate) || fireRate < 0) return;
+    const expected = MS_PER_SECOND / intervalMs;
+    if (Math.abs(fireRate - expected) <= FIRE_RATE_TOLERANCE) return;
+    report(
+      out,
+      `${indexPath('weapons', index, weapon)}.fireRate`,
+      `intervalMs(${intervalMs}) 로 계산한 초당 공격 수 ${roundForMessage(expected)} 와 같아야 합니다 — 공격 간격은 intervalMs 로만 정해진다 (받은 값: ${fireRate})`,
+    );
+  });
+}
+
 /** 사본 검사 문제에 어떤 업그레이드 조합을 적용한 사본인지 덧붙인다 */
 function reportCopyProblems(label: string, problems: readonly string[], out: string[]): void {
   for (const problem of problems) out.push(`${label} ${problem}`);
 }
 
 /**
- * 강화 적용 사본 검사 — 구조·교차 검사를 모두 통과한 데이터에만 실행한다.
+ * 강화 적용 사본 검사 — 구조·교차·원본 전용 검사를 모두 통과한 데이터에만 실행한다.
  * 런 시작과 같은 buildRunData 로 업그레이드를 적용한 사본을 checkStructure 로 다시 검사해,
- * 강화 때문에 범위를 벗어나는 값(예: 음수 shieldDelayMs, 0 이하 HP)을 부팅 시점에 잡는다.
+ * 강화 때문에 범위를 벗어나는 값(예: 음수 shieldDelayMs, 0 이하 HP·intervalMs, 소수 보상 금액)을 부팅 시점에 잡는다.
+ * 설명용 사본 검사(checkDescriptiveCopies)는 하지 않는다 — 강화는 실제 값만 바꾼다.
  * 1) 업그레이드마다 단독으로 Lv 1..maxLevel (다른 업그레이드는 Lv 0) — 업그레이드별로 처음 실패한 레벨만 보고
  * 2) 단독 사본이 모두 통과하면, 모든 업그레이드를 maxLevel 로 함께 적용한 사본
  * mode 가 add 뿐이라 각 값은 레벨에 선형이다. 같은 값을 여러 업그레이드가 반대 부호로 바꾸는 중간 조합은 따로 확인하지 않는다.
@@ -1827,13 +2018,14 @@ function checkUpgradedRunCopies(data: GameData, out: string[]): void {
 
 /**
  * 게임 데이터 전체를 검사해 문제 목록을 반환한다 (빈 배열 = 정상). 어떤 입력에도 예외를 던지지 않는다.
- * 구조(필수 키/알 수 없는 키/타입/리터럴/범위/지원 값) + 교차 참조를 검사하고,
- * 둘 다 통과하면 강화 적용 사본(checkUpgradedRunCopies)까지 검사한다.
+ * 구조(필수 키/알 수 없는 키/타입/리터럴/범위/지원 값) + 교차 참조 + 원본 전용(설명용 사본)을 검사하고,
+ * 모두 통과하면 강화 적용 사본(checkUpgradedRunCopies)까지 검사한다.
  */
 export function validateGameData(raw: unknown): string[] {
   const problems: string[] = [];
   try {
     checkStructure(raw, problems);
+    checkDescriptiveCopies(raw, problems);
     // 구조가 통과했으므로 raw 는 GameData 형태다
     if (problems.length === 0) checkUpgradedRunCopies(raw as GameData, problems);
   } catch (error) {

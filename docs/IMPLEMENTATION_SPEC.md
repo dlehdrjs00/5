@@ -12,6 +12,7 @@
 4. TypeScript `strict` + `noUnusedLocals/Parameters`. `any` 금지(불가피하면 `unknown` + 좁히기). 주석은 **한글**.
 5. 생략/`// TODO` 금지. 모든 파일은 즉시 실행 가능해야 한다.
 6. import 경로는 상대 경로 (`../types/gameData` 등). JSON import: `import raw from '../data/sunshower_mvp.json'`.
+7. `src/sim/testSupport.ts` 는 **테스트 전용**이다(시나리오 구성을 위해 RunSimulation 내부 상태를 직접 조작). 게임 코드(`src/` 의 다른 파일)는 어떤 형태로도 참조하지 않는다 — 자동 조종 입력은 `src/sim/autopilot.ts` 를 직접 import 한다(testSupport 의 `autopilotInput` 재수출은 기존 테스트 호환용). `src/` 의 코드 파일은 `.ts` 만 쓰고, 대상을 정적으로 알 수 없는 동적 import(문자열 리터럴이 아닌 `import()`·`require()` 인자, `import.meta.glob`)는 쓰지 않는다. `tests/contracts.imports.test.ts` 가 강제한다.
 
 ## 1. 디렉토리 & 파일 소유권
 
@@ -25,22 +26,27 @@ src/config/layout.ts                                     (계약)
 src/core/Rng.ts                                          (계약)
 src/sim/simTypes.ts, geometry.ts, time.ts                (계약)
 src/sim/DungeonPlanner.ts, RunSimulation.ts, ...         (sim)  — 내부 분할은 sim 담당 재량
+src/sim/autopilot.ts                                     (sim)  — 디버그 자동 조종 입력 (DungeonScene 이 직접 import)
+src/sim/testSupport.ts                                   (sim)  — 테스트 전용 (§0-7)
 src/systems/DataManager.ts, SaveManager.ts, UpgradeApplier.ts, Economy.ts,
             DialogueManager.ts, GameSession.ts           (data)
-src/systems/AssetManifest.ts, AssetLoader.ts,
-            PlaceholderTextureFactory.ts, TextureBridge.ts (assets)
+src/systems/AssetManifest.ts, AssetLoader.ts, PlaceholderTextureFactory.ts,
+            placeholderArt.ts, TextureBridge.ts          (assets)
 src/systems/textureKeys.ts                               (계약)
 src/systems/InputManager.ts                              (render)
+src/systems/hubKeys.ts                                   (integration) — 허브 키 배치 순수 모듈 (DataManager 검증도 import)
 src/systems/DebugBridge.ts                               (integration)
 src/render/DungeonRenderer.ts, HubBackdrop.ts, ...       (render) — 내부 분할 재량
+src/render/renderMath.ts                                 (render) — 배치·깜박임·배율 순수 계산 (§5)
 src/ui/uiTypes.ts                                        (계약)
 src/ui/UIRoot.ts, ui.css, fonts.ts, strings.ts, dom.ts,
        DialogueBox.ts, PortraitFrame.ts, HubView.ts, HudView.ts,
        Toasts.ts, CutIn.ts, ResultOverlay.ts             (ui)
 src/scenes/sceneKeys.ts                                  (계약)
 src/scenes/BootScene.ts                                  (assets)
-src/scenes/HubScene.ts, DungeonScene.ts, viewModels.ts   (integration)
-tests/*.test.ts                                          (각 담당: data.*, sim.*)
+src/scenes/HubScene.ts, DungeonScene.ts, sceneData.ts,
+           hubViewModel.ts, dungeonViewModel.ts          (integration) — 뷰모델은 Phaser·DOM 없는 순수 함수 (§7)
+tests/*.test.ts                                          (각 담당 — 목록은 §8)
 ```
 
 ## 2. 시뮬레이션 규칙 해석 (sim 담당 필독)
@@ -105,11 +111,11 @@ tests/*.test.ts                                          (각 담당: data.*, si
 7. **원거리(projectile)**: `shots[]` 마다 투사체 생성. 방향 = 조준각 + `angleDeg`, 원점 = 몸 중심 + 조준 방향의 수직(시계방향 90°, 즉 (−dirY, dirX)) × `lateralPx`.
    반지름 = `rules.attacks.projectileRadiusPx`, 속도 = `projectileSpeed`, 최대 사거리 = `weapon.range`, `maxTargets = maxTargetsPerShot`.
 8. 플레이어 투사체 적중(같은 `basic` 단계, 막 생성된 탄은 prev=현재 위치): 스윕 판정 `segmentCircleFirstContact(prev, cur, 적중심, 적r+탄r)`. 접촉 t 오름차순(동률 spawnIndex) 으로 `hitUids` 에 없는 적 처리.
-   - `impactRadiusPx > 0`: 접촉점(prev + t·(cur−prev))에서 폭발 — 중심거리 `<= impactRadius + 적r` 인 모든 적에게 1회 피해(source 'impact'). `impactReplacesDirect:true` 면 직격 대상도 폭발 피해만. false 면 직격 대상은 직격 피해, 폭발은 나머지 적. `impact` 이벤트.
+   - `impactRadiusPx > 0`: 접촉점(prev + t·(cur−prev))에서 폭발 — 중심거리 `<= impactRadiusPx + 적r` 인 모든 적에게 1회 피해(source 'impact'). `impactReplacesDirect:true` 면 직격 대상도 폭발 피해만. false 면 직격 대상은 직격 피해, 폭발은 나머지 적. `impact` 이벤트.
    - 아니면 직격 피해 `hitsPerContact × damage` (source 'projectile').
    - `hitUids.length >= maxTargets` → 종료(targetCap). 서로 다른 적만 카운트.
-   - 벽(`circleTouchesWall`)·사거리(누적 이동 >= maxRange) 종료는 PRE 이동에서 endPending 으로 표시되며, 그 틱의 적중 판정 후 제거.
-   - 이동은 남은 사거리를 넘지 않게 `min(step, maxRange − traveled)`.
+   - 벽(`circleTouchesWall`)·사거리(누적 이동 `traveledPx` >= `maxRangePx`) 종료는 PRE 이동에서 endPending 으로 표시되며, 그 틱의 적중 판정 후 제거.
+   - 이동은 남은 사거리를 넘지 않게 `min(step, maxRangePx − traveledPx)`.
 
 ### 2.7 스킬 (`skill` 단계)
 - 시전은 **엣지 입력**(`skillPressed`). 조건: `tick >= skillReadyTick` && `mp >= mpCost` && 활성 스킬 없음. 실패 시 `skillRejected`.
@@ -120,7 +126,7 @@ tests/*.test.ts                                          (각 담당: data.*, si
 **petal_step (type: dash)**
 - 방향 `aimOrder`: `move`(이번 틱 이동 입력이 있으면 그 방향) → `nearest`(`findTarget(player, targetRangePx)` 대상 방향, 영벡터면 건너뜀) → `facing`.
 - `cancelActiveSwing` → swing 즉시 제거. 무적: `invulnEndTick = max(invulnEndTick, tick + msToTicksCeil(invulnerableFromCastMs))`. facing = 대시 방향.
-- 활성: `endTick = tick + msToTicksCeil(duration)`. 매 활성 틱: `step = min(speedPxS/tickHz, maxTravel − traveled)` (`skillRange.dash = travelDistance` → `maxTravel = skill.range`) 이동 후 클램프.
+- 활성: `endTick = tick + msToTicksCeil(duration)`. 매 활성 틱: `step = min(speedPxS/tickHz, maxTravelPx − traveledPx)` (`skillRange.dash = travelDistance` → `maxTravelPx = skill.range`) 이동 후 클램프.
   이번 틱 구간 `[from, to]` 로 스윕 판정: `pointSegmentDistance(적중심, from, to) <= hitRadiusPx + 적r` → 적당 최대 `maxHitsPerEnemy` 회 피해 `damage`(source 'dash').
 - 종료(`stopAt: wallOrDuration`): 벽에 막힘(클램프 발생) / 이동거리 도달 / `tick+1 >= endTick` → `finished=true`, 그 틱의 `eraseProjectiles` 까지 구간 유지 후 POST 에서 제거 + `dashEnded`.
 - 이동 잠금(`locksMovement`), 기본공격 잠금(`locksBasic`).
@@ -130,6 +136,7 @@ tests/*.test.ts                                          (각 담당: data.*, si
 - 펄스 i 는 `elapsedMs(startTick) >= pulseTimesMs[i]` 인 첫 틱에 발동(0ms 는 시전 틱).
 - `retargetEachPulse` → 펄스마다 현재 플레이어 위치에서 다시 `findTarget(range)`; 없으면 `skipPulse`(`pulseSkipped`).
 - 범위: 대상 중심 원(`areaRadiusPx`) — 중심거리 `<= areaRadiusPx + 적r` 인 모든 적에게 펄스당 1회 `damage`(source 'pulse'). `pulse` 이벤트.
+  - 위는 `maxHitsPerEnemyPerPulse` = 1 일 때다. 0 이면 대상 탐색·`pulse` 이벤트(`hitCount` 0)·연출만 있고 피해는 없다(`src/sim/player.ts` `firePulse` 의 `maxHitsPerEnemyPerPulse > 0`). 값은 0 또는 1 만 허용된다(§3.1).
 - 스킬 상태는 `duration`(2000ms) 동안 유지(연출용), 그 뒤 제거. 이동/기본공격 잠금 없음.
 
 ### 2.8 탄 제거 (`eraseProjectiles` 단계)
@@ -151,6 +158,7 @@ tests/*.test.ts                                          (각 담당: data.*, si
 - 일반 방 루팅: `rollsPerRoom` 회 `rng.chance(normalDropChance)` → `normalPool` 가중 추첨 → `defaultFloorPositionPx` 에 바닥 아이템(여러 개면 x 를 24px 씩 벌림) → `lootDropped`.
   `allowDuplicates:false` 일 때만 현재 장착 무기/기본 무기를 풀에서 제외.
 - 보스 방: `outcome = hub.dialoguePolicy.returnOutcomeByEvent.bossDefeated` → `runEnded`.
+- 해석(동작 노트): 정리 틱에는 `damagePlayer`·`recoverIfAlive` 를 건너뛰고(§2.3), 정리 뒤 남은 탄은 피해를 주지 않는다(`room.phase ≠ combat`). `clearRoomCancels` 의 `telegraphs` 는 POST 텔레그래프 재구성(§2.17) 때문에 관찰되는 효과가 없고, `scheduledEffects` 는 `skills` 가 목록에 없을 때만(남은 펄스 예약) 관찰된다.
 
 ### 2.11 플레이어 피해 (`damagePlayer`)
 - 전투 중 & 생존 시에만. 후보 수집:
@@ -185,7 +193,8 @@ tests/*.test.ts                                          (각 담당: data.*, si
 
 ### 2.14 바닥 아이템 장착
 - 사거리: 플레이어 중심 ↔ 아이템 거리 `<= loot.interactRangePx`, 가장 가까운 것.
-- `equipOnInteract` → `lootWeaponId = item.weaponId`, 기존 루팅 무기는 파괴(`replaceDestroysOld`, 바닥에 떨구지 않음). `maxLootWeapons=1`, 기본 무기 고정(`starterLocked`), 수동 교체 없음. `lootEquipped` 이벤트.
+- `equipOnInteract` → `lootWeaponId = item.weaponId`, 기존 루팅 무기는 파괴(`replaceDestroysOld`, 바닥에 떨구지 않음). 기본 무기 고정(`starterLocked`), 수동 교체 없음. `lootEquipped` 이벤트.
+- `maxLootWeapons` 는 0 또는 1 이다(§3.1). 1 = 루팅 무기 슬롯 1칸(위 동작). 0(또는 `equipOnInteract` false)이면 `src/sim/rooms.ts` 의 `nearestFloorItem` 이 바닥 무기를 돌려주지 않아 `getInteraction` 에 줍기 안내가 없고, 상호작용으로 장착되지 않으며, 문 상호작용을 막지 않는다. 드롭은 드롭 확률대로 일어나고 HUD 루팅 슬롯은 비어 있다.
 
 ### 2.15 일반 적 AI (`dungeon.enemyAI`)
 상태: grace → move → windup → (charge) → recovery → move …
@@ -199,7 +208,8 @@ tests/*.test.ts                                          (각 담당: data.*, si
 - 선딜 종료(`elapsed >= windupMs`) 시 공격 실행 + `enemyAttack` 이벤트:
   - charge: 상태 'charge', 고정 방향으로 `speedPxS` 이동, `durationMs` 동안. 매 틱 이동 구간 vs 플레이어 원 스윕(`hitRadiusPx + playerR`) → `chargeHits < maxHits` 면 대기 피격 등록(+1). 벽에 막히면 즉시 recovery(`wallStop`), 시간 종료 시 recovery. `chargeEnded`.
   - line/fan: 고정 방향 + `anglesDeg[]` 마다 적 탄 생성(반지름 projectileRadiusPx, `speedPxS`, `rangePx`, `damage`, `erasable`, attackKind=kind, color=enemy.color) → recovery.
-  - ground: 고정 위치에서 폭발 — 중심거리 `<= radiusPx + playerR` 면 대기 피격(maxHits 1) + `groundBlast` 이벤트 → recovery.
+  - ground: 고정 위치에서 폭발 — 중심거리 `<= radiusPx + playerR` 면 대기 피격(`maxHits` 1) + `groundBlast` 이벤트 → recovery.
+    `maxHits` 는 0 또는 1 이다(§3.1). 0 이면 피격 등록 없이 예고·폭발 연출과 `groundBlast` 이벤트만 있다(`src/sim/enemyAI.ts` `groundBlast` 의 `maxHits > 0`).
 - recovery: 정지(`freezeOnRecovery`), `recoveryMs` 후 move (같은 틱에 move 로직 평가).
 - 시각용 facingDeg: move 중 플레이어 방향, windup/charge 중 고정 방향.
 
@@ -211,6 +221,7 @@ tests/*.test.ts                                          (각 담당: data.*, si
   마지막 볼리 발사 틱에 recovery 시작(`recoveryAfter: lastVolley`).
 - **current_rush (charge)**: windup 시작 시 방향 고정(`lockAt: windupStart`) → active: `speedPxS` 로 `durationMs` 돌진, 스윕 판정 `hitRadiusPx + playerR`, `maxHits`, 벽 정지 → recovery.
 - **sky_bloom (ground)**: 폭발 k 마다 windup 시작 시 플레이어 위치 고정(`lockAt: eachWindupStart`) → `windupPerBlastMs` 후 폭발(`radiusPx`, `maxHitsPerBlast`) → `gapAfterBlastMs`(0 이면 같은 틱) 후 다음 windup … `blasts` 회 후 recovery.
+  폭발은 일반 적 ground 와 같은 `groundBlast` 로 처리하므로 `maxHitsPerBlast` 도 0 또는 1 이고, 0 이면 연출과 이벤트만 있고 피해는 없다.
 - recovery(`recoveryMs`) 종료 → 다음 패턴(`repeatCycle` → 순환), 같은 틱에 시작.
 - 텔레그래프는 windup 단계에서만 생성(2.17).
 
@@ -225,7 +236,7 @@ tests/*.test.ts                                          (각 담당: data.*, si
 `progress = clamp(elapsed / windup, 0, 1)`, `color` = 적 color 또는 패턴 vfxColor.
 
 ### 2.18 런 종료
-- 승리/패배 후 `step()` 은 no-op. 씬이 결과 화면 → 허브 복귀.
+- 승리/패배 후 `step()` 은 no-op. 씬은 `runEnded` 를 받는 즉시 `GameSession.finishRun` 으로 결과를 저장(`hub.pendingReturn`)에 기록하고, 결과 화면 → 확인 시 허브 복귀(정산은 허브가 1회) — §7.
 
 ### 2.19 RunSimulation 공개 API (`src/sim/RunSimulation.ts`)
 ```ts
@@ -247,50 +258,99 @@ export function planDungeon(data: GameData, rng: Rng, seed: number): DungeonPlan
 
 ```ts
 // src/systems/DataManager.ts
-export class DataError extends Error {}
+export class DataError extends Error { readonly problems: readonly string[]; constructor(message: string, problems?: readonly string[]) }
+export function formatDataProblems(problems: readonly string[]): string;
 export function validateGameData(raw: unknown): string[];   // 문제 목록(빈 배열 = 정상). 교차참조·강화 적용 사본까지 검사 (§3.1)
+export function deepFreeze<T>(value: T): T;
 export class DataManager {
-  static get(): DataManager;            // JSON import 로 1회 생성(검증 실패 시 DataError)
-  constructor(raw: unknown);            // 검증 → deep freeze
+  static get(): DataManager;            // JSON import 로 1회 생성(검증 실패 시 console.error + DataError)
+  constructor(source: unknown);         // 검증 → 깊은 복사 → deep freeze
   readonly data: Readonly<GameData>;
   get rules(): Rules;
-  getCharacter(id: string): CharacterDef; findCharacter(id: string): CharacterDef | undefined;
+  getCharacter(id: string): CharacterDef; findCharacter(id: string): CharacterDef | undefined; getSelectableCharacters(): CharacterDef[];
   getWeapon(id: string): WeaponDef; findWeapon(id: string): WeaponDef | undefined;
-  getEnemy(id: string): EnemyDef; getUpgrade(id: string): UpgradeDef; getBossPattern(id: string): BossPatternDef;
+  getEnemy(id: string): EnemyDef; findEnemy(id: string): EnemyDef | undefined;
+  getUpgrade(id: string): UpgradeDef; findUpgrade(id: string): UpgradeDef | undefined;
+  getBossPattern(id: string): BossPatternDef; findBossPattern(id: string): BossPatternDef | undefined;
   createRunCopy(): GameData;            // structuredClone (applyTo: freshRunCopy)
 }
 // src/systems/SaveManager.ts
 export interface StorageLike { getItem(k: string): string | null; setItem(k: string, v: string): void; removeItem(k: string): void }
-export interface HubProgress { lastKeeperId: string | null; lastSelectedId: string | null; dialogueCursors: Record<string, number>; hubLineCursors: Record<string, number> }
+export interface SavedRunResult { outcome: string; characterId: string; keeperId: string | null; shardsEarned: number; roomsCleared: number; roomsTotal: number }
+export interface HubProgress { lastKeeperId: string | null; lastSelectedId: string | null; dialogueCursors: Record<string, number>; hubLineCursors: Record<string, number>;
+  pendingReturn: SavedRunResult | null }                    // 정산을 기다리는 런 결과 (없으면 null)
 export interface SaveData { version: 1; economy: Record<string, number>; hub: HubProgress }
+export interface SaveChange { economy?: Readonly<Record<string, number>>; hub?: Partial<HubProgress> }
+export interface SaveTransaction<T> { value: T; change?: SaveChange | null }
+export interface StorageChangeEventLike { readonly key: string | null }
+export interface StorageEventSource {          // window 와 호환 (테스트는 가짜 대상을 주입)
+  addEventListener(type: 'storage', listener: (event: StorageChangeEventLike) => void): void;
+  removeEventListener(type: 'storage', listener: (event: StorageChangeEventLike) => void): void;
+}
+export interface SaveManagerOptions {
+  saveDefault: Record<string, number>; storageKey: string;
+  storage?: StorageLike | null;                  // 생략 → globalThis.localStorage, null → 메모리 저장소
+  storageEvents?: StorageEventSource | null;     // 생략 → localStorage 를 쓰고 window 가 있으면 window, null → 구독 안 함
+}
+export type SaveStorageKind = 'injected' | 'localStorage' | 'memory';
+export const SAVE_FORMAT_VERSION = 1;
+export const SAVE_BACKUP_SUFFIX = '.backup';
 export function saveKeyFor(metaId: string): string;          // `${metaId}.save.v1`
+export function backupKeyFor(storageKey: string): string;    // `${storageKey}.backup`
+export class MemoryStorage implements StorageLike { clear(): void; get size(): number }
 export class SaveManager {
-  constructor(opts: { saveDefault: Record<string, number>; storageKey: string; storage?: StorageLike | null });
-  get data(): SaveData; load(): SaveData; save(): void; reset(): SaveData;
+  constructor(opts: SaveManagerOptions);         // saveDefault 가 0 이상 안전 정수가 아니거나 예약 키면 RangeError
+  readonly storageKey: string; readonly storageKind: SaveStorageKind;
+  get data(): SaveData;                          // 동결된 스냅샷 (변경은 메서드로만)
+  get loadIssues(): readonly string[]; get saveDefault(): Readonly<Record<string, number>>;
+  get canPersist(): boolean;                     // 메모리 저장소이거나 마지막 쓰기·지우기가 실패했으면 false
+  get lastWriteFailed(): boolean;                // 다음 쓰기가 성공하면 false 로 돌아온다
+  get backupKey(): string | null;                // 이번 세션에 손상 원본을 백업한 키
+  load(): SaveData; save(): void; reset(): SaveData;
   getNumber(key: string): number; setNumber(key: string, v: number): void; addNumber(key: string, d: number): number;
-  updateHub(patch: Partial<HubProgress>): void;
+  updateEconomy(patch: Readonly<Record<string, number>>): void;
+  updateHub(patch: Partial<HubProgress>): void;  // 커서 레코드는 주어진 키만 병합
+  transact<T>(recipe: (current: SaveData) => SaveTransaction<T>): T;   // 최신 원문 기준 읽기-수정-쓰기 (setItem 1회)
+  onExternalChange(listener: () => void): () => void;                   // 다른 탭 변경 알림, 반환 = 해제 함수
+  dispose(): void;                               // storage 이벤트 구독 해제 (여러 번 불러도 안전)
 }
 // src/systems/UpgradeApplier.ts
 export interface PathMatch { parent: Record<string, unknown> | unknown[]; key: string | number; value: unknown; path: string }
+export interface AppliedUpgradeChange { upgradeId: string; path: string; before: number; after: number }
+export const PATH_SEPARATOR = '.'; export const PATH_WILDCARD = '*';
 export function resolvePath(root: unknown, path: string): PathMatch[];   // '*' = 배열 전 원소(객체면 전 값)
 export function clampUpgradeLevel(upgrade: UpgradeDef, level: number): number;
-export function applyUpgrades(runCopy: GameData, levels: Record<string, number>): Array<{ upgradeId: string; path: string; before: number; after: number }>;
+export function upgradeBonusAt(upgrade: UpgradeDef, level: number): number;
+export function applyUpgrades(runCopy: GameData, levels: Record<string, number>): AppliedUpgradeChange[];
 export function buildRunData(base: Readonly<GameData>, levels: Record<string, number>): GameData; // 깊은 복사 + 적용
 // src/systems/Economy.ts
 export type BuyFailReason = 'unknownUpgrade' | 'maxLevel' | 'insufficientFunds' | 'noCost';
 export type BuyResult = { ok: true; upgradeId: string; newLevel: number; cost: number; walletAfter: number } | { ok: false; upgradeId: string; reason: BuyFailReason };
 export function getCurrencyId(data: Readonly<GameData>): string;
-export function getNextUpgradeCost(upgrade: UpgradeDef, level: number): number | null;
-export function tryBuyUpgrade(data: Readonly<GameData>, save: SaveManager, upgradeId: string): BuyResult;
+export function getWallet(data: Readonly<GameData>, save: SaveManager): number;
+export function findUpgradeDef(data: Readonly<GameData>, upgradeId: string): UpgradeDef | undefined;
+export function getUpgradeLevel(data: Readonly<GameData>, save: SaveManager, upgrade: UpgradeDef): number;
+export function getUpgradeLevels(data: Readonly<GameData>, save: SaveManager): Record<string, number>;
+export function getNextUpgradeCost(upgrade: UpgradeDef, level: number): number | null;   // 최대 레벨이거나 비용이 0 이상 안전 정수가 아니면 null
+export function evaluatePurchase(data: Readonly<GameData>, save: SaveManager, upgradeId: string): BuyResult;   // 저장 불변 (UI 표시용)
+export function tryBuyUpgrade(data: Readonly<GameData>, save: SaveManager, upgradeId: string): BuyResult;      // save.transact 안에서 평가·기록
+export function isReturnOutcome(value: unknown): value is ReturnOutcome;
+export function getRetention(data: Readonly<GameData>, outcome: ReturnOutcome): number;
 export function computeReturnGrant(data: Readonly<GameData>, shardsEarned: number, outcome: ReturnOutcome): number; // floor(shards × retention)
 // src/systems/DialogueManager.ts
 export interface DialogueContext { selectedCharacterId: string | null; outcome: ReturnOutcome | null }
+export interface PickedDialogue { category: DialogueCategory; entry: DialogueEntry }
+export function linesOf(picked: readonly PickedDialogue[]): DialogueLine[];
 export class DialogueManager {
   constructor(data: Readonly<GameData>, save: SaveManager);
+  get policy(): DialoguePolicy; get skipAllowed(): boolean;
   matches(entry: DialogueEntry, ctx: DialogueContext): boolean;
   pick(category: DialogueCategory, ctx: DialogueContext): DialogueEntry | null;   // 커서 진행+저장
   peek(category: DialogueCategory, ctx: DialogueContext): DialogueEntry | null;   // 커서 불변
-  nextHubLine(characterId: string): DialogueLine | null;                          // cyclePerCharacter
+  getCursor(category: DialogueCategory): number;
+  pickHubArrival(ctx: DialogueContext): PickedDialogue[];                         // returnReplacesHubEnter 반영
+  nextHubLine(characterId: string): DialogueLine | null;                          // cyclePerCharacter (커서 진행+저장)
+  peekHubLine(characterId: string): DialogueLine | null;
   outcomeForEvent(event: 'bossDefeated' | 'playerHpZero'): ReturnOutcome;
 }
 // src/systems/GameSession.ts
@@ -298,35 +358,52 @@ export interface RunLaunchInfo { characterId: string; keeperId: string | null; s
 export interface RunResult { outcome: ReturnOutcome; characterId: string; keeperId: string | null; shardsEarned: number; roomsCleared: number; roomsTotal: number }
 export interface ReturnSummary { result: RunResult; granted: number; walletAfter: number }
 export class GameSession {
-  static get(): GameSession; static resetInstanceForTests(): void;
+  static get(): GameSession; static resetInstanceForTests(): void;   // resetInstanceForTests 는 save.dispose() 도 부른다
   constructor(dataManager: DataManager, save: SaveManager);
   readonly dataManager: DataManager; readonly save: SaveManager; readonly dialogue: DialogueManager;
   get data(): Readonly<GameData>;
-  get selectedCharacterId(): string | null;
+  get selectedCharacterId(): string | null; get keeperId(): string | null; get activeRun(): RunLaunchInfo | null;
   computeDefaultSelection(): string | null;   // nextDefault: previousKeeper / 첫 방문 null(playerChoice)
   applyDefaultSelection(): string | null;
   keeperFor(selectedId: string | null): string | null;   // keeper: unselectedCharacter
   selectCharacter(id: string): void;          // allowReselect, selectableIds 검증, lastSelectedId 저장
-  getCurrency(): number; getUpgradeLevel(id: string): number; buyUpgrade(id: string): BuyResult;
+  getCurrency(): number; getUpgradeLevel(id: string): number; getUpgradeLevels(): Record<string, number>; buyUpgrade(id: string): BuyResult;
   previewRunData(): GameData;                 // 업그레이드 적용 미리보기
-  startRun(seed?: number): RunLaunchInfo;     // 선택 필수(없으면 throw), lastKeeperId 저장, buildRunData
-  finishRun(result: RunResult): void;
+  startRun(seed?: number): RunLaunchInfo;     // 선택 필수(없으면 throw), 시드 검증(유한하지 않으면 RangeError, uint32 로 정규화),
+                                              // 남은 정산 대기 결과 정산 + lastKeeperId·lastSelectedId 기록을 한 번의 쓰기로, buildRunData
+  finishRun(result: RunResult): void;         // hub.pendingReturn 에 즉시 기록 (이전 대기분은 같은 쓰기에서 먼저 정산)
   get hasPendingReturn(): boolean;
-  consumePendingReturn(): ReturnSummary | null; // returnOnce: 1회만 지급
-  resetSave(): void;
+  peekPendingReturn(): RunResult | null;      // 정산하지 않고 확인만
+  consumePendingReturn(): ReturnSummary | null; // returnOnce: 최신 저장에서 지갑 증가 + 대기 비우기를 한 번의 쓰기로 (이미 정산됐으면 null)
+  resetSave(): void;                          // 저장 초기화 (정산 대기 결과 포함) + 선택·진행 중 런 비우기
 }
 ```
-규칙: 저장 키는 `meta.id` 에서 파생. `saveDefault` 의 키(통화+업그레이드 레벨)를 `economy` 에 그대로 유지(accountWide).
-상점: `costIndex: currentLevel` → `costs[level]`, `levelStart` 초기 레벨, `rejectAtMaxLevel`, `requireFunds`, `buyLevelsAtOnce`.
+규칙: 저장 키는 `meta.id` 에서 파생(`saveKeyFor`, 지금 데이터 = `sunshower_mvp.save.v1`). `saveDefault` 의 키(통화+업그레이드 레벨)를 `economy` 에 그대로 유지(accountWide). 저장 형식 버전은 1 이고, `hub.pendingReturn` 이 없는 기존 저장은 null 로 읽는다(복구 내역으로 세지 않음).
+
+**값 규칙**: economy 값(지갑·업그레이드 레벨), 대사 커서, 정산 대기 결과의 수량은 모두 0 이상 안전 정수만 유효하다.
+- 로드: economy 의 소수는 내림, 안전 정수를 넘거나 음수·비숫자면 기본값. 대사 커서(`dialogueCursors`·`hubLineCursors`)는 비정상 값(소수 포함)이면 그 항목을 지운다. `pendingReturn` 은 형태가 하나라도 틀리면 결과 전체를 버리고(null), 수량의 소수는 내림한다. 고친 내용은 모두 `loadIssues` 와 console.warn 으로 남는다.
+- 쓰기: 인자가 규칙을 어기면 `RangeError`(형태가 틀리면 `TypeError`)이고 아무것도 바뀌지 않는다. `addNumber` 는 delta 가 안전 정수가 아니거나 결과가 0..`Number.MAX_SAFE_INTEGER` 밖이면 `RangeError`.
+- 저장 레코드의 키로 쓰이는 이름에 `__proto__`·`prototype`·`constructor` 는 쓸 수 없다. 통화·업그레이드 id(= `saveDefault` 키)가 이 이름이면 SaveManager 생성자가 `RangeError` 를 던지는데, 부팅 검증(§3.1)은 아직 이 이름을 거부하지 않아, 데이터 오류 화면 대신 허브 씬이 세션을 만들 때(`GameSession.get()`) 예외가 난다. 커서 키도 같다(쓰기는 `RangeError`, 로드 때는 그 항목을 지움).
+- 상점 비용도 0 이상 안전 정수여야 한다. 아니면 `getNextUpgradeCost` 가 null 이라 구매가 `noCost` 로 거부된다. 귀환 정산액은 지갑이 `Number.MAX_SAFE_INTEGER` 를 넘지 않도록 자른다. `finishRun` 의 수량은 소수면 내림, 음수·비정상·안전 정수 초과면 0 으로 정규화한다.
+
+**저장 동시성**: 모든 변경(`setNumber`·`addNumber`·`updateEconomy`·`updateHub`·`save`·`transact`)은 저장소 최신 원문 기준의 읽기-수정-쓰기다. 쓰기 직전에 저장소 원문을 읽어 마지막으로 읽거나 쓴 원문과 다르면(다른 탭의 변경) 먼저 다시 읽고 그 위에 변경을 적용해 `setItem` 을 한 번 한다. 계산이 필요한 변경(강화 구매, 귀환 정산, 출격 선정산, `finishRun`, 디버그 `grantCurrency`)은 `transact` 레시피로 최신 스냅샷에서 계산하며, 레시피 안에서 저장을 다시 바꾸거나 `load()`·`reset()` 을 부르면 Error 다. 같은 키의 window `'storage'` 이벤트(또는 key null)를 받으면 다시 읽고 `onExternalChange` 구독자에게 동기로 알린다(구독자 오류는 console.error 로 격리). 여러 탭이 같은 계정 저장을 공유한다.
+- 한계: localStorage 에는 잠금이 없고, 브라우저는 다른 탭의 변경을 비동기로 전한다. 그래서 두 탭이 거의 동시에(수십 ms 안) 저장하면 다시 읽은 값이 아직 예전 값일 수 있어 한쪽 변경이 사라질 수 있다(같은 탭 안, 또는 충분한 간격을 두고 번갈아 쓰면 유실 없음). 여러 탭 동시 플레이는 권장하지 않는다(README '저장 데이터').
+
+**저장 불가·손상**: 저장소는 주입된 storage → `globalThis.localStorage` → 없거나 접근 예외면 메모리 저장소(`canPersist` false) 순이다. 쓰기·지우기가 실패하면 console.warn 후 메모리 상태를 유지하고 `lastWriteFailed` 가 true 가 된다(다음 쓰기가 성공하면 풀리며 그때 메모리 변경도 함께 기록된다). 원문 전체를 버린 경우(JSON 파싱 실패·객체 아님·버전 불일치)에는 그 원문을 첫 쓰기 또는 `reset` 직전에 `${storageKey}.backup`(지금 데이터 = `sunshower_mvp.save.v1.backup`)에 한 번 복사하고 `backupKey` 로 알린다. 백업이 실패하면 원문을 덮어쓰지 않는다(`lastWriteFailed`). `reset` 은 사용자 요청이므로 백업이 실패해도 진행한다. 일부 값만 고친 저장은 백업하지 않는다. 허브는 `canPersist`·`loadIssues`·`backupKey` 로 알림을 띄운다(§7).
+
+**새로고침 정책**: 정산 대기 결과는 저장(`hub.pendingReturn`)에만 있다. 결과 화면이나 결과 지연 연출 중의 새로고침·탭 닫기는 결과를 잃지 않고 다음 허브 입장(`consumePendingReturn`) 또는 다음 출격(`startRun` 선정산)에서 1회 정산된다. 던전 도중(`runEnded` 전) 새로고침은 그 런을 버린다. `lastKeeperId`·`lastSelectedId` 는 출격(`startRun`)할 때, 출격 전 대사 커서는 그 대사를 고를 때 이미 저장되므로 다음 기본 선택은 버린 런의 지킴이다. 저장의 결과가 현재 데이터와 맞지 않으면(outcome·캐릭터·지킴이 id) GameSession 이 경고 후 버리고 `hasPendingReturn` 은 false 다. `finishRun` 은 잘못된 outcome 이나 데이터에 없는 id 면 `DataError` 이며 아무것도 기록하지 않는다.
+
+상점: `costIndex: currentLevel` → `costs[level]`, `levelStart` 초기 레벨, `rejectAtMaxLevel`, `requireFunds`, `buyLevelsAtOnce`. 구매는 `tryBuyUpgrade` 가 `save.transact` 안에서 최신 저장으로 평가하고 잔액 차감·레벨 상승을 한 번에 쓴다.
 업그레이드 적용: `applyAt: runStart`, `applyTo: freshRunCopy`, `mode: add` → `value += perLevel × level`. refill 은 시뮬레이션 생성자에서(`applyBeforeRefill`).
-대사: `cycleMatching` — 카테고리별 커서(초기 `indexStart`)부터 순환 탐색해 `when` 의 모든 키가 일치(`allConditions`; characterId ← selectedCharacterId, outcome ← 컨텍스트)하는 첫 항목, 커서 = 그 인덱스+1. 허브 라인은 캐릭터별 커서(초기 `initialDialogueIndex`).
+대사: `cycleMatching` — 카테고리별 커서(초기 `indexStart`)부터 순환 탐색해 `when` 의 모든 키가 일치(`allConditions`)하는 첫 항목, 커서 = 그 인덱스+1. 문맥은 `characterId` ← `DialogueContext.selectedCharacterId`, `outcome` ← 컨텍스트다. 허브 입장 대사(`pickHubArrival`)의 문맥은 `arrivalDialogueContext(summary, selectedId)`(`src/scenes/hubViewModel.ts`)가 정한다: 귀환이면(정산 요약 있음) 이번 런 출격자(`summary.result.characterId`)와 런 결과(`summary.result.outcome`) — `returnReplacesHubEnter` 로 대신 고르는 `hubEnter` 포함, 아니면 현재 선택과 outcome null. 그 밖의 선택·출격 전 대사는 현재 선택을 쓴다. 허브 라인은 캐릭터별 커서(초기 `initialDialogueIndex`).
 
 ### 3.1 데이터 검증 규칙 (`validateGameData`)
 부팅(`DataManager.get()`)에서 한 번 검사하고, 문제가 있으면 `DataError` 로 멈춘다. 문제는 `경로: 설명` 형식이다.
+검사 순서: ① 구조(필수 키·알 수 없는 키·타입·범위·지원 값·규칙 간 검사) → ② 교차 참조 → ③ 원본 전용 검사(설명용 사본 `weapons[].fireRate`) → ④ ①~③ 이 모두 통과하면 강화 적용 사본을 ①·② 로 다시 검사.
 
 **알 수 없는 키**: 모든 객체는 `src/types/gameData.ts` 에 선언된 키만 허용한다(오타 키도 오류). `hub.economy.saveDefault` 의 키 집합은 {통화 id} ∪ {업그레이드 id} 와 같아야 한다.
 
-**지원 값 고정**: 아래 값은 현재 구현이 한 가지 동작만 가진다(읽는 코드가 없거나 한 값만 가정). 다른 값은 `지원하지 않는 값(현재 구현은 X 만 지원)` 오류다.
+**지원 값 고정**: 아래 값은 현재 구현이 표에 적은 값의 동작만 가진다(읽는 코드가 없거나, 한 값만 가정하거나, 횟수·칸 수처럼 0 과 1 만 서로 다른 동작을 가진다). 다른 값은 `지원하지 않는 값(현재 구현은 X 만 지원): 이유` 오류다(두 값이면 X = `0 또는 1`).
 
 | 경로 | 지원 값 | 이유 |
 |---|---|---|
@@ -340,27 +417,37 @@ export class GameSession {
 | `hub.economy.accountWide` | true | 재화·강화 레벨은 한 저장(계정)에 기록 |
 | `hub.economy.shop.applyBeforeRefill` | true | 강화 적용 후 `fullAtStart` 충전 |
 | `characters[].mascot.cosmeticOnly` / `hasCollision` / `targetable` / `canAttack` | true / false / false / false | 장식용 따라다니기만 구현 |
-| targetPulse 스킬 `maxHitsPerEnemyPerPulse`, `canClearBullets` | 1, false | 펄스는 순간 판정, 탄 제거는 근접 휘두르기·dash 만 |
+| targetPulse 스킬 `maxHitsPerEnemyPerPulse` | 0 또는 1 | 펄스는 한 틱의 순간 판정이라 범위 안의 적을 펄스마다 1회 맞히거나(1) 하나도 맞히지 않는다(0: 대상을 찾아 펄스·연출은 일어나고 `pulse.hitCount` 0, 피해 없음). 2 이상이어도 1회라 거부 |
+| targetPulse 스킬 `canClearBullets` | false | 탄 제거는 근접 휘두르기·dash 만 |
 | 원거리 무기 `canClearBullets`, 근접 무기 `projectileSpeed` | false, 0 | 같은 이유 / 근접은 투사체 없음 |
 | charge·ground 공격과 보스 패턴의 `erasable` | false | 탄 제거 대상은 line/fan/radial 투사체뿐 |
-| ground 공격 `maxHits`, 보스 ground `maxHitsPerBlast` | 1 | 폭발은 순간 판정 |
-| line 공격 `anglesDeg` | [0] | 한 발·예고선 한 줄 (여러 갈래는 `fan`) |
+| ground 공격 `maxHits`, 보스 ground `maxHitsPerBlast` | 0 또는 1 | 지면 폭발은 한 틱의 순간 판정이라 범위 안의 대상을 폭발마다 1회 맞히거나(1) 맞히지 않는다(0: 예고·폭발 연출과 `groundBlast` 이벤트만, 피해 없음). 2 이상이어도 1회라 거부 |
+| line 공격 `anglesDeg` | [0] | 탄은 fan 과 같이 `anglesDeg` 항목마다 나가지만 line 의 예고선(`aimLine`)은 조준 방향 한 줄만 그린다 — 각도 오프셋·여러 갈래는 갈래마다 예고선(`fanRays`)을 그리는 kind `fan` 을 쓴다 |
 | `boss.baseMovePxS` | 0 | 보스는 돌진 패턴으로만 이동 |
 | `dungeon.returnAllowed`, `dungeon.killAllForClear` | false, true | 되돌아가는 문 없음, 모든 적 처치로만 정리 |
-| `dungeon.zone` | 1 | 진행·표시에 쓰지 않는 설명 값, MVP 는 1구역 |
-| `dungeon.loot.starterLocked` / `maxLootWeapons` / `manualSwitch` | true / 1 / false | 기본 무기 고정, 루팅 슬롯 1칸, 수동 전환 없음 |
+| `dungeon.zone` | 1 | 구역 번호를 읽는 코드가 없어(진행·표시 모두) 다른 값은 조용히 무시된다 — MVP 던전은 1구역 하나뿐. 값을 열어 두면 바꿔도 아무 일이 없으므로 고정하고, 구역 진행·표시를 구현할 때 함께 연다 |
+| `dungeon.loot.maxLootWeapons` | 0 또는 1 | 루팅 무기 슬롯 1칸(1) 또는 슬롯 없음(0: 바닥 무기를 집을 수 없다 — 상호작용 안내·강조·장착이 없고 문 상호작용을 막지 않는다. 드롭은 `normalDropChance`·`treasureDropChance` 대로 일어나므로 바닥 무기를 없애려면 드롭 확률도 0). 2칸 이상은 미구현 |
+| `dungeon.loot.starterLocked` / `manualSwitch` | true / false | 기본 무기 고정, 수동 전환 없음 |
 | `dungeon.loot.discardFloorItemsOnRoomExit` / `discardEquippedLootOnReturn` | true / true | 방을 나가거나 귀환하면 항상 폐기 |
 | 캐릭터 기본 무기의 `mpCost` | 0 | MP 부족 시 대신 쓰는 무기(`insufficientMp: useStarterForThisAttack`) |
 
 **규칙 간·교차 검사**
 - `run.skillPriorityOverBasic`, `damage.playerAttacksBeforeEnemyDamage` 는 고정하지 않고 `tickOrder` 와의 일치만 본다: true ⇔ `skill` 이 `basic` 보다, `damageEnemies` 가 `damagePlayer` 보다 앞. 실행 순서는 `tickOrder` 로만 정해진다.
-- `defaultKeys`: KeyboardEvent.code 형식만 허용(KeyA~Z, Digit0~9, Numpad0~9, NumpadEnter, Arrow*, Space, Enter, ShiftLeft/Right, 문장부호 키). Ctrl/Alt/Meta(InputManager 가 무시), Escape(대화 건너뛰기·상점 닫기), Tab·F 키는 쓸 수 없다. 동작끼리 같은 키 금지. InputManager 보조 키(Space = 공격, ShiftLeft/Right = 스킬)는 같은 동작의 기본 키로만 쓸 수 있다.
+- `defaultKeys`: KeyboardEvent.code 허용 목록만 쓸 수 있다 — KeyA~Z, Digit0~9, Numpad0~9·NumpadEnter·NumpadAdd·NumpadSubtract·NumpadMultiply·NumpadDivide·NumpadDecimal, ArrowUp/Down/Left/Right, Space, Enter, ShiftLeft/Right, 문장부호 키(Comma·Period·Slash·Semicolon·Quote·BracketLeft/Right·Backslash·Minus·Equal·Backquote). 제외와 이유:
+  - Control·Alt·Meta(좌우): keydown 이 ctrlKey·altKey·metaKey 가 켜진 채 오고 InputManager·허브·대화창·결과창은 그런 입력을 브라우저 단축키로 보고 무시한다. 한국어 배열에서는 오른쪽 Alt·Ctrl 이 한/영·한자 키로 쓰이기도 한다.
+  - Escape(대화 건너뛰기·상점 닫기 UI 키), Tab(포커스 이동), F1~F12(브라우저 기능 키).
+  - Backspace·Delete·Insert·Home·End·PageUp·PageDown: 편집·탐색 키. Mac 키보드와 많은 노트북에는 없거나 Fn 조합으로만 눌리고(배열 의존), Backspace 는 예전 브라우저·일부 설정에서 '뒤로 가기'다.
+  - CapsLock·NumLock·ScrollLock: 토글 키. macOS 브라우저는 CapsLock 의 keydown·keyup 을 누르고 뗄 때가 아니라 켜고 끌 때 보내고, CapsLock 은 한/영 전환에도 쓰인다.
+  - ContextMenu(문맥 메뉴), PrintScreen(OS 가 가로챔), Pause(노트북에 없음), Lang1·Lang2·KanaMode·Convert·NonConvert(IME 전환), IntlBackslash·IntlRo·IntlYen·NumpadEqual·NumpadComma(일부 배열 전용).
+- `defaultKeys` 동작끼리 같은 키 금지. InputManager 보조 키(Space = 공격, ShiftLeft/Right = 스킬)는 같은 동작의 기본 키로만 쓸 수 있다.
+- 허브 보조 키 가림: 허브(`src/systems/hubKeys.ts`)는 서랍 상태별 배치(닫힘 `room` / 열림 `shop`)마다 데이터 키(`defaultKeys`)를 먼저 묶고, 허브 UI 보조 키(`HUB_AUX_KEYS` — ←/→ 이전·다음 캐릭터, Q 상점 열기, Q·Esc 상점 닫기, ↑/↓ 강화 항목, Enter·NumpadEnter 구매)는 남은 것만 더한다. `findHubKeyGaps` 가 키가 하나도 남지 않은 허브 동작을 찾으면 그 동작의 보조 키를 차지한 `defaultKeys` 칸의 경로로 거부한다(예: `meta.rules.defaultKeys.interact: "KeyQ" 는 허브 보조 키(상점 열기)와 겹칩니다 — … 서랍(강화 상점)이 닫혀 있을 때 이 키는 출격 키가 되어 상점 열기 키가 하나도 남지 않습니다 …`). 지금 보조 키 표에서는 닫힌 서랍의 상점 열기(Q)만 빌 수 있다: `interact`(출격)·`attack`(대화)·`move[1]`(이전 캐릭터)·`move[3]`(다음 캐릭터)을 `KeyQ` 로 두면 거부, `move[0]`·`move[2]`·`skill` 은 `KeyQ` 여도 통과(닫힌 서랍 배치에 쓰이지 않고 열린 서랍에서는 Esc 가 닫기로 남는다), `interact` = `ArrowLeft` 도 통과(이전 캐릭터 선택은 `move[1]` 이 남는다). `defaultKeys` 의 형식·중복 검사가 통과한 뒤에만 실행한다.
 - 공격 한 주기 > 0: 적 `windupMs + recoveryMs`, 보스 radial `windupMs + 마지막 volleyTimesMs + recoveryMs`, 보스 charge `windupMs + recoveryMs`, 보스 ground `windupPerBlastMs × blasts + gapAfterBlastMs × (blasts − 1) + recoveryMs`. 돌진 `durationMs` 는 벽에 막히면 첫 틱에 끝나므로 넣지 않는다. 0 이면 한 틱 안에서 공격이 상태 전이 상한까지 반복된다.
 - 움직이는 적(`movePxS > 0`)은 `maxPx − minPx ≥ movePxS / tickHz` (좁으면 밴드를 건너뛰며 공격하지 못한다).
-- `saveDefault[업그레이드 id] === shop.levelStart` (새 저장의 처음 레벨).
-- `weapons[].fireRate` 는 `1000 / intervalMs` 와 같아야 한다(오차 0.005). 공격 간격은 `intervalMs` 로만 정해지는 설명용 사본이다.
-- `upgrades[].costs` 는 0 이상의 정수.
-- 강화 적용 사본: 위 검사가 모두 통과하면 `buildRunData` 로 업그레이드마다 단독 Lv 1..maxLevel(다른 업그레이드 Lv 0), 이어서 전부 maxLevel 을 적용한 사본을 같은 검사로 다시 확인한다. 문제는 `upgrades[1:mirror_polish] Lv 4 적용 후 meta.rules.damage.shieldDelayMs: …` 처럼 조합을 앞에 붙여 보고한다(업그레이드별 첫 실패 레벨만). 같은 값을 반대 부호로 바꾸는 중간 조합은 따로 확인하지 않는다.
+- `saveDefault[업그레이드 id] === shop.levelStart` (새 저장의 처음 레벨), 그리고 `≤ upgrades[].maxLevel`.
+- 0 이상 안전 정수(`Number.isSafeInteger`, 2^53 − 1 = 9007199254740991 이하): 저장·정산에서 정수로 쌓이는 수량 — `upgrades[].costs` 각 값, `upgrades[].maxLevel`, `hub.economy.saveDefault` 의 모든 값(통화·업그레이드 레벨), `hub.economy.shop.levelStart`, 보상 금액 `hub.economy.reward.start`·`normalClear`·`bossClear`·`treasure`·`perKill`. 2^53·1e21 처럼 `Number.isInteger` 로는 정수지만 안전 정수가 아닌 값도 `안전 정수 상한(…) 이하여야 합니다` 로 거부한다. 소비자 기준과 같다: SaveManager 는 saveDefault 위반을 생성자 `RangeError` 로, Economy(`getNextUpgradeCost`)는 그런 비용을 구매 불가(`noCost`)로, GameSession 은 안전 정수를 넘는 런 결과를 0 으로 다룬다 — 부팅 검증에서 먼저 `DataError` 로 거부한다. 보존율 `deathRetention`·`clearRetention` 은 정산 때 곱한 뒤 내림하는 비율이라 0 이상 실수다.
+- 한 런 보상 누계 상한(`hub.economy.reward`): 시뮬레이션은 보상 금액을 런 동안 그대로 더하므로(start 로 시작, 보물 방 입장 treasure, 전투 방 정리 normalClear/bossClear, 적·보스 처치 perKill) `start + treasure × 보물 방 수 + bossClear × 보스 방 수 + normalClear × N + perKill × (일반 방 N개의 로스터 적 수 + 보스 방 수)` 가 2^53 − 1 이하여야 한다. N = `normalCountOptions` 의 최댓값(가중치와 무관), 일반 방 i 의 로스터 = `normalRosters[i % 개수]`, 보물·보스 방 수 = `dungeon.order` 의 토큰 수. 강화 적용 사본에도 적용되므로 보상 금액 강화의 최대 레벨도 이 상한으로 확인된다.
+- `weapons[].fireRate` 는 `1000 / intervalMs` 와 같아야 한다(오차 0.005) — 원본 데이터에만 적용하는 원본 전용 검사다. `fireRate` 는 런타임이 읽지 않는 설명용 사본이고 공격 간격은 `intervalMs` 로만 정해진다. 업그레이드(mode add)는 실제 값만 바꾸고 사본은 그대로 두므로 강화 적용 사본에는 이 검사를 하지 않는다 — 강화로 바뀐 공격 간격은 `fireRate` 에 반영되지 않는다(1000 / intervalMs 는 레벨에 선형이 아니어서 fireRate 강화로 맞출 수도 없다). 예: `weapons.*.intervalMs` 를 레벨마다 −20 하는 강화는 통과하고, `intervalMs` 를 0 이하로 만드는 강화는 사본 검사에서 `upgrades[i:id] Lv n 적용 후 weapons[j:id].intervalMs: 0보다 커야 합니다 …` 로 거부된다.
+- 강화 적용 사본: 위 검사(구조·교차·원본 전용)가 모두 통과하면 `buildRunData` 로 업그레이드마다 단독 Lv 1..maxLevel(다른 업그레이드 Lv 0), 이어서 전부 maxLevel 을 적용한 사본을 구조·교차 검사로 다시 확인한다(원본 전용 검사는 하지 않는다). 음수 `shieldDelayMs`, 0 이하 HP·`intervalMs`, 소수 보상 금액, 한 런 보상 상한 초과 같은 강화 결과를 부팅 때 잡는다. 문제는 `upgrades[1:mirror_polish] Lv 4 적용 후 meta.rules.damage.shieldDelayMs: …` 처럼 조합을 앞에 붙여 보고한다(업그레이드별 첫 실패 레벨만). 같은 값을 반대 부호로 바꾸는 중간 조합은 따로 확인하지 않는다.
 
 **해석**: `run.fullAtStart` 에 `hp` 가 없어도 HP 는 항상 최대로 시작한다(HP 0 은 사망). `shield`·`mp` 는 목록에 있을 때만 최대, 없으면 0 으로 시작한다.
 
@@ -380,18 +467,30 @@ export interface AssetEntry { key: string; kind: 'image' | 'spritesheet'; width:
 export const ASSET_BASE_PATH: string;                       // 'assets/'
 export const ASSET_FILE_MAP: Readonly<Record<string, string>>; // 텍스처 키 → public/assets 기준 경로 (기본 비어 있음 + 주석 예시)
 export function buildAssetManifest(data: Readonly<GameData>): AssetEntry[];
+export function projectileTextureSize(vfx: string): [number, number];   // 무기 vfx 별 투사체 크기, 모르는 이름은 8×8
+export function findUnknownVfxNames(data: Readonly<GameData>): string[]; // 렌더러가 모르는 연출 이름 경고 문장 목록
 // src/systems/PlaceholderTextureFactory.ts
-export class PlaceholderTextureFactory { constructor(scene: Phaser.Scene, data: Readonly<GameData>); generate(entry: AssetEntry): void; generateAll(entries: AssetEntry[]): void }
+export class PlaceholderTextureFactory { constructor(scene: Phaser.Scene, data: Readonly<GameData>); generate(entry: AssetEntry, opts?: { replace?: boolean }): void; generateAll(entries: AssetEntry[]): void }
+// src/systems/placeholderArt.ts — 플레이스홀더 픽셀아트 (환경 팔레트 파생 포함)
+export function environmentSources(data: Readonly<GameData>): EnvironmentSources;   // dark·cool·warm·light 원천 색
+export function deriveEnvironmentPalette(data: Readonly<GameData>): EnvironmentPalette; // 환경 색 키 → 색 (ENVIRONMENT_COLOR_KEYS)
+// src/render/colors.ts
+export function environmentColors(data: Readonly<GameData>): EnvironmentColors;    // 같은 팔레트의 Phaser·DOM 색 숫자
 // src/systems/AssetLoader.ts
 export interface AssetReport { loaded: string[]; placeholders: string[]; failed: string[] }
 export class AssetLoader { constructor(scene: Phaser.Scene, data: Readonly<GameData>); readonly manifest: AssetEntry[]; queue(): void; finalize(): AssetReport }
-// src/systems/TextureBridge.ts  — DOM(<img>)에 Phaser 텍스처를 표시
+// src/systems/TextureBridge.ts  — DOM(<img>)에 Phaser 텍스처를 표시 (원본 크기 data URL, 표시 배율은 DOM 이 정한다)
 export function getTextureDataUrl(textures: Phaser.Textures.TextureManager, key: string, frame?: string | number): string | null;
+export function getPortraitDataUrl(textures: Phaser.Textures.TextureManager, characterId: string): string | null;
+export function getWeaponIconDataUrl(textures: Phaser.Textures.TextureManager, weaponId: string): string | null;
 export function clearTextureDataUrlCache(): void;
 // src/scenes/BootScene.ts — preload: queue(), create: finalize() → registry 'assetReport' → scene.start(SceneKeys.Hub)
 ```
 - 키/프레임 규약은 `src/systems/textureKeys.ts`. 모든 캐릭터·마스코트·적·보스·무기(아이콘+원거리 투사체)·공용(타일/문/허브/VFX) 텍스처를 생성.
 - 플레이스홀더는 JSON `palette`/`color`/`vfxColor` 로 채색한 픽셀아트(캔버스 2D, 정수 좌표, 외곽선). LD 포트레이트 192×256(`meta.art.ldPortraitPx`).
+- 환경 팔레트: 환경 텍스처(`tile.*`, `door.*`, `hub.floor`·`hub.wall`·`hub.water`·허브 소품)와 허브 배경 구조물·열린 문 빛 색은 `deriveEnvironmentPalette` 가 `characters[].palette` 에서 파생한다 — dark = `palette.dark` 평균, cool·warm = `palette.accent` 중 가장 차가운·따뜻한 색, light = `palette.outfit` 평균. 각 환경 색은 원천 색의 색상·채도를 따르고 명도는 고정한다(`ENV_TONES`). 원천 → 사용처 표는 `public/assets/README.md` §3-1.
+- 적 탄 `proj.enemy` 와 보스 여의주 탄 `vfx.pearl` 은 8×8 이다(표시 배율은 §5 `snapPixelScale`).
+- 연출 이름: `weapons[].vfx`, `characters[].skill.vfx`, 대시 스킬 `clearVfx` 는 `src/systems/textureKeys.ts` 의 `WeaponVfx` / `SkillVfx` / `SkillClearVfx`(목록 `KNOWN_WEAPON_VFX` / `KNOWN_SKILL_VFX` / `KNOWN_SKILL_CLEAR_VFX`)로 분기한다. 목록에 없는 이름은 `AssetLoader.finalize` 가 `findUnknownVfxNames` 결과를 이름마다 console.warn 으로 알리고 기본 연출로 그린다(로드 실패로 만들지 않는다). `clearVfx` 는 대시로 지운 적탄(`bulletErased{by:'dash'}`)의 연출 이름이다(무기로 지운 탄은 기본 꽃잎). 이름·연출 표는 `public/assets/README.md` §7.
 - 매핑된 PNG 로드 실패 시 경고 후 플레이스홀더로 대체.
 
 ## 5. 입력 / 렌더 API (render 담당)
@@ -399,22 +498,27 @@ export function clearTextureDataUrlCache(): void;
 ```ts
 // src/systems/InputManager.ts
 export type InputAction = 'up' | 'left' | 'down' | 'right' | 'attack' | 'skill' | 'interact';
-export interface InputBindings { codes: Record<InputAction, string[]>; mouseAttack: boolean }
-export function buildBindings(rules: Rules): InputBindings;  // defaultKeys + 보조(Space·마우스좌클릭=공격, ShiftLeft/ShiftRight=스킬)
-export function keyLabel(code: string): string;              // 'KeyJ'→'J', 'ShiftLeft'→'Shift', 'Space'→'Space'
+export const INPUT_ACTIONS: readonly InputAction[];
+export interface InputBindings { codes: Record<InputAction, string[]>; mouseAttack: boolean }  // codes 첫 항목 = 기본 키
+export interface InputManagerOptions { pointerTarget?: HTMLElement | null }                   // 마우스 공격을 받을 요소(캔버스)
+export function buildBindings(rules: Rules): InputBindings;  // defaultKeys + 보조(Space·마우스 좌클릭=공격, ShiftLeft/ShiftRight=스킬)
+export function keyLabel(code: string): string;  // 'KeyJ'→'J', 'Digit1'→'1', 'Numpad1'→'Num1', 'ShiftLeft'→'Shift', 'Enter'·'NumpadEnter'→'Enter',
+                                                 // 'Escape'→'Esc', 화살표→'←'·'↑'·'→'·'↓', 그 밖(F1·NumpadAdd 등)은 코드 그대로
+export function isEditableTarget(target: EventTarget | null): boolean;  // input·textarea·select·contenteditable 이면 게임 입력 아님
 export class InputManager {
-  constructor(rules: Rules, opts?: { pointerTarget?: HTMLElement | null });
+  constructor(rules: Rules, opts?: InputManagerOptions);
   readonly bindings: InputBindings;
-  sample(): InputSnapshot;                 // 엣지 소비
+  get isEnabled(): boolean;
+  sample(): InputSnapshot;                     // 엣지 소비
   isDown(action: InputAction): boolean;
-  consumePress(action: InputAction): boolean;
+  consumePress(action: InputAction): boolean;  // sample() 과 같은 래치 — 한 번의 누름은 한 소비자에게만
   reset(): void; setEnabled(enabled: boolean): void; destroy(): void;
 }
 // src/render/DungeonRenderer.ts
 export interface DungeonRendererOptions { layout: ScreenLayout }
 export class DungeonRenderer {
   constructor(scene: Phaser.Scene, data: Readonly<GameData>, opts: DungeonRendererOptions);
-  buildRoom(view: RunSimView): void;                                   // 생성 직후 + roomEntered 후
+  buildRoom(view: RunSimView): void;                                   // 생성 직후 + roomEntered 후 (render 도 방이 바뀐 것을 감지하면 다시 만든다)
   handleEvents(events: readonly SimEvent[], view: RunSimView): void;   // 일회성 VFX
   render(view: RunSimView, frameDtMs: number): void;                   // 매 프레임
   destroy(): void;
@@ -425,63 +529,172 @@ export class HubBackdrop {
   setCharacters(selectedId: string | null, keeperId: string | null): void;
   update(dtMs: number): void; destroy(): void;
 }
+// 던전 렌더러 내부 레이어 (DungeonRenderer 가 만든다)
+// src/render/RoomLayer.ts       constructor(scene, data); get safeArea(): Box; get doorPosition(); get doorHalfSize(); get kind(); readonly doorGlowColor
+// src/render/EntityLayer.ts     constructor(scene, data, vfx: VfxLayer, safeArea: Box); flashPlayerHurt(timeMs)
+// src/render/ProjectileLayer.ts constructor(scene, vfx: VfxLayer, zoom: number)
+// src/render/FloorItemLayer.ts  iconBoundsOf(uid): { x; y; halfWidth } | null
+// src/render/MascotFollower.ts  setBounds(area: Box | null)   // null = 제한 없음(허브)
+// src/render/depth.ts           DEPTH (… entity 20 + y × ENTITY_Y_FACTOR → wallFront 30 → hpBar 52 → … → interactHint 80 → number 90 → screenFlash 95), entityDepth(y)
+// src/render/renderMath.ts — Phaser 없는 순수 함수 (연출 값은 이름 붙은 상수)
+export interface Box { left: number; top: number; right: number; bottom: number }      // 월드 px
+export const WALL_FRONT_LIP_PX: number;
+export function roomSafeArea(roomW: number, roomH: number, tilePx: number): Box;
+export function placeEnemyHpBar(cx: number, cy: number, radius: number, safe: Box): HpBarPlacement;  // ENEMY_HP_BAR
+export function mascotCenterBounds(area: Box, spriteW: number, spriteH: number, bobPx: number): Box;
+export function mascotTarget(ownerX: number, ownerY: number, offsetX: number, offsetY: number, facingLeft: boolean, bounds: Box | null): Point;
+export function doorHintCandidates(door: Point, doorHalfPx: number, wall: WallSide, hintW: number, hintH: number, avoid: Point): HintCandidate[];
+export function lootHintCandidates(item: Point, itemHalfPx: number, hintW: number, hintH: number): HintCandidate[];
+export function headHintCandidate(playerX: number, spriteTop: number): HintCandidate;
+export function chooseHintAnchor(candidates: readonly HintCandidate[], hintW: number, hintH: number,
+  avoid: Box | null, safe: Box, previous: HintSlot | null): HintChoice | null;            // INTERACT_HINT_PLACEMENT
+export function playerFlashState(timeMs: number, hurtUntilMs: number, invulnerable: boolean, dashing: boolean): PlayerFlashState;  // PLAYER_BLINK
+export function snapPixelScale(desiredPx: number, texturePx: number, zoom: number): number;
 ```
-- 키보드는 DOM `keydown/keyup` 의 `event.code` 로 처리(Phaser 키보드 미사용), `event.repeat` 는 엣지로 치지 않음, 게임 키는 preventDefault, 창 blur 시 reset.
+- 키보드는 DOM `keydown/keyup` 의 `event.code` 로 처리(Phaser 키보드 미사용, window 버블 단계), `event.repeat` 는 엣지로 치지 않음, 바인딩된 게임 키만 preventDefault, Ctrl·Meta·Alt 조합과 편집 가능한 요소(`isEditableTarget`)의 키는 무시, 창 blur·문서 숨김 시 reset.
 - 마우스 좌클릭은 `pointerTarget`(캔버스) 의 pointerdown/up.
-- 던전 카메라: `cameras.main.setViewport(world.x, world.y, world.width, world.height).setZoom(world.zoom).centerOn(roomW/2, roomH/2)`, `pixelArt:true`.
-- 시각 연출(VFX)은 렌더러 전용이며 시뮬레이션 상태를 바꾸지 않는다.
+- 던전 카메라: `cameras.main.setViewport(world.x, world.y, world.width, world.height).setZoom(world.zoom).centerOn(roomW/2, roomH/2)`, `pixelArt:true`. 월드 뷰포트가 방과 같은 크기라 방 밖은 화면 밖이다.
+- 안전 영역(`roomSafeArea`, `RoomLayer.safeArea`) = 방 사각형 − 위쪽 벽 앞단(`WALL_FRONT_LIP_PX`, 타일보다 높지 않게). 적 HP 바·마스코트·상호작용 힌트는 이 안으로 들인다.
+- 위쪽 벽 앞단: RoomLayer 가 위쪽 가장자리 줄과 같은 텍스처(테두리, 위 벽이 물 띠인 방은 물)의 윗부분 `WALL_FRONT_LIP_PX` 를 `DEPTH.wallFront`(모든 엔티티 앞, HP 바·연출 뒤)에 한 번 더 그려 위 벽에 붙은 머리를 가린다. 위 벽에 출구 문이 있으면 문 폭만큼 비운다. 좌우·아래 벽은 그대로.
+- 적 HP 바(`placeEnemyHpBar`, `ENEMY_HP_BAR`): 피해 입은 적만 표시. 기본은 머리 위, 테두리가 안전 영역 위로 나가면 몸 아래. 좌우·아래도 안전 영역 안으로 들인다.
+- 마스코트(`MascotFollower.setBounds` → `mascotCenterBounds`·`mascotTarget`): 던전에서는 목표점을 스프라이트 반폭·흔들림까지 고려해 안전 영역 안으로 들인다. 좌우 벽에 막히면 반대쪽 오프셋, 위아래로 밀리면 주인 옆으로 `MASCOT_PLACEMENT.sidestepPx` 까지 비킨다. 허브는 `setBounds(null)` 로 오프셋 그대로.
+- 상호작용 힌트(DungeonRenderer): 바닥 아이템이면 아이템 위 → 왼쪽 → 오른쪽(`lootHintCandidates`), 열린 문이면 문틀 바깥 양옆(플레이어에서 먼 쪽 먼저, `doorHintCandidates`), 마지막 후보는 플레이어 머리 위(`headHintCandidate`). `chooseHintAnchor` 가 흔들림까지 안전 영역 안으로 들인 뒤 플레이어 스프라이트(`spriteAvoidBox`)와 겹치지 않는 첫 자리를 고르고(모두 겹치면 겹침이 가장 작은 자리), 고른 자리는 이름(`HintSlot`)으로 기억해 비어 있는 동안 유지한다. 대상이 바뀌면 기억을 지운다.
+- 플레이어 피격 플래시·무적 깜박임(`playerFlashState`): 우선순위 플래시 > 깜박임 > 기본. 플래시(`EntityLayer` 의 `PLAYER_HURT_FLASH_MS`) 동안 알파 1, 깜박임(`PLAYER_BLINK`) 위상은 플래시가 끝난 시각(맞은 적이 없으면 0)부터 센다. 대시 중이거나 무적이 아니면 깜박이지 않는다.
+- 픽셀 배율(`snapPixelScale`): 텍셀 하나가 캔버스 정수 픽셀이 되도록(줌 2 → 0.5 단위, 최소 텍셀 = 캔버스 1px) 반올림한다. ProjectileLayer 가 적 탄 그림(`proj.enemy`, 보스 방사탄은 `vfx.pearl`)을 판정 지름 × `ENEMY_BULLET_VISUAL_SCALE` 에 맞출 때 쓴다(§4 의 8×8 규격). 캔버스 → 화면은 `Scale.FIT` 이라 화면 픽셀까지 정수배인 것은 1280×720 과 그 정수배 창뿐이다.
+- 시각 연출(VFX)은 렌더러 전용이며 시뮬레이션 상태를 바꾸지 않는다. DungeonScene 은 매 프레임 스텝 이벤트를 `buildRoom`(roomEntered) → `handleEvents` 순으로 넘기고 `render` 를 부른다. 런 종료 흐름(`runEnded` → `finishRun` → 결과 화면 → 확인 시 HubScene)은 §7.
 
 ## 6. UI API (ui 담당)
 
 ```ts
 // src/ui/UIRoot.ts
+export interface UiScaleInfo { readonly scale: number; readonly devicePixelRatio: number }  // scale = 캔버스 표시 폭 ÷ layout.width (FIT 이라 연속값)
+export type UiLayerListener = (info: UiScaleInfo) => void;
 export class UIRoot {
-  static init(game: Phaser.Game, layout: ScreenLayout): UIRoot; static get(): UIRoot;
+  static init(game: Phaser.Game, layout: ScreenLayout): UIRoot; static get(): UIRoot; static tryGet(): UIRoot | null;
   readonly layer: HTMLElement; readonly layout: ScreenLayout;
-  createScreen(name: string): HTMLElement; removeScreen(name: string): void; clearAll(): void; syncToCanvas(): void;
+  get scaleInfo(): UiScaleInfo;                            // 첫 동기화 전에는 배율 1
+  onLayerChange(listener: UiLayerListener): () => void;    // 배율·위치·devicePixelRatio 가 바뀔 때 (등록 즉시는 안 부름). 반환 = 해제 함수
+  createScreen(name: string): HTMLElement; removeScreen(name: string): void; clearAll(): void; syncToCanvas(): void; destroy(): void;
 }
 // src/ui/fonts.ts      export function loadUiFonts(): Promise<void>;  // galmuri/dist/Galmuri11.woff2?url → FontFace('Galmuri11')
 // src/ui/strings.ts    export const UI_TEXT = { ... } as const;     // UI 라벨 (게임 데이터 아님)
 // src/ui/dom.ts        export function h<K extends keyof HTMLElementTagNameMap>(tag: K, props?: {...}, children?: ...): HTMLElementTagNameMap[K];
 // src/ui/DialogueBox.ts
+export type DialogueResult = 'completed' | 'skipped';
+export interface DialogueBoxOptions {
+  advanceCodes?: readonly string[];   // 기본 DIALOGUE_DEFAULT_ADVANCE_CODES
+  skipCodes?: readonly string[];      // 기본 ['Escape']
+  charIntervalMs?: number;            // 글자당 표시 간격, 기본 28
+}
+export const DIALOGUE_DEFAULT_ADVANCE_CODES: readonly string[];  // ['Space', 'Enter', 'NumpadEnter'] — UI 공용 키만
 export class DialogueBox {
-  constructor(parent: HTMLElement, resolveSpeaker: (speakerId: string) => SpeakerInfo);
-  play(lines: DialogueLine[], opts: DialoguePlayOptions): Promise<'completed' | 'skipped'>;
-  get active(): boolean; advance(): void; skip(): void; destroy(): void;
+  constructor(parent: HTMLElement, resolveSpeaker: (speakerId: string) => SpeakerInfo, opts?: DialogueBoxOptions);
+  play(lines: DialogueLine[], opts: DialoguePlayOptions): Promise<DialogueResult>;
+  get active(): boolean; advance(): void; skip(): void; cancel(): void; destroy(): void;
 }
 // src/ui/PortraitFrame.ts
+export type PortraitPixelScale = 'auto' | 'integer' | 'fill';
+export const PORTRAIT_PIXEL_SCALE: { autoIntegerMinFit: number; epsilon: number; speakingLiftPx: number };
+export interface PortraitFit { mode: 'integer' | 'fill'; devicePxPerTexel: number; x: number; y: number; width: number; height: number }
+export function computePortraitFit(frameWidth: number, frameHeight: number, naturalWidth: number, naturalHeight: number,
+  screen: UiScaleInfo, policy?: PortraitPixelScale): PortraitFit;
+export function snapPortraitFit(fit: PortraitFit, frameDeviceX: number, frameDeviceY: number, screen: UiScaleInfo): PortraitFit;
+export function snapDesignLength(designPx: number, screen: UiScaleInfo): number;
+export interface PortraitFrameOptions {
+  characterId: string; name: string; accent: string; portraitUrl: string; side: 'left' | 'right';
+  width?: number;                    // 이미지 영역 가로(세로는 3:4), 기본 384
+  compact?: boolean;                 // 작은 프레임 (이름표 숨김)
+  pixelScale?: PortraitPixelScale;   // 기본 'auto'
+}
 export class PortraitFrame {
-  constructor(parent: HTMLElement, opts: { characterId: string; name: string; accent: string; portraitUrl: string; side: 'left' | 'right' });
-  readonly el: HTMLElement;
-  setStatus(status: HubCharacterStatus, label: string): void;
-  setSpeaking(speaking: boolean | null): void;
-  onClick(cb: () => void): void; destroy(): void;
+  constructor(parent: HTMLElement, opts: PortraitFrameOptions);
+  readonly el: HTMLElement; readonly overlay: HTMLElement; get fit(): PortraitFit | null;
+  setStatus(status: HubCharacterStatus, label: string): void; clearStatus(): void;
+  setSpeaking(speaking: boolean | null): void; onClick(cb: () => void): void; setClickable(clickable: boolean): void;
+  setPortraitUrl(url: string | null): void; setName(name: string): void; setSubtitle(text: string): void;
+  setAccent(accent: string): void; setHint(text: string): void; destroy(): void;
 }
 // src/ui/HubView.ts
+export interface HubKeyCaps {   // 키캡 라벨 (빈 배열 = 그 자리에 키캡 없음)
+  selectPrev: readonly string[]; selectNext: readonly string[]; talk: readonly string[]; openShop: readonly string[];
+  closeShop: readonly string[]; shopPrev: readonly string[]; shopNext: readonly string[]; buy: readonly string[];
+}
+export interface HubViewOptions { departKeyLabel?: string; keyCaps?: HubKeyCaps }  // 기본: UI_TEXT.departKeyDefault / 출격 외 키캡 없음
+export interface HubReturnBanner { outcome; label; title; line; currencyName; granted; wallet; rooms; accent }  // 귀환 정산 배너
+export function formatUpgradeLevel(level: number, maxLevel: number): string;
 export class HubView {
-  constructor(parent: HTMLElement, callbacks: HubViewCallbacks);
+  constructor(parent: HTMLElement, callbacks: HubViewCallbacks, opts?: HubViewOptions);
   readonly dialogueHost: HTMLElement;
-  update(state: HubViewState): void; setSpeaker(characterId: string | null): void; destroy(): void;
+  update(state: HubViewState): void; setSpeaker(characterId: string | null): void;
+  setShopOpen(open: boolean): void; get isShopOpen(): boolean; setShopFocus(upgradeId: string | null): void;
+  showReturnBanner(banner: HubReturnBanner): void; hideReturnBanner(): void; get isReturnBannerVisible(): boolean;
+  destroy(): void;
 }
 // src/ui/HudView.ts     export class HudView { constructor(parent: HTMLElement); update(state: HudState): void; destroy(): void }
-// src/ui/Toasts.ts      export class Toasts { constructor(parent: HTMLElement); show(text: string, kind?: ToastKind, durationMs?: number): void; clear(): void; destroy(): void }
-// src/ui/CutIn.ts       export class SkillCutIn { constructor(parent: HTMLElement); play(info: CutInInfo): void; destroy(): void }
-// src/ui/ResultOverlay.ts export class ResultOverlay { constructor(parent: HTMLElement); show(info: ResultInfo): Promise<void>; destroy(): void }
+// src/ui/Toasts.ts      export class Toasts { constructor(parent: HTMLElement); show(text: string, kind?: ToastKind, durationMs?: number): void;
+//                                         clear(): void; setAvoidRect(rect: ToastAvoidRect | null): void; destroy(): void }
+// src/ui/CutIn.ts       export class SkillCutIn { constructor(parent: HTMLElement); play(info: CutInInfo): void; stop(): void; get playing(): boolean; destroy(): void }
+// src/ui/ResultOverlay.ts
+export interface ResultOverlayOptions {
+  confirmCodes?: readonly string[];   // 기본 RESULT_DEFAULT_CONFIRM_CODES
+  confirmKeyLabel?: string;           // 확인 버튼 키캡, 기본 UI_TEXT.resultConfirmKey
+  inputGuardMs?: number;              // 표시 직후 입력을 무시하는 시간, 기본 400
+}
+export const RESULT_DEFAULT_CONFIRM_CODES: readonly string[];  // ['Enter', 'NumpadEnter', 'Space'] — UI 공용 키만
+export class ResultOverlay {
+  constructor(parent: HTMLElement, opts?: ResultOverlayOptions);
+  show(info: ResultInfo): Promise<void>;   // 버튼 클릭 또는 확인 키로 resolve
+  get visible(): boolean; hide(): void; destroy(): void;
+}
 ```
-- `#ui-layer` 는 디자인 해상도(`layout.width × layout.height`)로 고정하고 캔버스 표시 크기에 맞춰 `transform: scale()` 동기화(ResizeObserver + window resize + Phaser scale resize).
+- `#ui-layer` 는 디자인 해상도(`layout.width × layout.height`)로 고정하고 캔버스 표시 크기에 맞춰 `transform: scale()` 동기화(ResizeObserver + window resize + Phaser scale resize). 배율은 `Scale.FIT` 캔버스와 같은 연속값이라 1280×720 과 그 정수배 창에서만 정수다. 배율·레이어 위치·devicePixelRatio 가 바뀌면 `onLayerChange` 리스너에 알린다(붙인 쪽이 해제 함수를 부른다).
 - 레이어 자체는 `pointer-events: none`, 상호작용 요소만 `pointer-events: auto` (빈 영역 클릭은 캔버스로 통과 → 마우스 공격).
-- LD 포트레이트: 3:4 프레임, `<img>` + `image-rendering: pixelated`, `object-fit: contain`. 허브 프레임 384×512(2×).
-- 던전 HUD 영역: 좌 패널 x∈[0, world.x), 우 패널 x∈[world.x+world.width, width), 상단 y∈[0, world.y), 하단 y∈[world.y+world.height, height).
-- 스킬 컷인은 비차단(`cutInPausesGame:false` → pointer-events none, 게임 진행 계속), 지속 `durationMs`.
-- 대화 진행 키: 클릭/Space/Enter/E/J, 스킵: 버튼/Escape(`skippable` 일 때). 대화 입력은 이벤트 전파를 막아 씬 입력과 겹치지 않게 한다.
+- LD 포트레이트: 3:4 프레임(이미지 영역 = `width × width·4/3`), `<img>` + `image-rendering: pixelated`. `pixelScale: 'auto'` 는 맞춤 배율이 `PORTRAIT_PIXEL_SCALE.autoIntegerMinFit` 이상일 때만 기기 픽셀 정수 배율(`computePortraitFit` → `snapPortraitFit`, 왼쪽 위를 기기 픽셀 경계에 맞추고 남는 여백은 프레임 배경)로 그리고 `onLayerChange`·transitionend 때 다시 맞춘다. 그 밖은 `object-fit: contain` 으로 꽉 채운다. 허브 384×512(192×256 원본의 2배) = 정수 배율, 결과 화면 192×256(1배) = 꽉 채움.
+- 예외: 던전 HUD 초상화(`HudView` 의 `HUD_PORTRAIT_WIDTH`, 96×128 = 0.5배 축소)는 최근접 축소가 1px 선을 버리므로 `.ss-hud__portrait .ss-portrait__img { image-rendering: auto; }` 로 부드럽게 줄인다. 스킬 컷인(`.ss-cutin__img`, 192×256)은 pixelated.
+- 던전 HUD 영역: 좌 패널 x∈[0, world.x), 우 패널 x∈[world.x+world.width, width), 상단 y∈[0, world.y), 하단 y∈[world.y+world.height, height). HUD 는 월드 영역을 덮지 않는다.
+- 보스 HP 바: 보스가 있으면 상단 바 가운데, 진행 핍 오른쪽(`.ss-hud__progress` 안, 보스가 있는 동안 `.ss-hud.has-boss` 로 핍 간격을 줄인다). 이름·페이즈·HP·2페이즈 임계선(`boss.phase2AtOrBelowHp`)을 보여 준다.
+- 토스트: 월드 영역 상단 중앙(`--world-y` + 64px)에 쌓인다. 보스 바가 상단 바 안에 있으므로 보스 방도 같은 자리다. DungeonScene 은 `setAvoidRect` 로 플레이어와 겹치는 알림만 흐리게 한다.
+- 스킬 컷인은 비차단(`meta.rules.run.cutInPausesGame` false → pointer-events none, 게임 진행 계속), 지속 `meta.rules.run.skillCutInMs`.
+- 대화 진행: 대화창 클릭 또는 진행 키(타자 중이면 전체 표시, 아니면 다음 줄). 기본 진행 키는 `DIALOGUE_DEFAULT_ADVANCE_CODES` 이고, HubScene 은 `hubDialogueAdvanceCodes(rules)` 로 데이터의 상호작용·공격 키를 더해 넘긴다. 건너뛰기: 버튼 / Escape(`skippable` 일 때). 재생 중에는 window keydown 을 capture 단계에서 가로채 씬 입력과 겹치지 않게 한다(keyup 은 막지 않는다).
+- 결과 화면 확인: 버튼 클릭 또는 확인 키. DungeonScene 은 `buildResultConfirmKeys(rules)` 로 UI 공용 키(`RESULT_UI_CONFIRM_CODES`) + 데이터 상호작용 키를 넘기고 키캡도 `keyLabel(interact)` 로 맞춘다. 표시 직후 `inputGuardMs` 동안은 입력을 무시하고, 표시 중 keydown 은 capture 단계에서 가로챈다.
 
 ## 7. 씬 / 통합 (integration 담당)
 
-- `main.ts`: `computeLayout(rules)` → `Phaser.Game({ type: AUTO, parent:'game-container', width, height, pixelArt:true, backgroundColor, scale:{ mode: FIT, autoCenter: CENTER_BOTH }, scene:[Boot, Hub, Dungeon] })`, `UIRoot.init`, `document.title = meta.title — meta.titleEn`, DebugBridge 설치.
-- HubScene: 복귀 결과 정산(`consumePendingReturn`) → `return` 대사(`returnReplacesHubEnter`) / 아니면 `hubEnter` 대사. 선택 → `characterSelect` 대사. 포트레이트 클릭 → 허브 라인. 구매. `E`/버튼 출격 → `beforeDeparture` 대사 → `startRun()` → DungeonScene.
-- DungeonScene: 고정 60Hz 누산기 루프(프레임당 최대 5스텝, 초과 누적은 폐기), 이벤트 → 렌더러/HUD/토스트/컷인, `runEnded` → 결과 오버레이 → `finishRun` → HubScene.
-- DebugBridge: `?debug=1` 또는 DEV 에서 `window.__SUNSHOWER__` (상태 조회, 시뮬레이션 디버그 명령, 빠른 출격).
+- `main.ts`: `DataManager.get()`(검증)이 실패하면 Phaser 를 만들지 않고 DOM 오류 화면('게임 데이터를 불러오지 못했습니다' + `formatDataProblems` 문제 목록)을 띄운다. 성공하면 `document.title = meta.title — meta.titleEn` → `computeLayout(rules)` → `Phaser.Game({ type: AUTO, parent:'game-container', width, height, pixelArt: meta.art.pixelFilter === 'nearest', roundPixels:true, input:{ keyboard:false }, scale:{ mode: FIT, autoCenter: CENTER_BOTH }, scene:[Boot, Hub, Dungeon] })` → `UIRoot.init` → `DebugBridge.install`.
+- 뷰 모델: `src/scenes/hubViewModel.ts`·`src/scenes/dungeonViewModel.ts` 는 Phaser·DOM 없는 순수 함수(화면 상태·키 해석·결과 정보)다. 씬은 그 결과를 UI 에 넘기기만 한다. 허브 키 배치는 `src/systems/hubKeys.ts`(DataManager 검증도 같은 모듈을 쓴다)에 있고 hubViewModel 이 다시 내보낸다.
+
+### HubScene
+- 입장: `applyDefaultSelection()` → `consumePendingReturn()`(귀환 정산 1회) → 정산이 있으면 귀환 배너(`buildReturnBanner`) → 페이드 인 → 입장 대사(`pickHubArrival(arrivalDialogueContext(...))`: 귀환이면 이번 런 출격자의 `return` 대사, 아니면 현재 선택의 `hubEnter`) → idle. 배너는 idle 이 된 뒤 `HUB_FX.returnBannerHoldMs` 가 지나면 사라진다.
+- idle: 선택(바뀌면 `characterSelect` 대사), 대화(초상화 클릭·대화 키 → 허브 라인 한 줄), 강화 구매(상점 서랍), 저장 초기화(서랍 아래, 확인 창 → 씬 재시작). 대사·연출 중에는 busy(버튼 비활성)이고 키를 처리하지 않는다.
+- 출격: 상호작용 키 또는 출격 버튼 → 선택이 없으면 안내 토스트(`UI_TEXT.departHintNeedSelect`) → 배너 숨김·서랍 닫기 → `beforeDeparture` 대사 → 페이드 아웃 → `startRun()` → DungeonScene(`{ launch }`). `startRun` 이 실패하면 콘솔 오류 후 idle 로 돌아온다.
+- 키보드: window keydown 버블 단계. Ctrl·Meta·Alt 조합, 편집 가능한 요소(`isEditableTarget`), `event.repeat` 는 무시하고 허브 키만 preventDefault 한다. 배치는 `buildHubKeyMap(rules)` = 데이터 키 먼저 + `HUB_AUX_KEYS`.
+  - 서랍 닫힘: 이동 왼쪽/오른쪽 키·←/→ = 이전/다음 캐릭터(끝에서 멈춤), 공격 키 = 선택한 캐릭터와 대화, 상호작용 키 = 출격, Q = 서랍 열기.
+  - 서랍 열림: 이동 위/아래 키·↑/↓ = 항목 고르기(순환), 상호작용 키·Enter·NumpadEnter = 고른 항목 강화(출격하지 않는다), Q·Esc = 닫기. 선택·대화 키는 그대로 받는다.
+- 가드(`HUB_INPUT_GUARD`, 연출 값): idle 진입 후 `settleMs` 동안 출격·대화·구매 키를 버린다. 출격 키는 귀환 배너가 사라질 때까지, 그리고 조용한 구간이 지날 때까지 더 기다린다. 선택·서랍 열고 닫기·고르기 키는 idle 이면 바로 받는다.
+- 조용한 구간(`departQuietMs`): idle 에서 누른 출격 키는 버려져도 시각을 기록하고(`pressHubKey`), 직전 기록에서 `departQuietMs` 가 지난 뒤 새로 누른 출격 키만 출격한다. 결과 화면·대사부터 이어진 연타가 가드와 배너가 끝난 뒤에도 출격으로 새지 않게 하기 위해서다(400ms 는 연타 간격의 2.5배를 넘고 반응을 보고 다시 누르는 간격(약 0.5초)보다 짧은 연출 값 — `HUB_INPUT_GUARD` 주석). 대사·연출 중 키, 자동 반복, 서랍이 열렸을 때의 상호작용 키(구매)는 기록하지 않고, 기록은 `create`·SHUTDOWN 에서 지운다. 출격 버튼(마우스)은 가드 없이 바로 출격한다.
+- `data-depart-key`(ready | wait): `departKeyReady`(서랍 닫힘 + 가드·배너·조용한 구간 통과)를 매 프레임과 키 입력·단계 전환 직후 화면 요소에 쓴다. wait 동안 출격 버튼의 키캡을 흐리게 표시한다.
+- 대사 진행 키: `hubDialogueAdvanceCodes(rules)`(UI 공용 키 + 상호작용·공격 키).
+- 저장: `session.save.onExternalChange` 를 구독해 다른 탭이 저장을 바꾸면 다시 그린다(SHUTDOWN 에서 구독만 해제하고 `dispose` 는 부르지 않는다). 다시 그릴 때마다 `nextSaveNotices(readSaveStatus(save), log)` 로 저장 불가(`canPersist` false)·저장 데이터 복구(`loadIssues`, `backupKey` 가 있으면 백업 안내 문구) 알림을 페이지 세션당 한 번씩 띄운다. 입장 대사를 고르기 전(`arriving`)에는 확인하지 않는다. 디버그 `DEBUG_EVENTS.saveChanged` 에도 다시 그린다.
+- E2E: 허브 화면 요소(`.ss-screen[data-screen="hub"]`)의 `data-phase`(arriving | idle | dialogue | departing | leaving — idle 이 아니면 입력 무시)와 `data-depart-key`.
+
+### DungeonScene
+- 고정 60Hz 누산기 루프: 프레임 delta 를 `MAX_FRAME_DELTA_MS` 로 자르고 1000/tickHz ms 마다 1스텝, 프레임당 최대 `MAX_STEPS_PER_FRAME` 스텝(초과 누적은 버림). 디버그 배속은 누산 delta 와 스텝 상한에 함께 곱한다.
+- 스텝 입력 = 자동 조종(`DebugBridge.autopilot`)이면 `autopilotInput(sim)`(`src/sim/autopilot.ts`), 아니면 `InputManager.sample()`. 스텝이 0번인 프레임에서는 `sample()` 을 부르지 않아 짧은 누름이 다음 스텝까지 남는다.
+- 스텝 이벤트: `roomEntered` 면 `renderer.buildRoom` → `renderer.handleEvents` → 토스트(`DungeonToastPolicy`)·컷인·런 종료 처리. 매 프레임 `renderer.render` + `hud.update(buildHudState(...))` + `Toasts.setAvoidRect`.
+- 런 종료: `runEnded` → 스텝 중단·입력 비활성 → 그 자리에서 `GameSession.finishRun`(`RunEndRecorder`, 런마다 정확히 1회)으로 결과를 `hub.pendingReturn` 에 저장 → `RESULT_DELAY_MS` 연출(렌더 계속) → ResultOverlay(`buildResultInfo`, 확인 키 `buildResultConfirmKeys`) → 확인 시 HubScene 전환만 한다. 정산은 허브의 `consumePendingReturn` 이 1회 한다. 결과 화면에서 새로고침하거나 탭을 닫아도 기록이 남아 다음 허브 입장에서 정산된다. 결과 화면 중 디버그 재출격·저장 초기화로 씬이 바뀌면 확인 대기는 세대 번호로 무효가 된다.
+- SHUTDOWN: DebugBridge 해제, InputManager·렌더러·DOM 화면·타이머 정리.
+
+### DebugBridge
+- DEV 또는 `?debug=1`·`?debug=true` 에서만 `window.__SUNSHOWER__` 를 노출한다: `scenes()`, `state()`, `cmd(SimDebugCommand)`(다음 step 시작 때 적용), `quickStart(characterId?, seed?)`, `setAutopilot`, `setSpeed`(1~16, 정수로 반올림), `save()`(저장 사본, `hub.pendingReturn` 포함), `grantCurrency(amount)`(내림, 음수·유한하지 않은 값은 0, `transact` 로 기록, 잔액은 `Number.MAX_SAFE_INTEGER` 에서 멈춤, 반환 = 잔액), `resetSave()`, `session`.
 
 ## 8. 테스트 (vitest, node 환경)
-- data: 경로 해석(와일드카드), 업그레이드 적용/상점 규칙, 저장 병합/손상 복구, 대사 순환 매칭, 키퍼/기본 선택, 정산 1회.
-- sim: 결정론(같은 시드·입력 → 같은 상태), 던전 계획 순서/로스터, 근접 1회 접촉, MP 부족 시 기본 무기, noFire, 방어막 회복 타이밍(피격 후 정확히 delay 에 +1, 이후 tick 간격), 무적 650ms·최고 피해 1건, 대시 96px·350ms 무적·탄 제거, 펄스 재탐색/스킵, 적 AI 밴드/후퇴, 보스 2페이즈 전환 시점, 방 정리 취소·보상.
+
+`vitest.config.ts`: `environment: 'node'`, `tests/**/*.test.ts`. 기대값은 가능한 한 데이터에서 계산한다. Phaser·DOM 이 필요한 씬 연결과 CSS 는 원문을 읽어 확인한다(vitest 는 `*.css` 를 `?raw` 로 불러도 빈 문자열을 주므로 CSS 원문은 `node:fs` 로 읽는다).
+
+- 계약·코드 경계: `tests/contracts.test.ts`(틱/시간 변환, 기하, 시드 난수, 레이아웃), `tests/contracts.imports.test.ts`(§0-7, src/ 는 `src/sim/testSupport.ts` 를 import 하지 않음 — 정적 검사).
+- 데이터 검증(§3.1): `tests/data.validation.test.ts`(동봉 JSON, 구조·교차 참조, 지원 값 고정, tickOrder, saveDefault), `tests/data.keys.test.ts`(`defaultKeys` 허용 목록, 허브 보조 키 가림), `tests/data.safeIntegers.test.ts`(0 이상 안전 정수 경계와 소비자 기준 일치, 한 런 보상 누계 상한), `tests/data.supportedValues.test.ts`(0/1 만 지원하는 값의 실제 동작), `tests/data.upgradeCopies.test.ts`(강화 적용 사본 검사).
+- 데이터 계층(§3): `tests/data.upgrades.test.ts`(와일드카드 경로, 레벨 클램프, 런 사본), `tests/data.economy.test.ts`(상점 규칙, 귀환 지급액), `tests/data.dialogue.test.ts`(순환 매칭, 귀환 대사 대체, 허브 라인), `tests/data.save.test.ts`(저장 키·기본값, 손상 복구, 저장 실패·대체 저장소, 값 검증), `tests/data.save.sync.test.ts`(여러 탭 읽기-수정-쓰기, storage 이벤트 알림, `transact`, 원본 백업), `tests/data.session.test.ts`(지킴이·기본 선택, 출격, 정산 1회), `tests/data.session.persist.test.ts`(정산 대기 결과 영속, 새로고침 뒤 정산), `tests/systems.hubKeys.test.ts`(hubKeys 모듈 분리, `findHubKeyGaps`).
+- 시뮬레이션(§2): `tests/sim.plan.test.ts`(결정론, 던전 계획, 초기 상태), `tests/sim.player.test.ts`(근접 1회 접촉, 루팅 무기와 MP, 원거리, 전투 밖 자원 동결, 휘두르기 탄 제거), `tests/sim.skill.test.ts`(대시, 펄스 재탐색), `tests/sim.defense.test.ts`(방어막 회복 타이밍, 피격 무적·최고 피해 1건, 강화 반영 런 사본), `tests/sim.enemy.test.ts`(일반 적 AI, 적 정의 수치), `tests/sim.boss.test.ts`(보스 패턴·2페이즈), `tests/sim.room.test.ts`(방 정리·취소, 상호작용 거리, 루팅 추첨 분포, RNG 소비 순서, 런 종료), `tests/sim.tickOrder.test.ts`(단계 순서를 바꾸면 결과가 바뀜), `tests/sim.autopilot.test.ts`(자동 조종 모듈 경계).
+- 통합: `tests/integration.runFlow.test.ts`(강화 구매 → 출격 런, 귀환 뒤 루팅 무기 폐기).
+- 뷰 모델·씬(§7): `tests/scene.hubViewModel.test.ts`(허브 화면 상태, 상점, 화자, 귀환 정산), `tests/scene.hubKeys.test.ts`(키 배치, 확정 키 가드, 조용한 구간, 대사 진행 키, HubScene 연결), `tests/scene.hubArrival.test.ts`(입장 대사 문맥, '정리한 전투 방' 라벨, 저장 알림, 다른 탭 변경), `tests/scene.dungeonViewModel.test.ts`(키 안내, HUD, 토스트, 컷인·결과, 결과 확인 키), `tests/scene.dungeonRunEnd.test.ts`(`RunEndRecorder` 1회 기록), `tests/scene.dungeonHudCss.test.ts`(보스 HP 바 위치, 포트레이트 축소·확대 렌더링).
+- 렌더·에셋(§4~§6): `tests/render.renderMath.test.ts`(안전 영역, HP 바, 마스코트, 힌트 자리, 플래시 > 깜박임, 픽셀 배율), `tests/render.portraitFit.test.ts`(LD 포트레이트 정수 배율·꽉 채움·기기 픽셀 경계), `tests/assets.environmentPalette.test.ts`(데이터 색 → 환경 팔레트, PNG 교체 경로), `tests/assets.vfxNames.test.ts`(연출 이름 목록, 모르는 이름 경고).

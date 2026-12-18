@@ -5,7 +5,7 @@
   "description": "여우비가 그칠 때까지 (Until the Sunshower Ends) — Phase 1 MVP (TypeScript + Phaser 3 + Vite)",
   "type": "module",
   "engines": {
-    "node": ">=22.12.0"
+    "node": "^22.12.0 || ^24.0.0 || >=26.0.0"
   },
   "scripts": {
     "dev": "vite",

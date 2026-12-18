@@ -459,26 +459,53 @@ const PINNED_VALUE_PATHS: ReadonlyArray<readonly PathSegment[]> = [
   ['characters', 0, 'mascot', 'hasCollision'],
   ['characters', 0, 'mascot', 'targetable'],
   ['characters', 0, 'mascot', 'canAttack'],
-  ['characters', PULSE_CHARACTER, 'skill', 'maxHitsPerEnemyPerPulse'],
   ['characters', PULSE_CHARACTER, 'skill', 'canClearBullets'],
   ['weapons', MELEE_WEAPON, 'projectileSpeed'],
   ['weapons', RANGED_WEAPON, 'canClearBullets'],
   ['enemies', CHARGE_ENEMY, 'attack', 'erasable'],
   ['enemies', GROUND_ENEMY, 'attack', 'erasable'],
-  ['enemies', GROUND_ENEMY, 'attack', 'maxHits'],
   ['boss', 'baseMovePxS'],
   ['boss', 'patterns', CHARGE_PATTERN, 'erasable'],
   ['boss', 'patterns', GROUND_PATTERN, 'erasable'],
-  ['boss', 'patterns', GROUND_PATTERN, 'maxHitsPerBlast'],
   ['dungeon', 'returnAllowed'],
   ['dungeon', 'killAllForClear'],
   ['dungeon', 'zone'],
   ['dungeon', 'loot', 'starterLocked'],
-  ['dungeon', 'loot', 'maxLootWeapons'],
   ['dungeon', 'loot', 'manualSwitch'],
   ['dungeon', 'loot', 'discardFloorItemsOnRoomExit'],
   ['dungeon', 'loot', 'discardEquippedLootOnReturn'],
 ];
+
+/**
+ * 0(효과 없음)과 1(한 번·한 칸)만 서로 다른 동작으로 구현된 횟수·칸 수 규칙 값의 경로.
+ * 2 이상은 1 과 같은 동작이라(순간 판정 1회·슬롯 1칸) 거부한다. 0 의 실제 동작은 tests/data.supportedValues.test.ts.
+ */
+const ZERO_OR_ONE_PATHS: ReadonlyArray<readonly PathSegment[]> = [
+  ['characters', PULSE_CHARACTER, 'skill', 'maxHitsPerEnemyPerPulse'],
+  ['enemies', GROUND_ENEMY, 'attack', 'maxHits'],
+  ['boss', 'patterns', GROUND_PATTERN, 'maxHitsPerBlast'],
+  ['dungeon', 'loot', 'maxLootWeapons'],
+];
+
+describe('validateGameData — 0 또는 1 만 지원하는 횟수·칸 수', () => {
+  const cases = ZERO_OR_ONE_PATHS.map((segments) => ({ name: problemPath(raw, segments), segments }));
+
+  it.each(cases)('$name: 0 과 1 은 통과하고, 그 밖의 값은 지원하지 않는 값으로 거부한다', ({ name, segments }) => {
+    expect([0, 1]).toContain(getAt(raw, segments));
+    for (const value of [0, 1]) {
+      const data = cloneRaw();
+      setAt(data, segments, value);
+      expect(validateGameData(data)).toEqual([]);
+    }
+    for (const value of [2, 3, 0.5, -1]) {
+      const data = cloneRaw();
+      setAt(data, segments, value);
+      const problems = validateGameData(data);
+      expectProblem(problems, name, '지원하지 않는 값(현재 구현은 0 또는 1 만 지원)');
+      expectProblem(problems, name, `(받은 값: ${value})`);
+    }
+  });
+});
 
 describe('validateGameData — 지원 값 고정 (구현되지 않은 값은 거부)', () => {
   const cases = PINNED_VALUE_PATHS.map((segments) => ({ name: problemPath(raw, segments), segments }));
@@ -523,7 +550,11 @@ describe('validateGameData — 지원 값 고정 (구현되지 않은 값은 거
     for (const angles of [[0, 15], [10]]) {
       const data = cloneRaw();
       setAt(data, segments, angles);
-      expectProblem(validateGameData(data), problemPath(raw, segments), '지원하지 않는 값(현재 구현은 [0] 만 지원)');
+      const problems = validateGameData(data);
+      expectProblem(problems, problemPath(raw, segments), '지원하지 않는 값(현재 구현은 [0] 만 지원)');
+      // 이유: 탄은 항목마다 나가지만 예고선은 한 줄뿐 — 각도 오프셋·여러 갈래는 fan 으로 안내한다
+      expectProblem(problems, problemPath(raw, segments), '예고선(aimLine)은 조준 방향 한 줄만 그린다');
+      expectProblem(problems, problemPath(raw, segments), 'kind "fan"');
     }
   });
 
@@ -774,9 +805,9 @@ describe('validateGameData — 업그레이드 비용과 강화 적용 사본', 
   const shieldUpgrade = indexWhere(raw.upgrades, (upgrade) => upgrade.target === 'meta.rules.damage.shieldDelayMs', '방어막 지연 업그레이드');
   const hpUpgrade = indexWhere(raw.upgrades, (upgrade) => upgrade.target === 'characters.*.stats.hp', '최대 HP 업그레이드');
 
-  it('업그레이드 비용은 0 이상의 정수다', () => {
+  it('업그레이드 비용은 0 이상 안전 정수다 (경계값은 tests/data.safeIntegers.test.ts)', () => {
     for (const upgrade of raw.upgrades) {
-      for (const cost of upgrade.costs) expect(Number.isInteger(cost) && cost >= 0).toBe(true);
+      for (const cost of upgrade.costs) expect(Number.isSafeInteger(cost) && cost >= 0).toBe(true);
     }
     const data = cloneRaw();
     data.upgrades[0].costs[0] = 7.5;

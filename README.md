@@ -3,7 +3,7 @@
 수상도시의 찻집 **물거울 찻집**을 거점으로, 두 소녀 **소하**(근접·돌파)와 **연하**(원거리·기동) 중 한 명이
 수면 아래 **거울 미궁**으로 내려가 날씨의 조각을 모아 오는 탑다운 액션 로그라이트의 첫 플레이어블 빌드입니다.
 
-- 스택: **TypeScript(strict) + Phaser 3.90 + Vite 7**, 테스트는 **Vitest**
+- 스택: **TypeScript(strict) + Phaser 3.90 + Vite 7**, 테스트는 **Vitest 5**
 - 단일 진실 원천(SSOT): [`src/data/sunshower_mvp.json`](src/data/sunshower_mvp.json)
   — 캐릭터 스탯, 무기 8종, 적 4종, 보스 패턴, 던전 방 순서·좌표, 강화, 대사가 모두 이 파일에서 나옵니다.
 
@@ -11,103 +11,148 @@
 
 ## 빠른 시작
 
-요구 사항: **Node.js 22.12 이상**(Vite 7 은 20.19+, 테스트용 Vitest 5 는 22.12+ 필요), npm.
+요구 사항: **Node.js 22.12+ 또는 24+** (23·25 는 Vitest 5 미지원), npm.
+`package.json` 의 `engines.node` 는 설치되는 Vite 7(`^20.19.0 || >=22.12.0`)과 Vitest 5(`^22.12.0 || ^24.0.0 || >=26.0.0`)가
+함께 지원하는 범위인 `^22.12.0 || ^24.0.0 || >=26.0.0` 이고, 이 밖의 버전에서는 `npm install` 이 `EBADENGINE` 경고를 냅니다.
 
 ```bash
 npm install        # 의존성 설치
 npm run dev        # 개발 서버 (http://localhost:5173)
+npm test           # 단위/시나리오 테스트 (vitest run)
 npm run build      # 타입 검사 + 프로덕션 빌드 (dist/)
 npm run preview    # 빌드 결과 미리보기 (http://localhost:4173)
-npm test           # 단위/시나리오 테스트 (vitest)
 npm run typecheck  # 타입 검사만
+npm run test:watch # 테스트 감시 모드
 ```
 
 ## 조작
+
+### 던전
 
 | 동작 | 기본 키 (`meta.rules.defaultKeys`) | 보조 입력 |
 | --- | --- | --- |
 | 이동 | `W` `A` `S` `D` | — |
 | 기본 공격 (누르고 있으면 연속) | `J` | `Space`, 마우스 왼쪽 클릭 |
 | 스킬 | `K` | `Shift` |
-| 상호작용 (문 / 무기 줍기 / 허브 출격) | `E` | — |
-| 대화 진행 / 건너뛰기 | 클릭, `Space`, `Enter`, `E`, `J` / `Esc` | 건너뛰기 버튼 |
+| 상호작용 (문 / 무기 줍기) | `E` | — |
 
 - 조준은 자동입니다. 가장 가까운 적(가장자리 거리 기준)을 노리고, 원거리 무기는 대상이 없으면 쏘지 않습니다.
-- 무기는 **기본 무기(고정) + 루팅 무기 1개**입니다. 루팅 무기는 MP 가 충분할 때 쓰이고, 부족하면 그 공격만 기본 무기로 나갑니다.
+- 무기는 **기본 무기(고정) + 루팅 무기 1개**(`dungeon.loot.maxLootWeapons`)입니다. 루팅 무기는 MP 가 충분할 때 쓰이고,
+  부족하면 그 공격만 기본 무기로 나갑니다. `maxLootWeapons` 를 0 으로 두면 바닥 무기를 집을 수 없습니다.
+
+### 물거울 찻집 (허브)
+
+마우스 없이 키보드만으로도 모두 조작할 수 있고, 키는 화면에 키캡으로 표시됩니다.
+
+| 동작 | 키 | 언제 |
+| --- | --- | --- |
+| 이전 / 다음 캐릭터 선택 | `A` / `D`, `←` / `→` | 항상 (끝에서 멈춤, 선택이 바뀌면 선택 대사) |
+| 선택한 캐릭터와 대화 | `J` | 항상 (초상화 클릭과 같은 허브 대사 한 줄) |
+| 강화 상점 서랍 열기 | `Q` | 서랍이 닫혀 있을 때 |
+| 출격 | `E` | 서랍이 닫혀 있을 때 (아래 출격 키 규칙). 출격 버튼 클릭은 즉시 |
+| 서랍 안 항목 고르기 | `W` / `S`, `↑` / `↓` | 서랍이 열려 있을 때 (끝에서 반대쪽으로 순환) |
+| 고른 항목 강화 | `E`, `Enter` | 서랍이 열려 있을 때 (출격하지 않음) |
+| 서랍 닫기 | `Q`, `Esc` | 서랍이 열려 있을 때 |
+
+- 서랍 상태(닫힘·열림)마다 데이터 키(`defaultKeys` 의 이동·공격·상호작용 키)를 먼저 묶고, 허브 보조 키
+  (`src/systems/hubKeys.ts` 의 `HUB_AUX_KEYS`: `←`/`→`, `Q`, `Esc`, `↑`/`↓`, `Enter`·`NumpadEnter`)는 데이터 키와 겹치지 않는 것만 더합니다.
+- 대사가 나오는 동안에는 대화창이 키를 먼저 받으므로 허브 키는 동작하지 않습니다.
+- 대화(`J`)와 강화(`E`·`Enter`) 확정은 허브가 조작 가능해진 뒤 0.7초(`HUB_INPUT_GUARD.settleMs`) 동안 받지 않습니다.
+  선택·서랍 열기/닫기·고르기는 바로 동작합니다.
+
+**출격 키 규칙** — `E` 로 출격하려면 다음을 모두 만족해야 합니다 (결과 화면·대사를 넘기던 연타가 곧바로 재출격으로 새지 않게).
+
+1. 강화 상점 서랍이 닫혀 있다. 열려 있으면 `E` 는 강화입니다.
+2. 허브가 조작 가능해진 뒤(입장 대사·연출이 끝난 뒤) 0.7초(`HUB_INPUT_GUARD.settleMs`)가 지났다.
+3. 귀환 정산 배너가 사라졌다. 배너는 입장 대사가 끝나고 약 2.4초(`HubScene` 의 `HUB_FX.returnBannerHoldMs`) 뒤에 사라집니다.
+4. 연타가 멈췄다. 마지막으로 누른 출격 키에서 0.4초(`HUB_INPUT_GUARD.departQuietMs`) 이상 지난 뒤 새로 누른 입력만 받습니다.
+   위 조건 때문에 버려진 입력도 시각을 남기므로 `E` 를 계속 누르면 출격하지 않고, 손을 멈췄다가 다시 누르면 출격합니다.
+   키를 누르고 있을 때의 자동 반복은 입력으로 치지 않습니다.
+
+출격 버튼 클릭은 이 규칙 없이 바로 출격합니다. 출격 키캡이 흐리면 아직 `E` 출격을 받지 않는 상태이고, 선택한 캐릭터가 없으면 안내만 뜹니다.
+
+### 대화창 · 결과 화면
+
+| 동작 | 키 | 마우스 |
+| --- | --- | --- |
+| 대사 진행 (타자 중이면 전체 표시) | `Space`, `Enter`, `E`, `J` | 대화창 클릭 |
+| 대사 건너뛰기 (`hub.dialoguePolicy.skipAllowed` 일 때) | `Esc` | 건너뛰기 버튼 |
+| 결과 화면 확인 → 찻집으로 | `Enter`, `Space`, `E` | 확인 버튼 |
+
+- 대화창 기본 진행 키는 `Space`·`Enter`·`NumpadEnter`(`DIALOGUE_DEFAULT_ADVANCE_CODES`)이고, 허브가 데이터의 상호작용·공격 키
+  (`defaultKeys.interact`·`attack`)를 더합니다(`hubDialogueAdvanceCodes`).
+- 결과 화면 확인 키는 UI 공용 키 `Enter`·`NumpadEnter`·`Space` 에 상호작용 키를 더한 것이고(`buildResultConfirmKeys`),
+  버튼 키캡도 상호작용 키 라벨입니다. 결과 화면이 뜬 직후 0.4초(`ResultOverlay` 의 `inputGuardMs` 기본값)는 입력을 받지 않습니다.
+
+**키 바꾸기** — `meta.rules.defaultKeys` 를 고치면 던전·허브·대화창·결과 화면의 키가 함께 바뀝니다.
+쓸 수 있는 키(`KeyboardEvent.code` 허용 목록)와 제외 키, 허브 보조 키를 가리는 조합(예: `interact`·`attack`·`move[1]`·`move[3]` 을
+`KeyQ` 로 두면 허브에서 상점을 열 키가 없어 부팅 검증에서 거부)은 [명세 §3.1](docs/IMPLEMENTATION_SPEC.md) 에 있습니다.
+숫자패드 연산 키(`NumpadAdd` 등)도 쓸 수 있지만, 지금은 키캡·힌트에 코드 이름이 그대로(예: `NumpadAdd`) 표시됩니다.
 
 ## 게임 흐름
 
-1. **물거울 찻집 (HubScene)** — 출격할 캐릭터를 고릅니다. 고르지 않은 쪽은 찻집 지킴이가 되어 다음 방문의 기본 선택이 됩니다.
-   허브 입장·선택·출격 직전·귀환 때 상황에 맞는 대화가 VN 대화창으로 나오고, 초상화를 누르면 캐릭터가 말을 겁니다.
+1. **물거울 찻집 (HubScene)** — 출격할 캐릭터를 고릅니다. 고르지 않은 쪽은 찻집 지킴이가 되어 다음 방문의 기본 선택이 됩니다(첫 방문은 선택 없음).
+   허브 입장·선택·출격 직전·귀환 때 상황에 맞는 대화가 VN 대화창으로 나오고, 초상화를 누르면(키보드는 `J`, 선택한 캐릭터) 캐릭터가 말을 겁니다.
    **날씨의 조각**으로 영구 강화 3종(최대 HP, 방어막 회복 대기 단축, 최대 MP)을 살 수 있습니다.
-2. **수면 아래 거울 미궁 (DungeonScene)** — `시작 → 전투 2 → 보물 → 남은 전투 → 보스` 순서(전투 방은 런마다 3~4개).
-   각 방의 출구는 동쪽 또는 북쪽 중 하나이며 되돌아갈 수 없습니다. 방의 적을 모두 쓰러뜨리면 문이 열립니다.
-3. **보스 '물거울 이무기 운슬'** — 3가지 패턴을 순환하고, HP 가 절반 이하가 되면 현재 패턴을 마친 뒤 2페이즈로 강해집니다.
-4. **정산** — 클리어/패배 결과 화면 뒤 찻집으로 돌아오면 이번 탐험에서 얻은 조각이 한 번 지급되고 저장됩니다.
-
-## 디렉토리 구조
-
-```
-index.html                 # #game-container(캔버스) + #ui-layer(DOM UI) 
-src/
-  main.ts                  # 진입점: 데이터 검증 → 레이아웃 → Phaser.Game → UIRoot → DebugBridge
-  data/sunshower_mvp.json  # SSOT 게임 데이터
-  types/gameData.ts        # JSON 과 1:1 대응하는 엄격한 타입
-  config/layout.ts         # 화면 레이아웃 (1280×720 = 방 480×288 × 2배 + HUD 여백)
-  core/Rng.ts              # 시드 난수 (mulberry32)
-  sim/                     # 결정론적 60Hz 전투 시뮬레이션 (Phaser·DOM 의존 없음)
-    RunSimulation.ts       #   한 런의 상태 + step(input) → SimEvent[]
-    DungeonPlanner.ts      #   방 순서·출구 방향·로스터 계획
-    player.ts enemyAI.ts bossAI.ts projectiles.ts combat.ts rooms.ts targeting.ts telegraphs.ts
-    simTypes.ts time.ts geometry.ts
-  systems/                 # 데이터·저장·에셋·입력
-    DataManager.ts         #   JSON 검증(교차 참조 포함) + 동결
-    SaveManager.ts         #   localStorage 저장 (hub.economy.saveDefault 구조)
-    UpgradeApplier.ts      #   "characters.*.stats.hp" 같은 경로로 런 사본에 강화 적용
-    Economy.ts DialogueManager.ts GameSession.ts
-    AssetManifest.ts AssetLoader.ts PlaceholderTextureFactory.ts placeholderArt.ts TextureBridge.ts textureKeys.ts
-    InputManager.ts        #   DOM 키보드(event.code)/마우스 입력 → InputSnapshot
-    DebugBridge.ts         #   ?debug=1 디버그 API
-  render/                  # Phaser 렌더링 (시뮬레이션 상태를 그리기만 함)
-    DungeonRenderer.ts HubBackdrop.ts 와 레이어들
-  scenes/                  # BootScene → HubScene ⇄ DungeonScene
-  ui/                      # DOM UI: 허브 화면, HUD, VN 대화창, LD 포트레이트, 토스트, 스킬 컷인, 결과 화면
-public/assets/README.md    # 실제 아트(PNG) 교체 가이드
-docs/IMPLEMENTATION_SPEC.md# 규칙 해석·모듈 계약 명세
-tests/                     # vitest: 계약, 데이터 계층, 시뮬레이션 시나리오
-```
-
-## 아키텍처
-
-```
-sunshower_mvp.json ──▶ DataManager(검증·동결) ──▶ GameSession(선택·강화·대화·정산) ──▶ SaveManager(localStorage)
-                                   │
-                    startRun(): 원본의 깊은 복사본에 강화 적용(freshRunCopy)
-                                   ▼
- InputManager ──InputSnapshot──▶ RunSimulation.step() ──SimEvent[]──▶ DungeonRenderer(Phaser)  ── 월드
-   (DOM 입력)                    (고정 60Hz, 시드 RNG)   └─RunSimView─▶ 뷰모델 ──▶ HudView/Toasts/CutIn(DOM) ── UI
-```
-
-- **시뮬레이션과 표현의 분리**: `src/sim` 은 Phaser·DOM·`Math.random`·실제 시간을 쓰지 않습니다. 같은 시드와 입력이면 항상 같은 결과가 나오고,
-  브라우저 없이 vitest 로 전투 규칙을 검증합니다. 씬은 고정 60Hz 누산기 루프로 `step()` 을 돌리고, 렌더러와 UI 는 읽기 전용 뷰(`RunSimView`)만 봅니다.
-- **틱 순서**: `meta.rules.tickOrder` (`skill → basic → eraseProjectiles → damageEnemies → checkClear → damagePlayer → recoverIfAlive`)를 그대로 따릅니다.
-- **UI 레이어**: 한글 텍스트와 LD 초상화를 선명하게 보이도록 DOM 오버레이로 그리고, 캔버스 크기에 맞춰 함께 확대/축소합니다(폰트: Galmuri11).
-- **데이터 주도**: TS 코드에는 게임 수치·이름·대사가 없습니다. JSON 을 고치면 다음 실행부터 반영되고, 잘못된 값은 부팅 시 문제 목록으로 표시됩니다.
-
-## 실제 아트로 교체하기
-
-모든 그림은 지금 JSON 의 `palette` / `color` / `vfxColor` 로 만든 플레이스홀더 픽셀아트입니다.
-`public/assets/` 에 PNG 를 넣고 `src/systems/AssetManifest.ts` 의 `ASSET_FILE_MAP` 에 `'portrait.soha': 'portraits/soha.png'` 처럼 한 줄을 추가하면
-같은 키의 플레이스홀더가 즉시 대체됩니다. 키·크기·프레임 규격은 [`public/assets/README.md`](public/assets/README.md) 를 보세요.
+2. **수면 아래 거울 미궁 (DungeonScene)** — `시작 → 일반 전투 → 보물 → 남은 일반 전투 → 보스` 순서입니다(`dungeon.order`).
+   일반 전투 방 수는 런마다 `dungeon.normalCountOptions` 에서 `normalCountWeights` 가중치로 뽑고, 보물 방은 일반 전투 방
+   `dungeon.treasureAfterNormal` 개 뒤에 옵니다. 각 방의 출구는 동쪽 또는 북쪽 중 하나(`dungeon.routeSteps`)이며 되돌아갈 수 없습니다.
+   방의 적을 모두 쓰러뜨리면 문이 열립니다. HUD 의 방 번호는 시작·보물·보스 방을 포함한 전체 방 기준입니다.
+3. **보스 '물거울 이무기 운슬'** — `boss.cycle` 의 패턴을 순환하고, HP 가 `boss.phase2AtOrBelowHp` 이하가 되면 현재 패턴을 마친 뒤 2페이즈로 강해집니다.
+4. **결과와 정산** — 보스를 쓰러뜨리면 클리어, HP 가 0 이 되면 패배입니다. 런이 끝나는 순간 결과가 저장에 기록되고(`hub.pendingReturn`),
+   잠깐의 연출 뒤 결과 화면이 뜹니다. 확인하면 찻집으로 돌아가고, 이번 탐험에서 얻은 조각 × 보존율
+   (`hub.economy.reward.clearRetention`·`deathRetention`, 내림)이 **한 번** 지급되며 귀환 정산 배너가 보입니다.
+   - 결과 화면과 귀환 배너의 **'정리한 전투 방 n / m'** 에서 m 은 이번 런의 전투 방 수 = 일반 전투 방 수 + 보스 방 1 입니다(시작·보물 방 제외).
+   - 결과 화면에서(또는 결과 화면이 뜨기 전 연출 중에) 새로고침하거나 탭을 닫아도 결과는 남아 있어, 다음 찻집 입장(또는 다음 출격) 때 한 번 지급됩니다.
+   - 런 도중(결과가 정해지기 전) 새로고침하거나 탭을 닫으면 그 런은 버려집니다(보상 없음). 지킴이 기록은 출격할 때 이미 저장되므로
+     다음 방문의 기본 선택은 그 런의 지킴이입니다.
+   - 루팅 무기는 런 밖으로 가져오지 않습니다(`dungeon.loot.discardEquippedLootOnReturn`).
 
 ## 저장 데이터
 
-- 브라우저 `localStorage` 의 `sunshower_mvp.save.v1` 키에 지갑(날씨의 조각), 강화 단계, 직전 지킴이, 대사 순환 위치가 저장됩니다.
-- 허브의 **저장 초기화** 버튼으로 지울 수 있습니다. 저장이 깨져 있으면 기본값으로 복구하고 콘솔에 경고를 남깁니다.
+- 브라우저 `localStorage` 의 `sunshower_mvp.save.v1` 키(`meta.id` + `.save.v1`)에 저장합니다. 항목은 지갑(날씨의 조각)과 강화 단계
+  (`hub.economy.saveDefault` 의 키), 직전 지킴이·마지막 선택, 대사 순환 위치, **정산을 기다리는 귀환 결과**(`hub.pendingReturn`)입니다.
+- 허브 강화 상점 서랍 아래의 **저장 초기화** 버튼으로 지울 수 있습니다(확인 후 허브 재시작).
+- **손상 복구**: 값 일부가 비정상이면 그 값만 고치고(지갑·강화 단계의 소수는 내림, 나머지는 기본값), 저장 전체를 읽을 수 없으면
+  (JSON 파싱 실패·버전 불일치 등) 기본값으로 시작하되 덮어쓰기 전에 원본을 `sunshower_mvp.save.v1.backup` 키에 보관합니다.
+  복구했으면 허브에 안내 토스트를 한 번 띄웁니다(원본을 보관했으면 그 사실도 알립니다). 고친 내용은 콘솔 경고에도 남습니다.
+- **저장할 수 없을 때**: 시크릿 모드·저장소 차단으로 `localStorage` 를 쓸 수 없거나 쓰기가 실패하면 '이번 세션에만 기록' 경고 토스트를
+  페이지당 한 번 띄웁니다. 이때 진행은 새로고침하면 사라집니다.
+- **여러 탭**: 같은 브라우저의 탭들은 같은 저장을 공유하고, 다른 탭에서 바뀐 지갑·강화는 허브 화면에 바로 반영됩니다.
+  모든 저장은 그 순간의 최신 저장 위에 고쳐 쓰므로 번갈아 저장해도 값이 되돌아가지 않습니다. 다만 브라우저가 다른 탭의 변경을
+  조금 늦게 전하기 때문에 **두 탭이 거의 동시에(수십 ms 안) 저장하면 한쪽 변경이 사라질 수 있습니다.** 여러 탭에서 동시에 플레이하는 것은 권장하지 않습니다.
+
+## 데이터 검증
+
+부팅할 때 `validateGameData`(`src/systems/DataManager.ts`)가 JSON 전체를 검사합니다. 문제가 있으면 게임을 시작하지 않고
+'게임 데이터를 불러오지 못했습니다' 화면에 `경로: 설명` 목록을 보여 줍니다(개발자 도구 콘솔에도 출력).
+
+- 구조: 필수 키, 알 수 없는 키(오타 포함), 타입, 범위
+- 교차 참조: 캐릭터·무기·적·보스 패턴·강화·대사의 id 와 규칙 간 일치(`tickOrder` ↔ 플래그, 공격 한 주기 > 0 등)
+- 지원 값 고정: 구현되지 않은 값은 '지원하지 않는 값' 오류(예: `dungeon.returnAllowed`, 0 또는 1 만 받는 횟수·칸 수)
+- 저장·정산 수량: 0 이상 안전 정수와 한 런 보상 누계 상한
+- 강화 적용 사본: 업그레이드를 레벨별로 적용한 런 데이터도 같은 규칙으로 다시 검사
+- 키: `defaultKeys` 허용 목록·중복·보조 키 충돌, 허브 보조 키 가림
+
+전체 목록과 이유는 [docs/IMPLEMENTATION_SPEC.md](docs/IMPLEMENTATION_SPEC.md) §3.1 에 있습니다.
+
+## 실제 아트로 교체하기
+
+모든 그림은 지금 JSON 의 `palette` / `color` / `vfxColor` 로 만든 플레이스홀더 픽셀아트입니다. 던전 타일·문·허브 구조물 색도
+캐릭터 `palette`(dark 평균, 가장 차가운/따뜻한 accent, outfit 평균)에서 파생합니다(`deriveEnvironmentPalette`,
+[`public/assets/README.md`](public/assets/README.md) §3-1).
+`public/assets/` 에 PNG 를 넣고 `src/systems/AssetManifest.ts` 의 `ASSET_FILE_MAP` 에 `'portrait.soha': 'portraits/soha.png'` 처럼 한 줄을 추가하면
+같은 키의 플레이스홀더가 즉시 대체됩니다. 키·크기·프레임 규격과 연출 이름(`vfx`) 목록은 [`public/assets/README.md`](public/assets/README.md) 를 보세요.
+
+- **화면 배율**: 캔버스(1280×720)는 `Scale.FIT` 으로 창에 맞춰 연속 배율로 늘어나므로 **1280×720 과 그 정수배 창에서만 화면 픽셀까지 정수배**입니다.
+  그 밖의 창 크기(예: 1366×768)에서는 텍셀 폭이 1~3px 로 섞여 보일 수 있습니다. 허브 LD 초상화만 예외로 기기 픽셀 정수 배율에 맞춰 그리므로,
+  창 크기에 따라 프레임보다 조금 작게 가운데에 놓일 수 있습니다(`public/assets/README.md` §3·§5-1).
+- **연출 이름**: `weapons[].vfx`·`skill.vfx`·대시 스킬 `clearVfx` 는 `src/systems/textureKeys.ts` 의 목록에 있는 이름만 전용 연출로 그리고,
+  모르는 이름은 부팅 때 콘솔 경고를 남긴 뒤 기본 연출로 그립니다.
 
 ## 디버그
 
-개발 서버(`npm run dev`)에서는 항상, 빌드 결과에서는 주소에 `?debug=1` 을 붙이면 브라우저 콘솔에 `window.__SUNSHOWER__` 가 생깁니다.
+개발 서버(`npm run dev`)에서는 항상, 빌드 결과에서는 주소에 `?debug=1`(또는 `?debug=true`)을 붙이면 브라우저 콘솔에 `window.__SUNSHOWER__` 가 생깁니다.
 
 ```js
 __SUNSHOWER__.quickStart('soha')          // 허브를 건너뛰고 바로 출격 ('yeonha', 시드 지정 가능)
@@ -115,20 +160,117 @@ __SUNSHOWER__.state()                     // 현재 런 요약 (방, HP/방어�
 __SUNSHOWER__.cmd({ type: 'setGodMode', on: true })
 __SUNSHOWER__.cmd({ type: 'killAllEnemies' })
 __SUNSHOWER__.cmd({ type: 'damageBoss', amount: 300 })
-__SUNSHOWER__.setAutopilot(true)          // 자동 조종 (결정론적 봇)
+__SUNSHOWER__.setAutopilot(true)          // 자동 조종 (결정론적 봇, src/sim/autopilot.ts)
 __SUNSHOWER__.setSpeed(8)                 // 시뮬레이션 배속 (1~16)
-__SUNSHOWER__.grantCurrency(40)           // 상점 시험용 조각 지급
+__SUNSHOWER__.save()                      // 저장 데이터 사본 (정산 대기 결과 hub.pendingReturn 포함)
+__SUNSHOWER__.grantCurrency(40)           // 상점 시험용 조각 지급, 반환값은 잔액
 __SUNSHOWER__.resetSave()                 // 저장 초기화 후 허브로
 ```
 
+- `cmd` 는 `teleportPlayer`·`setPlayerHp` 도 받습니다(`src/sim/simTypes.ts` 의 `SimDebugCommand`).
+- `grantCurrency` 는 소수를 내림하고 음수·비정상 값은 0 으로 보며, 잔액은 안전 정수 상한(`Number.MAX_SAFE_INTEGER` = 2^53 − 1)에서 멈춥니다.
+- 자동 조종은 집을 수 있는지와 관계없이 첫 바닥 무기로 향하므로, `dungeon.loot.maxLootWeapons` 가 0 이거나 `equipOnInteract` 가 false 인
+  데이터에서는 바닥 무기 앞에서 멈출 수 있습니다.
+- E2E 자동화: 허브 화면 `.ss-screen[data-screen="hub"]` 의 `data-phase`(`arriving` | `idle` | `dialogue` | `departing` | `leaving`)로
+  진행 단계를, `data-depart-key`(`ready` | `wait`)로 지금 `E` 출격을 받는지를 알 수 있습니다. `E` 로 출격하려면 `ready` 를 기다린 뒤
+  `E` 를 한 번 누르세요. 이미 `E` 를 눌렀다면 마지막 입력 뒤 0.4초가 지나야 `ready` 가 되므로, `E` 를 계속 누르면서 기다리면
+  `ready` 가 오지 않습니다(의도한 동작). 출격 버튼 `.ss-hub__depart-btn` 클릭에는 가드가 없습니다.
+
+## 디렉토리 구조
+
+```
+index.html                   # #app > #game-container(캔버스) + #ui-layer(DOM UI)
+src/
+  main.ts                    # 진입점: 데이터 검증 → 레이아웃 → Phaser.Game → UIRoot → DebugBridge (검증 실패 시 DOM 오류 화면)
+  data/sunshower_mvp.json    # SSOT 게임 데이터
+  types/gameData.ts          # JSON 과 1:1 대응하는 엄격한 타입
+  config/layout.ts           # 화면 레이아웃 (1280×720 = 방 480×288 × 2배 + HUD 여백)
+  core/Rng.ts                # 시드 난수 (mulberry32)
+  sim/                       # 결정론적 60Hz 전투 시뮬레이션 (Phaser·DOM·Math.random·실제 시간 없음)
+    RunSimulation.ts         #   한 런의 상태 + step(input) → SimEvent[]
+    DungeonPlanner.ts        #   방 순서·출구 방향·로스터 계획
+    player.ts enemyAI.ts bossAI.ts projectiles.ts combat.ts rooms.ts targeting.ts telegraphs.ts
+    simTypes.ts time.ts geometry.ts internalTypes.ts
+    autopilot.ts             #   디버그 자동 조종 입력 (DebugBridge.autopilot 일 때 DungeonScene 이 사용)
+    testSupport.ts           #   테스트 전용 보조 (게임 코드는 import 금지 — tests/contracts.imports.test.ts)
+  systems/                   # 데이터·저장·세션·에셋·입력
+    DataManager.ts           #   JSON 검증(교차 참조·지원 값 고정·안전 정수·강화 적용 사본·키 충돌) + 동결
+    SaveManager.ts           #   localStorage 저장 (읽기-수정-쓰기 transact, 정산 대기 결과, 손상 백업, 다른 탭 변경 알림)
+    GameSession.ts           #   선택·지킴이·강화·출격·런 결과 기록·귀환 정산 (싱글톤)
+    UpgradeApplier.ts        #   "characters.*.stats.hp" 같은 경로로 런 사본에 강화 적용
+    Economy.ts DialogueManager.ts
+    hubKeys.ts               #   허브 키 배치 순수 모듈 (데이터 키 + 허브 UI 보조 키 → 서랍 닫힘(room)/열림(shop) 배치,
+                             #   키가 빈 동작 찾기 findHubKeyGaps). 게임 데이터 타입만 가져와 DataManager·hubViewModel 이 함께 씀
+    InputManager.ts          #   DOM 키보드(event.code)/마우스 입력 → InputSnapshot, keyLabel
+    AssetManifest.ts AssetLoader.ts PlaceholderTextureFactory.ts placeholderArt.ts TextureBridge.ts textureKeys.ts
+    DebugBridge.ts           #   ?debug=1 디버그 API (window.__SUNSHOWER__)
+  render/                    # Phaser 렌더링 (시뮬레이션 상태를 그리기만 함)
+    DungeonRenderer.ts       #   던전 렌더러 (아래 레이어 조립, 이벤트 → 연출)
+    RoomLayer.ts EntityLayer.ts FloorItemLayer.ts ProjectileLayer.ts SwingLayer.ts TelegraphLayer.ts VfxLayer.ts MascotFollower.ts
+    HubBackdrop.ts           #   허브 캔버스 배경
+    renderMath.ts            #   순수 배치 계산 (안전 영역, HP 바·마스코트·힌트 자리, 피격 플래시·깜박임, 정수 배율)
+    colors.ts depth.ts textures.ts
+  scenes/                    # BootScene → HubScene ⇄ DungeonScene
+    BootScene.ts HubScene.ts DungeonScene.ts sceneKeys.ts sceneData.ts
+    hubViewModel.ts          #   세션 상태 → 허브 화면 상태, 키 해석·출격 가드, 입장 대사 문맥, 저장 알림 (순수 함수)
+    dungeonViewModel.ts      #   시뮬레이션 상태 → HUD·토스트·컷인·결과, 결과 확인 키, 런 결과 1회 기록 (순수 함수)
+  ui/                        # DOM UI: 허브 화면, HUD, VN 대화창, LD 포트레이트, 토스트, 스킬 컷인, 결과 화면
+    UIRoot.ts HubView.ts HudView.ts DialogueBox.ts PortraitFrame.ts Toasts.ts CutIn.ts ResultOverlay.ts
+    strings.ts dom.ts fonts.ts uiTypes.ts ui.css
+public/assets/README.md      # 실제 아트(PNG) 교체 가이드
+docs/IMPLEMENTATION_SPEC.md  # 규칙 해석·모듈 계약 명세
+tests/                       # vitest (node 환경) — 아래 '테스트' 절
+```
+
+## 아키텍처
+
+```
+sunshower_mvp.json ──▶ DataManager(검증·동결) ──▶ GameSession(선택·강화·대화·정산) ◀──▶ SaveManager(localStorage)
+                                   │
+                    startRun(): 원본의 깊은 복사본에 강화 적용(freshRunCopy)
+                                   ▼
+ InputManager ──InputSnapshot──▶ RunSimulation.step() ──SimEvent[]──▶ DungeonRenderer(Phaser)  ── 월드
+   (DOM 입력, 또는 autopilot)    (고정 60Hz, 시드 RNG)   └─RunSimView─▶ dungeonViewModel ──▶ HudView/Toasts/CutIn/ResultOverlay(DOM) ── UI
+```
+
+- **계층**: `src/sim`(규칙) → `src/systems`(데이터·저장·세션·에셋·입력) → `src/scenes`(Phaser 씬이 흐름을 잇고, 순수 뷰모델이 상태를 화면 상태로 바꿈)
+  → `src/ui`(DOM 화면) · `src/render`(Phaser 그리기). 뷰모델(`hubViewModel.ts`·`dungeonViewModel.ts`), 렌더 배치 계산(`renderMath.ts`),
+  허브 키 배치(`hubKeys.ts`)는 Phaser·DOM 없이 돌아가는 순수 모듈이라 vitest 로 직접 검증합니다.
+- **시뮬레이션과 표현의 분리**: `src/sim` 은 Phaser·DOM·`Math.random`·실제 시간을 쓰지 않습니다. 같은 시드와 입력이면 항상 같은 결과가 나오고,
+  브라우저 없이 vitest 로 전투 규칙을 검증합니다. 씬은 고정 60Hz 누산기 루프로 `step()` 을 돌리고, 렌더러와 UI 는 읽기 전용 뷰(`RunSimView`)만 봅니다.
+  디버그 자동 조종(`src/sim/autopilot.ts`)도 같은 `InputSnapshot` 을 만들어 넣을 뿐입니다.
+- **틱 순서**: `meta.rules.tickOrder` (`skill → basic → eraseProjectiles → damageEnemies → checkClear → damagePlayer → recoverIfAlive`)를 그대로 따릅니다.
+  순서를 바꾸면 결과가 달라지는 쌍 테스트(`tests/sim.tickOrder.test.ts`)로 데이터 주도 실행을 확인합니다.
+- **UI 레이어**: 한글 텍스트와 LD 초상화를 선명하게 보이도록 DOM 오버레이로 그리고, 캔버스 크기에 맞춰 함께 확대/축소합니다(폰트: Galmuri11).
+  캔버스와 UI 는 `Scale.FIT` 연속 배율이라 1280×720 과 그 정수배 창에서만 픽셀 폭이 고릅니다(위 '화면 배율').
+- **데이터 주도**: TS 코드에는 게임 수치·이름·대사가 없습니다. JSON 을 고치면 다음 실행부터 반영되고, 잘못되거나 구현되지 않은 값은
+  부팅 시 문제 목록으로 표시됩니다(위 '데이터 검증').
+- **저장과 정산**: 런 결과는 `runEnded` 순간 `GameSession.finishRun` 이 저장의 `hub.pendingReturn` 에 기록하고, 허브 입장 때
+  `consumePendingReturn` 이 지갑 반영과 기록 비우기를 한 번의 저장 쓰기로 처리합니다(한 번만 지급).
+
 ## 테스트
 
-`npm test` 는 다음을 검증합니다.
+`npm test` 는 `tests/` 의 35개 파일을 node 환경에서 실행합니다.
 
-- 계약: 틱/시간 변환, 기하(가장자리 거리, 부채꼴 판정, 스윕 충돌), 시드 난수, 레이아웃
-- 데이터 계층: JSON 검증, 와일드카드 경로 강화 적용, 상점 규칙, 저장 손상 복구, 대사 순환 매칭, 지킴이/기본 선택, 정산 1회 지급
-- 시뮬레이션: 결정론, 던전 계획(방 순서·로스터·출구), 근접 1회 접촉, MP 부족 시 기본 무기, 사거리 내 대상 없음 → 발사 안 함,
-  방어막 회복 타이밍, 피격 무적 650ms·동시 피격 최고 피해 1건, 대시(96px·무적·탄 제거), 펄스 재탐색, 적 AI, 보스 2페이즈 전환, 방 정리
+- **계약·코드 경계**: `contracts`(틱/시간 변환, 기하, 시드 난수, 레이아웃), `contracts.imports`(게임 코드(src/)는 테스트 보조 모듈
+  `src/sim/testSupport.ts` 를 어떤 형태로도 import 하지 않음 — 정적 검사)
+- **데이터 검증**: `data.validation`(동봉 JSON, 구조·교차 참조·지원 값 고정·규칙 간 일치), `data.keys`(`defaultKeys` 허용 목록, 허브 보조 키 가림),
+  `data.safeIntegers`(0 이상 안전 정수 경계와 SaveManager·Economy 기준 일치, 한 런 보상 누계 상한), `data.supportedValues`(0/1 지원 값의 실제 동작),
+  `data.upgradeCopies`(강화 적용 사본 — 공격 간격 강화는 통과, `fireRate` 는 원본만 검사)
+- **데이터 계층**: `data.upgrades`(와일드카드 경로 강화 적용), `data.economy`(상점 규칙·귀환 지급액), `data.dialogue`(대사 순환 매칭·허브 라인),
+  `data.save`(저장 키·손상 복구·저장 실패·값 검증), `data.save.sync`(여러 탭 읽기-수정-쓰기, storage 이벤트 알림, transact, 원본 백업),
+  `data.session`(지킴이/기본 선택, 출격, 정산 1회 지급), `data.session.persist`(정산 대기 결과의 영속과 새로고침 뒤 정산),
+  `systems.hubKeys`(허브 키 배치 모듈의 순수성·재수출, `findHubKeyGaps`)
+- **시뮬레이션**: `sim.plan`(결정론, 던전 계획), `sim.player`(근접 1회 접촉, MP 부족 시 기본 무기, 대상 없음 → 발사 안 함, 휘두르기 탄 제거),
+  `sim.skill`(대시·펄스 재탐색), `sim.defense`(방어막 회복 타이밍, 피격 무적·동시 피격 최고 피해 1건), `sim.enemy`(적 AI), `sim.boss`(보스 패턴·2페이즈 전환),
+  `sim.room`(방 정리·취소, 상호작용 거리, 루팅 추첨, RNG 소비 순서), `sim.tickOrder`(단계 순서를 바꾸면 결과가 달라짐), `sim.autopilot`(자동 조종 모듈 경계)
+- **통합 흐름**: `integration.runFlow`(강화 구매 → 출격 런, 귀환 뒤 루팅 무기 폐기)
+- **뷰모델·씬**: `scene.hubViewModel`(허브 화면 상태·상점 표기·대사 화자·귀환 정산), `scene.hubKeys`(허브 키 배치, 확정 키 가드 경계, 출격 키 조용한 구간,
+  허브 대사 진행 키, HubScene 연결 원문 검사), `scene.hubArrival`(귀환 대사 문맥, '정리한 전투 방' 라벨, 저장 알림, 다른 탭 변경),
+  `scene.dungeonViewModel`(HUD 상태·토스트·컷인·결과, 결과 확인 키), `scene.dungeonRunEnd`(런 결과를 결과 화면 전에 정확히 1회 기록),
+  `scene.dungeonHudCss`(보스 HP 바 위치, HUD 초상화 축소 렌더링)
+- **렌더·에셋**: `render.renderMath`(안전 영역, 적 HP 바·마스코트·힌트 자리, 피격 플래시 > 무적 깜박임과 깜박임 위상, 픽셀아트 배율),
+  `render.portraitFit`(LD 포트레이트 기기 픽셀 정수 배율), `assets.environmentPalette`(데이터 색 → 환경 팔레트), `assets.vfxNames`(연출 이름 목록·모르는 이름 경고)
 
 ## 라이선스 메모
 
