@@ -2,6 +2,8 @@
  * 게임 세션 — 허브(물거울 찻집)와 던전 사이의 진행 상태를 잇는 싱글톤.
  *
  * - 캐릭터 선택 (hub)
+ *   · 기본 선택은 저장소 최신 원문을 먼저 확인한 뒤 정한다(applyDefaultSelection — 다른 탭의 변경·읽기 복구로 원본을 다시 읽었으면
+ *     그 원본의 직전 지킴이를 따른다. 첫 읽기만 실패한 세션이 임시 기본값으로 선택을 정하지 않게).
  *   · firstSelection = 'playerChoice': 첫 방문(직전 지킴이 기록 없음)에는 기본 선택이 없다(null).
  *   · nextDefault = 'previousKeeper': 이후 기본 선택은 직전 런의 찻집 지킴이.
  *   · allowReselect: 기본 선택이 있어도 다른 캐릭터로 바꿀 수 있다.
@@ -9,11 +11,16 @@
  * - 출격(startRun): 시드 결정 → (정산 대기 결과가 남아 있으면 먼저 정산) + lastKeeperId 저장 → 원본 데이터의 깊은 복사본에
  *   업그레이드 적용(buildRunData). HP/방어막/MP 풀 회복은 시뮬레이션 생성자가 이 사본의 최대치로 수행한다(applyBeforeRefill).
  * - 귀환(finishRun → consumePendingReturn): grantAt = 'returnOnce'.
- *   · finishRun 은 런 결과를 저장의 hub.pendingReturn 에 즉시 기록한다 — 결과 화면에서 새로고침하거나 탭을 닫아도 남는다.
+ *   · finishRun 은 런 결과를 저장의 hub.pendingReturn 에 즉시 기록한다 — 결과 화면에서 새로고침하거나 탭을 닫아도 남는다
+ *     (저장소를 읽고 쓸 수 있을 때. 저장할 수 없으면(canPersist = false) 결과 화면이 기존 저장 경고를 띄운다 — DungeonScene).
  *   · 정산 대기 결과는 저장(SaveManager 스냅샷)에만 둔다. 그래서 새 세션(새로고침)은 생성 시 저장의 결과를 그대로 이어받고,
  *     다른 탭과도 같은 결과를 공유한다.
  *   · consumePendingReturn 은 저장소 최신 상태에서 지갑 증가와 hub.pendingReturn 비우기를 한 번의 저장 쓰기로 처리한다.
  *     먼저 정산한 쪽만 지급하므로 중복 지급도 유실도 없다.
+ *   · 저장소 읽기가 실패하는 동안(SaveManager.lastReadFailed)의 정산·기록은 이번 세션의 메모리에만 반영된다. 읽기가 복구되면
+ *     SaveManager 의 원본 우선 규칙에 따라 그 자리에서 이어 쓰이거나(원본이 기준 원문과 같을 때, 또는 첫 읽기 실패 세션의 원본이
+ *     '저장 없음'일 때) 버려진다. 버려지면 원본에 남은 정산 대기 결과가 다음 입장·출격에서 1회 정산되므로 이중 지급은 없다
+ *     (읽기 실패 중에 끝낸 런의 결과는 이때 사라질 수 있다. 읽기가 끝내 돌아오지 않은 채 새로고침해도 사라진다).
  *   · 저장의 결과는 SaveManager 가 형태를, GameSession 이 현재 데이터 기준 유효성(outcome·캐릭터 id)을 확인한다.
  *     데이터와 맞지 않는 결과는 정산하지 않고 버린다(경고).
  *   · 던전 도중(런 종료 전)에 새로고침하면 그 런은 기록되지 않는다 (runEnded 뒤에야 finishRun 을 부른다).
@@ -163,10 +170,17 @@ export class GameSession {
     }
   }
 
-  /** 기본 선택을 현재 선택으로 설정하고 반환한다 (null 이면 선택 해제 상태) */
+  /**
+   * 기본 선택을 현재 선택으로 설정하고 반환한다 (null 이면 선택 해제 상태).
+   * 저장소 최신 원문을 먼저 확인한다(change 없는 transact — 원본이 기준 원문과 같으면 보류했던 변경만 이어 쓴다) — 다른 탭의 변경이나
+   * 읽기 복구로 원본을 다시 읽었으면 그 원본의 직전 지킴이로 정한다. 읽기가 실패하면 이번 세션의 스냅샷으로 정한다.
+   * 원본을 다시 읽은 transact 가 끝날 때 나가는 알림(onExternalChange)의 구독자도 새 기본 선택을 보도록 레시피 안에서 대입한다.
+   */
   applyDefaultSelection(): string | null {
-    this.selectedId = this.computeDefaultSelection();
-    return this.selectedId;
+    return this.save.transact(() => {
+      this.selectedId = this.computeDefaultSelection();
+      return { value: this.selectedId };
+    });
   }
 
   /** 선택된 캐릭터 기준의 찻집 지킴이 (선택이 없거나 선택 불가 캐릭터면 null) */

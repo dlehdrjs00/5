@@ -1,6 +1,7 @@
 /**
  * 저장 관리자 — 여러 탭(같은 저장 키) 동기화, transact 읽기-수정-쓰기, 손상 원본 백업.
  * 브라우저의 두 탭은 같은 MemoryStorage 를 쓰는 SaveManager 두 개로, window 'storage' 이벤트는 가짜 이벤트 대상으로 흉내 낸다.
+ * [3차] 정책 9: 외부 변경 알림은 재진입 구간(transact·'storage' 이벤트 처리)이 끝난 뒤 보내므로 구독자 안에서 저장을 바꿀 수 있다.
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import raw from '../src/data/sunshower_mvp.json';
@@ -381,5 +382,44 @@ describe('복구할 수 없는 저장 원본 백업', () => {
     tab.addNumber(currencyId, 1);
     expect(storage.getItem(backupKeyFor(storageKey))).toBe(corruptJson);
     expect(stored(storage).economy[currencyId]).toBe(saveDefault[currencyId] + 1);
+  });
+});
+
+describe('[3차] 정책 9 · R2-B5 — 외부 변경 알림은 재진입 구간(transacting)이 끝난 뒤 보낸다: 구독자 안에서 저장을 바꿔도 재진입 Error 가 아니다', () => {
+  it("'storage' 이벤트로 다시 읽은 알림: 이벤트 처리를 마친 뒤 알리므로 구독자 안의 addNumber 가 최신 원문 위에 1회 기록된다(구독자 오류 없음)", () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const storage = new MemoryStorage();
+    const events = new FakeStorageEvents();
+    const tabB = makeSave(storage, events);
+    const seen: number[] = [];
+    tabB.onExternalChange(() => {
+      seen.push(tabB.addNumber(currencyId, 1));
+    });
+    makeSave(storage).setNumber(currencyId, 20);
+    const setItem = vi.spyOn(storage, 'setItem');
+    events.emit(storageKey);
+    expect(seen).toEqual([21]);
+    expect(setItem).toHaveBeenCalledTimes(1);
+    expect(stored(storage).economy[currencyId]).toBe(21);
+    expect(tabB.getNumber(currencyId)).toBe(21);
+    expect(tabB.canPersist).toBe(true);
+    expect(error).not.toHaveBeenCalled();
+  });
+
+  it('쓰기 직전 확인(transact)으로 다시 읽은 알림: transact 를 마친 뒤 알리므로 구독자 안의 addNumber 가 그 쓰기 위에 이어 기록된다(구독자 오류 없음)', () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const storage = new MemoryStorage();
+    const tabB = makeSave(storage);
+    const seen: number[] = [];
+    tabB.onExternalChange(() => {
+      seen.push(tabB.addNumber(currencyId, 1));
+    });
+    makeSave(storage).setNumber(currencyId, 7);
+    const setItem = vi.spyOn(storage, 'setItem');
+    expect(tabB.addNumber(currencyId, 2)).toBe(9);
+    expect(seen).toEqual([10]);
+    expect(setItem).toHaveBeenCalledTimes(2);
+    expect(stored(storage).economy[currencyId]).toBe(10);
+    expect(error).not.toHaveBeenCalled();
   });
 });

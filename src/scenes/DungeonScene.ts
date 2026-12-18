@@ -18,6 +18,10 @@
  *                 (RunEndRecorder, 런마다 정확히 1회) → RESULT_DELAY_MS 동안 연출(렌더는 계속) → ResultOverlay →
  *                 확인 시 HubScene 전환만 한다 (정산은 허브가 consumePendingReturn 으로 1회).
  *                 결과 화면에서 새로고침하거나 탭을 닫아도 기록이 남아 다음 허브 입장에서 정산된다.
+ *                 저장할 수 없어 기록이 이번 세션의 메모리에만 있으면(canPersist = false: 저장소 읽기 실패로 보류·쓰기 실패·
+ *                 메모리 저장소) 결과 화면 위에 허브와 같은 기존 저장 경고 토스트를 띄운다(Toasts.setRaised). 기준은 기록 직후의
+ *                 저장 상태다(captureResultSave) — 결과 화면을 띄울 때(resultSaveWarningAtShow) 그 사이 버림 없이 기록됐으면 띄우지
+ *                 않고, 기록 직후 저장했으면 그 뒤의 읽기 실패로 거짓 경고를 띄우지 않는다.
  *                 결과 화면 도중 디버그 재출격(startRun 이 대기 결과를 먼저 정산)이나 저장 초기화로 씬이 바뀌어도
  *                 확인 대기는 세대 번호로 무효가 되어 허브 전환·중복 기록이 일어나지 않는다.
  *   SHUTDOWN    : DebugBridge 해제, InputManager·렌더러·DOM 화면·타이머 정리 (씬을 몇 번 오가도 누수 없음).
@@ -43,6 +47,10 @@ import type { ReturnOutcome } from '../types/gameData';
 import {
   DungeonToastPolicy,
   RunEndRecorder,
+  captureResultSave,
+  resultSaveWarning,
+  resultSaveWarningAtShow,
+  type ResultSaveCapture,
   buildCutInInfo,
   buildHudState,
   buildResultConfirmKeys,
@@ -61,6 +69,8 @@ const MAX_STEPS_PER_FRAME = 5;
 const MAX_FRAME_DELTA_MS = 100;
 /** 런 종료 후 결과 화면을 띄우기까지의 연출 시간(ms, 렌더는 계속된다) */
 const RESULT_DELAY_MS = 1000;
+/** 결과 화면의 저장 경고 표시 시간(ms) — 허브 저장 알림(HubScene HUB_FX.saveNoticeMs)과 같은 시간 */
+const RESULT_SAVE_NOTICE_MS = 5200;
 /**
  * 알림(토스트)이 가리지 않아야 할 플레이어 주변 영역 — 플레이어 위치(발 기준)에서 잰 월드 px.
  * SD 스프라이트(원점 y 0.75 라 대부분이 위쪽)와 곁을 떠다니는 마스코트를 덮는 표시 상수(게임 규칙 아님).
@@ -85,6 +95,8 @@ export class DungeonScene extends Phaser.Scene {
   private resultTimer: Phaser.Time.TimerEvent | null = null;
   /** 이번 런 결과를 runEnded 시점에 정산 대기로 1회 기록한다 */
   private runEndRecorder: RunEndRecorder | null = null;
+  /** 런 결과를 기록한 직후의 저장 상태 — 결과 화면 저장 경고의 기준 (아직 기록 전이면 null) */
+  private resultSaveCapture: ResultSaveCapture | null = null;
   private phase: DungeonPhase = 'running';
   private accumulatorMs = 0;
   /** 렌더러에 마지막으로 buildRoom 한 방 (roomIndex:enterTick) — 같은 방을 두 번 짓지 않는다 */
@@ -136,6 +148,7 @@ export class DungeonScene extends Phaser.Scene {
     this.viewContext = context;
     this.toastPolicy = new DungeonToastPolicy(context);
     this.runEndRecorder = new RunEndRecorder(GameSession.get());
+    this.resultSaveCapture = null;
 
     const screen = ui.createScreen(SCREEN_NAME);
     this.hud = new HudView(screen);
@@ -274,6 +287,8 @@ export class DungeonScene extends Phaser.Scene {
     this.controls?.setEnabled(false);
     // 결과 화면을 띄우기 전에 런 결과를 저장에 남긴다 (결과 화면에서 새로고침·탭 닫기를 해도 보상이 사라지지 않는다)
     this.recordRunEnd(outcome);
+    // 기록 직후의 저장 상태가 결과 화면 저장 경고의 기준이다 (결과 화면은 RESULT_DELAY_MS 뒤에 뜬다)
+    this.resultSaveCapture = captureResultSave(GameSession.get().save);
     const generation = this.generation;
     this.resultTimer = this.time.delayedCall(RESULT_DELAY_MS, () => {
       this.resultTimer = null;
@@ -305,12 +320,30 @@ export class DungeonScene extends Phaser.Scene {
     this.phase = 'result';
     this.toasts?.clear();
     this.cutIn?.stop();
-    await overlay.show(buildResultInfo(sim, context, outcome));
+    const closed = overlay.show(buildResultInfo(sim, context, outcome));
+    this.showResultSaveWarning();
+    await closed;
     // 결과 화면이 떠 있는 동안 씬이 다른 이유(디버그 재출격·저장 초기화 등)로 종료되었으면 아무것도 하지 않는다
     if (generation !== this.generation || this.phase !== 'result') return;
     // 런 결과는 runEnded 때 이미 기록했다 — 확인은 허브 전환만 맡는다 (정산은 허브 입장에서 1회)
     this.phase = 'leaving';
     this.scene.start(SceneKeys.Hub);
+  }
+
+  /**
+   * 런 결과를 저장소에 기록하지 못했으면(저장 불가 — 이번 세션의 메모리에만 있다) 결과 화면 위에 기존 저장 경고를 띄운다.
+   * 결과 화면에서 새로고침하거나 창을 닫으면 그 결과가 사라질 수 있다는 것을 허브와 같은 문구로 알린다.
+   * 기준은 기록 직후의 저장 상태다 (resultSaveWarningAtShow — 그 사이 버림 없이 기록됐으면 띄우지 않는다).
+   */
+  private showResultSaveWarning(): void {
+    const toasts = this.toasts;
+    if (toasts === null) return;
+    const save = GameSession.get().save;
+    const captured = this.resultSaveCapture;
+    const text = captured === null ? resultSaveWarning(save) : resultSaveWarningAtShow(captured, save);
+    if (text === null) return;
+    toasts.setRaised(true);
+    toasts.show(text, 'warn', RESULT_SAVE_NOTICE_MS);
   }
 
   // -------------------------------------------------------------------------
@@ -348,6 +381,7 @@ export class DungeonScene extends Phaser.Scene {
     this.viewContext = null;
     this.toastPolicy = null;
     this.runEndRecorder = null;
+    this.resultSaveCapture = null;
     this.lastBossInfo = null;
     this.builtRoomKey = '';
     this.accumulatorMs = 0;

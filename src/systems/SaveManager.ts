@@ -13,6 +13,28 @@
  *     SaveManager 는 형태만 검사한다 (outcome·캐릭터 id 가 현재 데이터에서 유효한지는 GameSession 이 확인한다).
  *
  * - 저장소: 주입된 storage → 없으면 globalThis.localStorage → 없거나 접근 예외면 메모리 저장소(canPersist = false).
+ * - 저장소 읽기(getItem)는 세 가지로 구별한다.
+ *   · 원문(문자열): 해석해 스냅샷으로 쓴다 (아래 load 규칙).
+ *   · 저장 없음(null): 정상적인 빈 저장이다. 기본값으로 시작하고 첫 변경 때 새 저장을 쓴다.
+ *     (규격 밖 저장소가 돌려준 undefined 도 저장 없음으로 본다)
+ *   · 읽기 실패(예외): 최신 원문을 확인하지 못한 상태다(lastReadFailed = true, canPersist = false).
+ * - 원본 보호 — 최신 원문을 확인하지 못한 동안에는 자동 저장(transact 와 그 위의 모든 변경 메서드)이 저장소에 쓰거나 지우지 않는다.
+ *   변경은 이번 세션의 메모리 스냅샷에만 적용해 플레이를 이어 가고(hasUnsavedChanges), 쓰기는 다음 읽기가 성공할 때까지 보류한다.
+ *   생성 때 첫 읽기가 실패하면 임시 기본값으로 시작한다. 이 임시 기본값과 그 위의 변경은 원본이 아니므로 저장소에 쓰지 않는다.
+ * - 읽기 복구(원본 우선) — 읽기가 다시 성공하면(쓰기 직전의 확인·'storage' 이벤트·flush) 원본을 먼저 확인한다.
+ *   (load 는 다시 읽으라는 요청이라 예외다 — 원본이 같아도 늘 원본을 따르며 보류 변경을 버린다. 아래 load)
+ *   · 원본이 기준 원문(이 세션이 마지막으로 읽었거나 쓴 원문)과 같으면, 보류한 변경은 바로 그 원본 위에 쌓은 것이므로 그 자리에서 이어 쓴다
+ *     (변경이 있는 transact 면 원본 + 보류 변경 + 이번 변경을 setItem 1회로, 변경이 없는 확인·'storage' 이벤트·flush 면 보류 변경을 1회로).
+ *   · 기준 원문을 모르는데(첫 읽기부터 실패) 원본이 '저장 없음'이면 같은 경우로 본다 — 임시 기본값은 빈 저장을 해석한 상태와 같아서
+ *     덮을 원본도, 두 번 정산할 결과도 없다. 기준 원문을 '키 없음'으로 정하고 이어 쓴다.
+ *     단, 기준 원문을 모르는 동안 다른 탭의 저장 변경('storage' 이벤트)을 받았으면 그 '저장 없음'은 다른 탭의 초기화일 수 있으므로
+ *     이 예외를 쓰지 않고 아래처럼 원본(저장 없음)을 따른다 — 다른 탭의 초기화를 이 탭의 임시 진행으로 되돌리지 않는다.
+ *   · 그 밖에 다르거나(다른 탭의 변경) 기준 원문을 모르면(첫 읽기부터 실패해 임시 기본값으로 시작한 세션) 원본을 다시 읽어 따르고,
+ *     보류한 변경은 버린다(console.warn, discardCount). 이번 변경만 그 원본 위에 다시 계산해 쓴다.
+ *   · 두 상태를 섞지 않으므로 임시 기본값이 원본을 덮지 않고, 정산 대기 결과(hub.pendingReturn)는 저장소에 기록되는 쪽에서 한 번만 정산된다.
+ * - flush: 기록하지 못한 변경이 있을 때만 위 규칙으로 확인해 기록한다
+ *   (페이지를 떠나기 직전 등 — main.ts 가 pagehide 와 문서가 숨겨질 때(visibilitychange)에 부른다).
+ * - 사용자가 확인한 reset 은 자동 저장이 아니므로 읽기 실패 중에도 저장 기록을 지운다 (아래 reset).
  * - load: JSON 파싱 실패 / 버전 불일치 / 필드 누락 / 비정상 값을 saveDefault·기본값으로 복구한다.
  *   · economy 값(통화·업그레이드 레벨)은 0 이상 안전 정수만 유효하다: 소수는 내림, 안전 정수를 넘거나 음수·비숫자면 기본값.
  *   · 읽기 전용: 복구 결과는 다음 저장 때 기록된다. 복구 내역은 loadIssues 와 console.warn 으로 알린다.
@@ -23,7 +45,10 @@
  *   원문과 다르면(다른 탭의 변경) 먼저 다시 읽고 그 위에 변경을 적용한다. addNumber 같은 상대 변경과
  *   transact 레시피(강화 구매·귀환 정산)는 최신 값으로 계산되므로 여러 탭이 번갈아 써도 지갑이 되돌아가지 않는다.
  * - 다른 탭의 변경: 같은 storageKey 의 window 'storage' 이벤트를 받아 스냅샷을 다시 읽고 onExternalChange 구독자에게 알린다.
+ *   브라우저는 이 이벤트를 다른 문서의 변경에만, 작업 큐로(비동기) 보낸다. 쓰거나 지우는 도중(transact·reset·이벤트 처리)에
+ *   동기로 다시 들어온 이벤트는 무시하고 다음 확인에 맡긴다(동기로 알리는 저장소 대역에서만 생기는 재진입).
  * - 저장 실패(용량 초과·보안 정책 등) 시 console.warn 후 메모리 상태를 그대로 유지한다 (lastWriteFailed · canPersist 로 공개).
+ *   기록하지 못한 변경은 다음 확인에서 원본이 기준 원문과 같으면 함께 기록하고, 다르면(다른 탭의 변경) 원본을 따르며 버린다.
  * - data 는 동결된 스냅샷이다. 변경은 반드시 메서드로 한다 (직접 대입은 엄격 모드에서 TypeError).
  */
 
@@ -175,8 +200,16 @@ interface LoadResult {
   discarded: boolean;
 }
 
-/** 저장소 읽기 결과 (getItem 예외는 ok: false) */
+/** 저장소 읽기 결과 (getItem 예외는 ok: false — 정상적인 빈 저장 null 과 구별한다) */
 type RawRead = { ok: true; text: string | null } | { ok: false; error: unknown };
+
+/** 쓰기 직전·'storage' 이벤트 때 저장소 최신 원문을 확인한 결과 */
+interface SyncResult {
+  /** 이번 읽기가 성공해 최신 원문을 확인했는가 (false 면 저장소에 쓰지 않는다) */
+  confirmed: boolean;
+  /** 원본을 따라 스냅샷을 다시 읽었는가 (구독자에게 외부 변경으로 알린다) */
+  reloaded: boolean;
+}
 
 /** 저장에서 읽은 수량 값의 해석 */
 type StoredAmount =
@@ -242,6 +275,14 @@ function freezeSave(data: SaveData): SaveData {
   if (data.hub.pendingReturn !== null) Object.freeze(data.hub.pendingReturn);
   Object.freeze(data.hub);
   return Object.freeze(data);
+}
+
+/**
+ * 두 스냅샷의 내용이 같은가 (저장 원문으로 비교한다 — applyChange 는 기존 키 순서를 그대로 두므로 같은 내용이면 같은 원문이다.
+ * 순서만 다른 같은 내용을 다르다고 볼 수는 있지만, 그 경우에도 '기록하지 못한 변경'을 보수적으로 남길 뿐이다)
+ */
+function sameSave(a: SaveData, b: SaveData): boolean {
+  return a === b || JSON.stringify(a) === JSON.stringify(b);
 }
 
 function defaultHub(): HubProgress {
@@ -570,14 +611,28 @@ export class SaveManager {
   private readonly defaults: Readonly<Record<string, number>>;
   private snapshot: SaveData;
   private issues: readonly string[];
-  /** 마지막으로 읽거나 쓴 저장소 원문 (null: 키 없음, undefined: 읽기 예외로 아직 모름 → 다음 읽기에서 다시 해석) */
+  /**
+   * 기준 원문 — 스냅샷이 바탕으로 삼은 저장소 원문 (마지막으로 읽었거나 이 세션이 쓰거나 지운 결과).
+   * null: 키 없음(정상적인 빈 저장), undefined: 첫 읽기가 실패해 아직 모름 → 다음 읽기가 성공하면 원본을 따른다.
+   */
   private lastRaw: string | null | undefined = undefined;
   /** 통째로 버린 원문 — 덮어쓰거나 지우기 전에 백업해야 한다 (없으면 null) */
   private discardedRaw: string | null = null;
   /** 이번 세션에 손상 원본을 백업한 키 */
   private backedUpKey: string | null = null;
   private writeFailed = false;
-  /** transact 레시피 실행 중 (재진입 금지) */
+  /** 가장 최근의 저장소 읽기가 실패했는가 — 최신 원문을 확인하지 못한 동안 자동 저장은 원본을 쓰거나 지우지 않는다 */
+  private readFailed = false;
+  /** 스냅샷에 저장소에 아직 기록하지 못한 변경이 있는가 (읽기 실패로 보류했거나 쓰기·지우기가 실패했다) */
+  private unsaved = false;
+  /**
+   * 기준 원문을 모르는 동안(첫 읽기 실패) 다른 탭의 저장 변경('storage' 이벤트)을 받았는가.
+   * 받았으면 원본의 '저장 없음'이 다른 탭의 초기화일 수 있어, 임시 진행을 이어 쓰지 않고 원본을 따른다.
+   */
+  private foreignChangeSeen = false;
+  /** 원본을 따르며 기록하지 못한 변경을 버린 횟수 (discardCount) */
+  private discards = 0;
+  /** transact 레시피 실행 중이거나 저장소를 쓰거나 지우는 중 (재진입 금지 — 이벤트 처리기는 이때 들어온 이벤트를 무시한다) */
   private transacting = false;
   private eventSource: StorageEventSource | null;
   private readonly externalListeners = new Set<ExternalChangeEntry>();
@@ -594,8 +649,14 @@ export class SaveManager {
 
     this.snapshot = createDefaultSave(this.defaults);
     this.issues = Object.freeze([]);
-    this.loadFrom(this.readRaw());
-    this.warnIssues();
+    const read = this.readRaw();
+    if (read.ok) {
+      this.replaceFromStorage(read.text, 'init');
+      this.warnIssues();
+    } else {
+      // 원본을 모른다 — 임시 기본값으로 시작한다(기준 원문 undefined). 이 상태로는 저장소에 쓰지 않는다
+      this.noteReadFailure(read.error);
+    }
 
     this.eventSource = resolveEventSource(opts.storageEvents, this.storageKind);
     this.eventSource?.addEventListener('storage', this.handleStorageEvent);
@@ -616,9 +677,13 @@ export class SaveManager {
     return this.defaults;
   }
 
-  /** 진행이 새로고침 뒤에도 남는가 (메모리 저장소로 대체했거나 마지막 쓰기가 실패했으면 false) */
+  /**
+   * 지금의 진행이 새로고침 뒤에도 남는가. 다음 가운데 하나라도 해당하면 false:
+   * 메모리 저장소로 대체했다 · 가장 최근의 읽기가 실패했다(원본을 확인하지 못해 쓰기를 보류) ·
+   * 마지막 쓰기·지우기가 실패했다 · 저장소에 아직 기록하지 못한 변경이 있다.
+   */
   get canPersist(): boolean {
-    return this.storageKind !== 'memory' && !this.writeFailed;
+    return this.storageKind !== 'memory' && !this.readFailed && !this.writeFailed && !this.unsaved;
   }
 
   /** 마지막 저장 쓰기(또는 지우기)가 실패했는가. 다음 쓰기가 성공하면 false 로 돌아온다 */
@@ -626,45 +691,97 @@ export class SaveManager {
     return this.writeFailed;
   }
 
+  /**
+   * 가장 최근의 저장소 읽기(getItem)가 예외로 실패했는가 — 최신 원문을 확인하지 못해 자동 저장을 보류하고 있다.
+   * 다음 읽기가 성공하면 false 로 돌아온다. (정상적인 빈 저장 null 은 실패가 아니다)
+   */
+  get lastReadFailed(): boolean {
+    return this.readFailed;
+  }
+
+  /** 스냅샷에 저장소에 아직 기록하지 못한 변경이 있는가 (읽기 실패로 보류했거나 쓰기·지우기가 실패했다) */
+  get hasUnsavedChanges(): boolean {
+    return this.unsaved;
+  }
+
+  /**
+   * 이 관리자가 원본을 따르며(다른 탭의 변경·기준 원문을 모름·load) 기록하지 못한 변경을 버린 횟수.
+   * 버릴 때마다 1씩 늘고 줄지 않는다 — 어떤 시점 뒤에 보류한 진행이 버려졌는지 비교하는 데 쓴다 (결과 화면 저장 경고).
+   */
+  get discardCount(): number {
+    return this.discards;
+  }
+
   /** 이번 세션에 복구할 수 없는 저장 원본을 백업한 키 (없으면 null) */
   get backupKey(): string | null {
     return this.backedUpKey;
   }
 
-  /** 저장소에서 다시 읽는다 (손상 시 기본값으로 복구) */
+  /**
+   * 저장소에서 다시 읽는다 (손상 시 기본값으로 복구). 원본을 따르므로 기록하지 못한 변경은 버린다.
+   * 읽기가 실패하면 지금 스냅샷을 그대로 두고(확인한 진행을 임시 기본값으로 바꾸지 않는다) lastReadFailed 만 표시한다.
+   */
   load(): SaveData {
     this.assertNotTransacting();
-    this.loadFrom(this.readRaw());
+    const read = this.readRaw();
+    if (!read.ok) {
+      this.noteReadFailure(read.error);
+      return this.snapshot;
+    }
+    this.noteReadSuccess();
+    this.replaceFromStorage(read.text, 'load');
     this.warnIssues();
     return this.snapshot;
   }
 
   /**
    * 현재 상태를 저장소에 기록한다. 다른 탭이 저장을 바꿨으면 먼저 그 상태를 다시 읽어 기록한다(덮어쓰지 않는다).
-   * 실패하면 경고만 남기고 메모리 상태를 유지한다 (lastWriteFailed).
+   * 실패하면 경고만 남기고 메모리 상태를 유지한다 (lastWriteFailed). 읽기가 실패하면 쓰지 않는다 (lastReadFailed).
    */
   save(): void {
     this.transact(() => ({ value: undefined, change: {} }));
   }
 
-  /** 모든 진행 상황을 기본값으로 초기화하고 저장소의 기록을 지운다 (손상 원본이 남아 있으면 먼저 백업한다) */
+  /**
+   * 저장소에 아직 기록하지 못한 변경(hasUnsavedChanges)이 있으면, 최신 원문을 확인해 기록할 수 있을 때 기록한다
+   * (페이지를 떠나기 직전 등 — main.ts 가 pagehide·숨김 전환에서 부른다).
+   * 규칙은 transact 와 같다: 읽기가 실패하면 아무것도 쓰지 않고, 원본이 기준 원문과 같으면 이어 쓰고, 다르면 원본을 따르며 보류 변경을 버린다.
+   * 기록할 것이 없거나 저장 작업 도중(transact 레시피·'storage' 이벤트 처리·reset — 재진입 구간)이면 저장소를 읽지도 않는다.
+   */
+  flush(): void {
+    if (!this.unsaved || this.transacting) return;
+    this.transact(() => ({ value: undefined }));
+  }
+
+  /**
+   * 모든 진행 상황을 기본값으로 초기화하고 저장소의 기록을 지운다 (손상 원본이 남아 있으면 먼저 백업한다).
+   * 사용자가 확인한 요청이므로 자동 저장과 달리 읽기 실패 중에도 지운다. 지우기에 성공하면 기준 원문은 '키 없음'이 된다.
+   */
   reset(): SaveData {
     this.assertNotTransacting();
-    // 사용자가 요청한 초기화이므로 백업에 실패해도 초기화는 진행한다
-    this.backupDiscardedOriginal();
-    this.discardedRaw = null;
-    this.snapshot = createDefaultSave(this.defaults);
-    this.issues = Object.freeze([]);
+    // 지우는 동안 동기로 다시 들어온 'storage' 이벤트는 무시하고 다음 확인에 맡긴다 (스냅샷과 기준 원문이 어긋나지 않게)
+    this.transacting = true;
     try {
-      this.storage.removeItem(this.storageKey);
-    } catch (error) {
-      this.writeFailed = true;
-      console.warn('[SaveManager] 저장 기록을 지우지 못했습니다. 메모리 상태만 초기화합니다.', error);
+      // 사용자가 요청한 초기화이므로 백업에 실패해도 초기화는 진행한다
+      this.backupDiscardedOriginal();
+      this.discardedRaw = null;
+      this.snapshot = createDefaultSave(this.defaults);
+      this.issues = Object.freeze([]);
+      try {
+        this.storage.removeItem(this.storageKey);
+      } catch (error) {
+        this.writeFailed = true;
+        this.unsaved = true;
+        console.warn('[SaveManager] 저장 기록을 지우지 못했습니다. 메모리 상태만 초기화합니다.', error);
+        return this.snapshot;
+      }
+      this.lastRaw = null;
+      this.writeFailed = false;
+      this.unsaved = false;
       return this.snapshot;
+    } finally {
+      this.transacting = false;
     }
-    this.lastRaw = null;
-    this.writeFailed = false;
-    return this.snapshot;
   }
 
   /** economy 값. 저장에 없으면 saveDefault 값, 그것도 없으면 0 */
@@ -672,7 +789,11 @@ export class SaveManager {
     return amountOf(this.snapshot.economy, this.defaults, key);
   }
 
-  /** economy 값을 설정하고 저장한다 (키는 saveDefault 에 있어야 하며 값은 0 이상의 안전 정수) */
+  /**
+   * economy 값을 설정하고 저장한다 (키는 saveDefault 에 있어야 하며 값은 0 이상의 안전 정수).
+   * 절대값 설정이다 — data·getNumber 로 읽은 스냅샷에서 계산한 값을 넘기지 않는다(읽기 실패 중의 스냅샷은 임시일 수 있어,
+   * 복구 순간 그 값이 원본 위에 기록된다). 현재 값 기준 계산은 addNumber·transact 레시피 안에서 한다.
+   */
   setNumber(key: string, v: number): void {
     this.updateEconomy({ [key]: v });
   }
@@ -696,7 +817,8 @@ export class SaveManager {
 
   /**
    * 여러 economy 값을 한 번에(원자적으로) 설정하고 1회 저장한다 (값은 0 이상의 안전 정수).
-   * 절대값 설정이므로 최신 값 기준 계산(구매·정산)이 필요하면 transact 를 쓴다.
+   * 절대값 설정이므로 최신 값 기준 계산(구매·정산)이 필요하면 transact 를 쓴다 — 스냅샷에서 미리 계산한 값을 넘기지 않는다
+   * (setNumber 와 같은 이유: 읽기 실패 중의 임시 스냅샷에서 계산한 값이 복구 순간 원본 위에 기록된다).
    */
   updateEconomy(patch: Readonly<Record<string, number>>): void {
     if (!isObjectArgument(patch)) throw new TypeError('[SaveManager] economy 패치는 객체여야 합니다.');
@@ -710,6 +832,8 @@ export class SaveManager {
    * 허브 진행 상황을 갱신하고 저장한다.
    * - lastKeeperId / lastSelectedId / pendingReturn: 값이 주어지면 교체 (undefined 는 변경 없음)
    * - dialogueCursors / hubLineCursors: 저장소 최신 레코드에 병합 (주어진 키만 덮어쓴다)
+   * 주어진 값을 그대로 쓰는 절대값 갱신이다 — 스냅샷(data)에서 계산한 커서·결과를 넘기지 말고 transact 레시피 안에서 계산한다
+   * (읽기 실패 중의 임시 스냅샷에서 계산한 값이 복구 순간 원본 위에 기록되지 않도록. 사용자 입력 id 처럼 스냅샷과 무관한 값은 괜찮다).
    */
   updateHub(patch: Partial<HubProgress>): void {
     this.transact(() => ({ value: undefined, change: { hub: patch } }));
@@ -717,23 +841,46 @@ export class SaveManager {
 
   /**
    * 저장소 최신 원문 기준의 읽기-수정-쓰기 (한 번의 저장 쓰기).
-   * 저장소 원문이 마지막으로 읽거나 쓴 원문과 다르면(다른 탭의 변경) 먼저 다시 읽고, 그 최신 스냅샷으로 recipe 를 부른다.
-   * recipe 가 돌려준 change 를 검증해 한 번에 저장하고 value 를 그대로 돌려준다 (change 가 없으면 쓰지 않는다).
-   * recipe 나 검증이 예외를 던지면 아무것도 바뀌지 않는다. recipe 안에서 저장을 다시 바꾸면 Error (재진입 금지).
+   * 먼저 저장소 원문을 확인한다: 기준 원문(마지막으로 읽거나 쓴 원문)과 다르면(다른 탭의 변경, 읽기 복구) 원본을 다시 읽는다.
+   * 그 최신 스냅샷으로 recipe 를 부르고, recipe 가 돌려준 change 를 검증해 한 번에 저장한 뒤 value 를 그대로 돌려준다.
+   * - change 가 없으면 이번 변경은 쓰지 않는다. 단, 원본이 기준 원문과 같음을 확인했고 기록하지 못한 변경(보류·쓰기 실패)이
+   *   남아 있으면 그 변경을 이어 쓴다.
+   * - 이번 읽기가 실패했으면 change 를 메모리 스냅샷에만 적용하고 저장소에는 쓰지 않는다 (보류 — 원본 보호).
+   *   실제로 바뀐 것이 없는 change(예: save() 의 빈 change)는 기록하지 못한 변경으로 치지 않는다.
+   * - recipe 나 검증이 예외를 던지면 이번 change 는 적용되지 않는다. 그 전에 한 원본 확인(다시 읽기·보류 변경 버림·읽기 실패 표시)은
+   *   그대로 남고, 원본이 기준 원문과 같음을 확인했으면 기록하지 못한 변경은 예외를 다시 던지기 전에 그 자리에서 이어 쓴다.
+   *   recipe 안에서 저장을 다시 바꾸거나 load·reset 을 부르면 Error (재진입 금지 — 'storage' 이벤트 처리·reset 도중도 같다).
    * 다시 읽은 경우에는 쓰기를 마친 뒤 onExternalChange 구독자에게 알린다.
    */
   transact<T>(recipe: (current: SaveData) => SaveTransaction<T>): T {
     this.assertNotTransacting();
     this.transacting = true;
     let reloaded = false;
+    let confirmed = false;
     try {
-      reloaded = this.refreshIfChanged();
+      const sync = this.syncFromStorage();
+      reloaded = sync.reloaded;
+      confirmed = sync.confirmed;
       const { value, change } = recipe(this.snapshot);
       if (change !== undefined && change !== null) {
-        this.snapshot = this.applyChange(this.snapshot, change);
+        const next = this.applyChange(this.snapshot, change);
+        if (sync.confirmed) {
+          this.snapshot = next;
+          this.persist();
+        } else {
+          // 최신 원문을 확인하지 못했다 — 원본을 쓰지 않고 이번 세션의 메모리에만 둔다 (다음 읽기가 성공하면 복구 규칙을 따른다)
+          if (!sameSave(next, this.snapshot)) this.unsaved = true;
+          this.snapshot = next;
+        }
+      } else if (sync.confirmed && this.unsaved) {
+        // 원본이 기준 원문과 같음을 확인했다 — 보류했거나 기록하지 못한 변경을 그 원본 위에 이어 쓴다
         this.persist();
       }
       return value;
+    } catch (error) {
+      // 이번 change 는 버린다. 원본이 기준 원문과 같음을 이미 확인했으면 보류했던 변경만 그 자리에서 이어 쓴다 (확인한 곳에서 기록)
+      if (confirmed && this.unsaved) this.persist();
+      throw error;
     } finally {
       this.transacting = false;
       if (reloaded) this.notifyExternalChange();
@@ -767,48 +914,113 @@ export class SaveManager {
   /** 같은 storageKey 의 'storage' 이벤트 (key === null 은 저장소 전체 비우기) */
   private readonly handleStorageEvent = (event: StorageChangeEventLike): void => {
     if (event.key !== null && event.key !== this.storageKey) return;
-    // 쓰는 중이면 그 쓰기가 최신 원문을 이미 다시 읽었다 (다음 쓰기나 이벤트에서 다시 확인한다)
+    // 기준 원문을 모르는 동안 다른 탭이 저장을 바꿨다 — 이제 원본의 '저장 없음'은 다른 탭의 초기화일 수 있다 (5a' 를 쓰지 않는다)
+    // 표시는 일부러 넓다: key null(같은 출처 다른 코드의 clear())·storageArea 를 가리지 않은 이벤트·첫 읽기 전에 끝난 변경의 늦은 이벤트도
+    // 표시한다 — 이벤트만으로는 초기화와 구별할 수 없고, 그때 버려지는 것은 '이번 세션에만 기록'을 알린 임시 진행뿐이다 (잔여 한계)
+    if (this.lastRaw === undefined) this.foreignChangeSeen = true;
+    // 쓰거나 지우는 중이면(transact·reset·이 처리기) 그 작업이 최신 원문을 다루고 있다 — 다음 확인에서 다시 본다
+    // (브라우저는 다른 문서의 변경만 비동기로 알리므로, 동기로 알리는 저장소 대역에서만 여기에 온다)
     if (this.transacting) return;
-    if (this.refreshIfChanged()) this.notifyExternalChange();
+    this.transacting = true;
+    let reloaded = false;
+    try {
+      const sync = this.syncFromStorage();
+      reloaded = sync.reloaded;
+      // 원본이 기준 원문과 같음을 확인했다 — 보류했거나 기록하지 못한 변경을 그 원본 위에 이어 쓴다 (transact 와 같은 규칙)
+      if (sync.confirmed && !sync.reloaded && this.unsaved) this.persist();
+    } finally {
+      this.transacting = false;
+    }
+    if (reloaded) this.notifyExternalChange();
   };
 
   private assertNotTransacting(): void {
     if (this.transacting) {
-      throw new Error('[SaveManager] transact 레시피 안에서는 저장을 다시 바꿀 수 없습니다. 바꿀 내용은 레시피의 change 로 돌려주세요.');
+      throw new Error('[SaveManager] 저장 작업 도중(transact 레시피·storage 이벤트 처리·초기화)에는 저장을 다시 읽거나 바꿀 수 없습니다. 레시피에서 바꿀 내용은 change 로 돌려주세요.');
     }
   }
 
   private readRaw(): RawRead {
     try {
-      return { ok: true, text: this.storage.getItem(this.storageKey) };
+      const raw: unknown = this.storage.getItem(this.storageKey);
+      // 규격(Storage.getItem)은 문자열 또는 null 이다. 규격 밖 저장소의 undefined 는 '저장 없음'으로, 그 밖의 값은 문자열로 본다
+      // (기준 원문을 모른다는 표지 undefined 와 섞이지 않게 — 문자열이 아닌 원문은 해석에 실패하므로 덮어쓰기 전에 백업된다).
+      // 문자열로 바꿀 수 없는 값(String() 이 던짐)은 원문을 확인하지 못한 것이므로 읽기 실패로 본다
+      if (raw === undefined || raw === null) return { ok: true, text: null };
+      return { ok: true, text: typeof raw === 'string' ? raw : String(raw) };
     } catch (error) {
       return { ok: false, error };
     }
   }
 
-  /** 읽은 원문으로 스냅샷·복구 내역을 바꾼다. 읽기 예외면 기본값으로 시작한다 */
-  private loadFrom(read: RawRead): void {
-    if (!read.ok) {
-      this.snapshot = createDefaultSave(this.defaults);
-      this.issues = Object.freeze([`저장소를 읽을 수 없습니다(${String(read.error)}) → 기본값으로 시작`]);
-      this.lastRaw = undefined;
-      this.discardedRaw = null;
-      return;
+  /**
+   * 저장소 원문으로 스냅샷·복구 내역·기준 원문을 바꾼다 (원본을 따른다).
+   * 저장소에 기록하지 못한 변경(읽기 실패로 보류했거나 쓰기가 실패한 변경)이 있었으면 버린다 (이유: sync = 원본이 기준 원문과
+   * 다르거나 기준 원문을 모른다, load = 다시 읽기 요청).
+   */
+  private replaceFromStorage(text: string | null, reason: 'init' | 'sync' | 'load'): void {
+    if (this.unsaved) {
+      this.discards += 1;
+      console.warn(
+        reason === 'load'
+          ? '[SaveManager] 저장소에서 다시 읽으라는 요청에 따라 원본을 따릅니다. 저장소에 기록하지 못한 이 세션의 변경은 버립니다.'
+          : '[SaveManager] 저장소의 원본이 이 세션의 기준 원문과 다르거나 기준 원문을 확인한 적이 없어 원본을 따릅니다. ' +
+              '저장소에 기록하지 못한 이 세션의 변경은 버립니다.',
+      );
     }
-    const loaded = parseSave(read.text, this.defaults);
+    const loaded = parseSave(text, this.defaults);
     this.snapshot = loaded.data;
     this.issues = Object.freeze(loaded.issues);
-    this.lastRaw = read.text;
-    this.discardedRaw = loaded.discarded ? read.text : null;
+    this.lastRaw = text;
+    this.discardedRaw = loaded.discarded ? text : null;
+    this.unsaved = false;
   }
 
-  /** 저장소 원문이 마지막으로 읽거나 쓴 원문과 다르면 다시 읽는다 (읽기 예외면 기존 스냅샷 유지). 다시 읽었으면 true */
-  private refreshIfChanged(): boolean {
+  /**
+   * 저장소의 최신 원문을 확인한다 (쓰기 직전과 'storage' 이벤트 때).
+   * - 읽기 예외: 최신 원문을 확인하지 못했다. 스냅샷은 그대로 두고 confirmed = false (호출한 쪽은 쓰지 않는다).
+   * - 원문이 기준 원문과 같다: 스냅샷(보류·실패로 기록하지 못한 변경 포함)이 바로 그 원문 위에 있으므로 그대로 둔다
+   *   (호출한 쪽이 이어 쓴다).
+   * - 기준 원문을 모르는데(첫 읽기 실패) 원문이 '저장 없음': 임시 기본값은 빈 저장을 해석한 상태와 같다 — 덮을 원본도, 두 번 정산할
+   *   결과도 없으므로 기준 원문을 '키 없음'으로 정하고 같은 경우로 본다. 단, 그동안 다른 탭의 저장 변경 이벤트를 받았으면
+   *   그 '저장 없음'은 다른 탭의 초기화일 수 있으므로 같은 경우로 보지 않는다(아래처럼 원본을 따른다).
+   * - 그 밖에 다르다(다른 탭의 변경, 또는 첫 읽기가 실패해 기준 원문을 모른다): 원본을 따른다 — 다시 읽고 reloaded = true.
+   */
+  private syncFromStorage(): SyncResult {
     const read = this.readRaw();
-    if (!read.ok || read.text === this.lastRaw) return false;
-    this.loadFrom(read);
+    if (!read.ok) {
+      this.noteReadFailure(read.error);
+      return { confirmed: false, reloaded: false };
+    }
+    this.noteReadSuccess();
+    if (read.text === this.lastRaw) return { confirmed: true, reloaded: false };
+    if (this.lastRaw === undefined && read.text === null && !this.foreignChangeSeen) {
+      this.lastRaw = null;
+      return { confirmed: true, reloaded: false };
+    }
+    this.replaceFromStorage(read.text, 'sync');
     this.warnIssues();
-    return true;
+    return { confirmed: true, reloaded: true };
+  }
+
+  /** 읽기 실패를 기록한다 (경고는 실패가 시작될 때 한 번) */
+  private noteReadFailure(error: unknown): void {
+    if (!this.readFailed) {
+      console.warn(
+        '[SaveManager] 저장소를 읽을 수 없습니다. 원본을 확인할 때까지 저장소에 쓰거나 지우지 않고, ' +
+          '진행은 이번 세션의 메모리에만 둡니다.',
+        error,
+      );
+    }
+    this.readFailed = true;
+  }
+
+  /** 읽기 성공을 기록한다 (실패 뒤 처음 성공하면 알린다) */
+  private noteReadSuccess(): void {
+    if (this.readFailed) {
+      console.warn('[SaveManager] 저장소를 다시 읽을 수 있습니다. 원본을 먼저 확인한 뒤 저장을 이어 갑니다.');
+    }
+    this.readFailed = false;
   }
 
   private applyChange(base: SaveData, change: SaveChange): SaveData {
@@ -818,10 +1030,14 @@ export class SaveManager {
     return freezeSave({ version: SAVE_FORMAT_VERSION, economy, hub });
   }
 
-  /** 현재 스냅샷을 저장소에 쓴다. 통째로 버린 원문이 남아 있으면 먼저 백업하고, 백업에 실패하면 원문을 덮어쓰지 않는다 */
+  /**
+   * 현재 스냅샷을 저장소에 쓴다 (같은 transact 안에서 최신 원문을 확인한 뒤에만 부른다).
+   * 통째로 버린 원문이 남아 있으면 먼저 백업하고, 백업에 실패하면 원문을 덮어쓰지 않는다.
+   */
   private persist(): void {
     if (!this.backupDiscardedOriginal()) {
       this.writeFailed = true;
+      this.unsaved = true;
       return;
     }
     const text = JSON.stringify(this.snapshot);
@@ -829,11 +1045,13 @@ export class SaveManager {
       this.storage.setItem(this.storageKey, text);
     } catch (error) {
       this.writeFailed = true;
+      this.unsaved = true;
       console.warn('[SaveManager] 저장에 실패했습니다. 진행 상황은 이번 세션의 메모리에만 유지됩니다.', error);
       return;
     }
     this.lastRaw = text;
     this.writeFailed = false;
+    this.unsaved = false;
   }
 
   /** 통째로 버린 원문을 백업 키에 한 번 복사한다. 백업할 것이 없거나 성공하면 true */

@@ -7,6 +7,7 @@
  *   (예: 스킬 쿨타임 연타 — 사이에 다른 알림이 끼어 있어도 합친다).
  * - 클릭을 가로채지 않는다(pointer-events: none).
  * - setAvoidRect(): 가리면 안 되는 영역(예: 던전의 플레이어)과 겹치는 알림만 흐리게(is-ducked) 한다.
+ * - setRaised(): 모달(결과 화면) 위로 알림 층을 올린다(is-raised) — 결과 화면의 저장 경고가 모달에 가려지지 않게.
  */
 import type { ToastKind } from './uiTypes';
 import { h } from './dom';
@@ -88,6 +89,12 @@ export class Toasts {
 
   clear(): void {
     for (const item of this.items.slice()) this.remove(item);
+  }
+
+  /** 알림 층을 모달(결과 화면) 위로 올리거나(true) 원래 높이로 돌린다(false) */
+  setRaised(raised: boolean): void {
+    if (this.destroyed) return;
+    this.root.classList.toggle('is-raised', raised);
   }
 
   /**

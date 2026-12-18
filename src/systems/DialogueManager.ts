@@ -85,12 +85,18 @@ export class DialogueManager {
     }
   }
 
-  /** 조건이 일치하는 다음 대사를 고르고 커서를 진행·저장한다 (없으면 null, 커서 불변) */
+  /**
+   * 조건이 일치하는 다음 대사를 고르고 커서를 진행·저장한다 (없으면 null, 커서 불변).
+   * 커서는 save.transact 안에서 읽는다 — 그 안의 스냅샷은 읽기에 성공했으면 저장소 최신 상태라서, 다른 탭의 변경이나 읽기 복구로
+   * 원본을 다시 읽었으면 그 원본의 커서에서 이어 간다(임시 스냅샷에서 계산한 커서로 원본을 덮지 않는다). 읽기에 실패했으면 이번 세션의
+   * 메모리 스냅샷에서 이어 가고, 그 커서는 저장소에 기록하지 않는다(SaveManager 원본 보호).
+   */
   pick(category: DialogueCategory, ctx: DialogueContext): DialogueEntry | null {
-    const found = this.find(category, ctx);
-    if (found === null) return null;
-    this.save.updateHub({ dialogueCursors: { [category]: found.nextCursor } });
-    return found.entry;
+    return this.save.transact<DialogueEntry | null>(() => {
+      const found = this.find(category, ctx);
+      if (found === null) return { value: null };
+      return { value: found.entry, change: { hub: { dialogueCursors: { [category]: found.nextCursor } } } };
+    });
   }
 
   /** pick 과 같은 항목을 고르되 커서는 바꾸지 않는다 */
@@ -129,12 +135,16 @@ export class DialogueManager {
     return picked;
   }
 
-  /** 캐릭터의 다음 허브 라인을 반환하고 캐릭터별 커서를 진행·저장한다 (talkOrder = cyclePerCharacter) */
+  /**
+   * 캐릭터의 다음 허브 라인을 반환하고 캐릭터별 커서를 진행·저장한다 (talkOrder = cyclePerCharacter).
+   * pick 과 같이 커서는 save.transact 안의 최신 스냅샷에서 읽는다.
+   */
   nextHubLine(characterId: string): DialogueLine | null {
-    const found = this.findHubLine(characterId);
-    if (found === null) return null;
-    this.save.updateHub({ hubLineCursors: { [characterId]: found.nextCursor } });
-    return found.line;
+    return this.save.transact<DialogueLine | null>(() => {
+      const found = this.findHubLine(characterId);
+      if (found === null) return { value: null };
+      return { value: found.line, change: { hub: { hubLineCursors: { [characterId]: found.nextCursor } } } };
+    });
   }
 
   /** nextHubLine 과 같은 라인을 커서 변경 없이 반환한다 */

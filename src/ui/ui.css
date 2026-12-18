@@ -2188,6 +2188,13 @@
   z-index: 30;
 }
 
+/* 결과 화면(모달, z-index 50)이 떠 있을 때 띄우는 저장 경고는 모달 위에 보인다 (Toasts.setRaised) */
+.ss-toasts.is-raised {
+  /* 결과 모달 위로 올린 토스트(저장 경고) — 모달(z 50) 위에 두고, 가운데 놓인 결과 패널의 제목을 가리지 않게 월드 위쪽 여백으로 올린다 */
+  top: calc(var(--world-y, 72px) + 16px);
+  z-index: 60;
+}
+
 .ss-toast {
   --tc: var(--ss-rain);
   --px-bd: var(--tc);

@@ -652,8 +652,13 @@ export function hubKeyCaps(map: HubKeyMap, labelOf: (code: string) => string): H
 
 /** 저장 상태 알림을 정하는 값 */
 export interface HubSaveStatus {
-  /** 진행이 새로고침 뒤에도 남는가 (메모리 저장소로 대체했거나 마지막 쓰기가 실패했으면 false) */
+  /**
+   * 진행이 새로고침 뒤에도 남는가 (메모리 저장소로 대체했거나, 저장소를 읽지 못해 쓰기를 보류 중이거나,
+   * 마지막 쓰기가 실패했거나, 기록하지 못한 변경이 있으면 false)
+   */
   canPersist: boolean;
+  /** 가장 최근의 저장소 읽기가 실패해 원본을 건드리지 않고 이번 세션에만 기록하는 중인가 */
+  readFailed: boolean;
   /** 마지막 load 에서 복구한 항목 수 */
   loadIssueCount: number;
   /** 복구할 수 없는 저장 원본을 백업한 키 (없으면 null) */
@@ -663,13 +668,19 @@ export interface HubSaveStatus {
 /** HubSaveStatus 를 읽어 올 저장 관리자 (SaveManager) */
 export interface HubSaveStatusSource {
   readonly canPersist: boolean;
+  readonly lastReadFailed: boolean;
   readonly loadIssues: readonly string[];
   readonly backupKey: string | null;
 }
 
 /** 저장 관리자의 현재 상태 (읽기만 한다) */
 export function readSaveStatus(save: HubSaveStatusSource): HubSaveStatus {
-  return { canPersist: save.canPersist, loadIssueCount: save.loadIssues.length, backupKey: save.backupKey };
+  return {
+    canPersist: save.canPersist,
+    readFailed: save.lastReadFailed,
+    loadIssueCount: save.loadIssues.length,
+    backupKey: save.backupKey,
+  };
 }
 
 /** 이번 페이지 세션에 이미 띄운 저장 알림 (허브를 다시 시작해도 유지한다) */
@@ -685,13 +696,14 @@ export const EMPTY_SAVE_NOTICE_LOG: SaveNoticeLog = Object.freeze({ unsaved: fal
 /**
  * 지금 띄울 저장 알림과 갱신한 기록. 같은 알림은 페이지 세션당 한 번만 띄운다.
  * - 저장할 수 없음(canPersist = false): 입장 때 이미 그렇거나, 이후 쓰기(구매 등)가 실패해 처음 그렇게 됐을 때 경고.
+ *   그 원인이 저장소 읽기 실패(readFailed)면 원본을 건드리지 않고 이번 세션에만 기록한다는 문구로 알린다.
  * - 저장 데이터 복구(loadIssueCount > 0): 안내. 원본을 백업했으면(backupKey) 그 사실도 함께 알린다.
  */
 export function nextSaveNotices(status: HubSaveStatus, log: SaveNoticeLog): { toasts: HubToast[]; log: SaveNoticeLog } {
   const toasts: HubToast[] = [];
   let { unsaved, recovered } = log;
   if (!status.canPersist && !unsaved) {
-    toasts.push({ text: UI_TEXT.toastSaveUnavailable, kind: 'warn' });
+    toasts.push({ text: status.readFailed ? UI_TEXT.toastSaveReadFailed : UI_TEXT.toastSaveUnavailable, kind: 'warn' });
     unsaved = true;
   }
   if (status.loadIssueCount > 0 && !recovered) {

@@ -96,6 +96,8 @@ export const UI_TEXT = {
   returnRooms: '정리한 전투 방 {cleared} / {total}',
   // 저장 상태 (페이지 세션당 한 번)
   toastSaveUnavailable: '진행을 저장할 수 없어요 — 이번 세션에만 기록돼요',
+  // 저장소 읽기 실패: 원본을 확인할 때까지 저장소에 쓰지 않는다 (SaveManager.lastReadFailed)
+  toastSaveReadFailed: '저장된 진행을 읽을 수 없어요 — 원본은 건드리지 않고 이번 세션에만 기록돼요',
   toastSaveRecovered: '저장 데이터를 복구했어요',
   toastSaveRecoveredBackup: '저장 데이터를 복구했어요 — 읽을 수 없던 원본은 따로 백업해 두었어요',
 

@@ -8,12 +8,15 @@
  *   (매 프레임 새 객체를 만들어도 HudView 가 값 단위로 비교하므로 같은 상태면 DOM 변경은 없다)
  * - 런 종료: RunEndRecorder 가 runEnded 시점(결과 화면 전)에 런 결과를 정산 대기로 1회 기록하고,
  *   결과 화면 확인 키는 buildResultConfirmKeys() 가 UI 공용 키 + 데이터의 상호작용 키로 만든다.
+ *   결과를 저장소에 기록하지 못했으면 결과 화면이 기존 저장 경고를 띄운다 — 기록 직후의 상태(captureResultSave)를 기준으로
+ *   결과 화면을 띄울 때 정한다(resultSaveWarningAtShow).
  */
 import type { GameData, Rarity, ReturnOutcome, RoomKindKey, Rules, WeaponCategory } from '../types/gameData';
 import type { DungeonPlan, InteractionPrompt, RunSimView, SimEvent } from '../sim/simTypes';
 import { computeReturnGrant } from '../systems/Economy';
 import type { RunResult } from '../systems/GameSession';
 import { buildBindings, keyLabel } from '../systems/InputManager';
+import type { SaveStorageKind } from '../systems/SaveManager';
 import type {
   CutInInfo,
   HudBossInfo,
@@ -442,10 +445,70 @@ export interface RunResultSink {
   finishRun(result: RunResult): void;
 }
 
+/** resultSaveWarning 이 읽는 저장 상태 (SaveManager) */
+export interface ResultSaveStatusSource {
+  readonly canPersist: boolean;
+  readonly lastReadFailed: boolean;
+}
+
+/**
+ * 결과 화면에 띄울 저장 경고 — 런 결과를 기록한 직후 저장할 수 없는 상태(canPersist = false: 읽기 실패로 보류·쓰기 실패·
+ * 메모리 저장소)면 허브와 같은 기존 경고 문구, 저장했으면 null.
+ * 이번 결과가 이번 세션의 메모리에만 있다는 뜻이라 결과 화면에서 새로고침하거나 창을 닫으면 사라질 수 있다.
+ */
+export function resultSaveWarning(save: ResultSaveStatusSource): string | null {
+  if (save.canPersist) return null;
+  return save.lastReadFailed ? UI_TEXT.toastSaveReadFailed : UI_TEXT.toastSaveUnavailable;
+}
+
+/** captureResultSave · resultSaveWarningAtShow 가 읽는 저장 상태 (SaveManager) */
+export interface ResultSaveTrackSource extends ResultSaveStatusSource {
+  /** 원본을 따르며 기록하지 못한 변경을 버린 횟수 (SaveManager.discardCount — 줄지 않는다) */
+  readonly discardCount: number;
+  /** 저장소에 아직 기록하지 못한 변경이 있는가 (SaveManager.hasUnsavedChanges) */
+  readonly hasUnsavedChanges: boolean;
+  /** 실제 저장소 종류 ('memory' 면 기록해도 새로고침에 남지 않는다) */
+  readonly storageKind: SaveStorageKind;
+}
+
+/** 런 결과를 기록한 직후의 저장 상태 (captureResultSave) */
+export interface ResultSaveCapture {
+  /** 기록 직후의 결과 화면 경고 (결과를 저장소에 기록했으면 null) */
+  readonly warning: string | null;
+  /** 기록 직후의 버림 횟수 */
+  readonly discards: number;
+}
+
+/**
+ * 런 결과를 기록한 직후(finishRun 바로 뒤)의 저장 상태를 붙잡는다.
+ * 결과 화면은 RESULT_DELAY_MS 뒤에 뜨므로, 경고는 그때의 상태가 아니라 이 상태를 기준으로 정한다 (resultSaveWarningAtShow).
+ */
+export function captureResultSave(save: ResultSaveTrackSource): ResultSaveCapture {
+  return { warning: resultSaveWarning(save), discards: save.discardCount };
+}
+
+/**
+ * 결과 화면을 띄울 때의 저장 경고 — 기준은 결과를 기록한 직후의 상태다 (그 사이의 변화로 경고를 빠뜨리거나 거짓으로 띄우지 않는다).
+ * - 기록 직후 저장했으면 null: 그 뒤 읽기가 실패해도 이번 결과는 저장소에 있다.
+ * - 그 사이 원본을 따르며 보류 진행을 버렸으면(discardCount 증가 — 다른 탭의 변경 등) 기록 직후의 경고를 그대로 띄운다
+ *   — 이번 결과는 저장소에 없고, 새로고침하지 않아도 이미 이 세션에서 버려졌다.
+ * - 버림 없이 보류 진행이 모두 기록됐으면(미기록 없음, 메모리 저장소 아님 — 읽기 복구 뒤 이어 쓰기) null:
+ *   그 뒤 다시 읽기가 실패해도 이번 결과는 저장소에 있다.
+ * - 그 밖(아직 기록하지 못함·메모리 저장소)에는 지금 상태의 경고.
+ */
+export function resultSaveWarningAtShow(captured: ResultSaveCapture, save: ResultSaveTrackSource): string | null {
+  if (captured.warning === null) return null;
+  if (save.discardCount !== captured.discards) return captured.warning;
+  if (save.storageKind !== 'memory' && !save.hasUnsavedChanges) return null;
+  return resultSaveWarning(save) ?? captured.warning;
+}
+
 /**
  * 런 종료 기록기 (런마다 1개). runEnded 를 받은 순간, 결과 화면을 띄우기 전에 런 결과를 정확히 1회 기록한다.
  *
  * - 결과 화면에서 새로고침하거나 탭을 닫아도 보상이 저장에 남는다. 정산(지갑 지급)은 허브 입장이나 다음 출격에서 1회 이뤄진다.
+ *   (저장소를 읽고 쓸 수 있을 때. 읽기·쓰기 실패나 메모리 저장소로 기록하지 못했으면 결과 화면이 기록 직후의 저장 상태로 알린다 —
+ *   captureResultSave → resultSaveWarningAtShow)
  * - 결과 화면의 확인은 허브 전환만 맡는다.
  * - 같은 런을 두 번 기록하면 앞 기록이 먼저 정산된 뒤 다시 대기 결과가 되어 보상이 두 번 들어간다.
  *   그래서 두 번째 호출부터는 기록 대상을 부르지 않는다. 기록 대상이 예외를 던져도 다시 시도하지 않는다.

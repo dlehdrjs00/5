@@ -5,6 +5,7 @@
  *   문제 목록을 DOM 오류 화면으로 보여 준다 (기획자가 JSON 을 고치다 깨뜨린 경우를 바로 알 수 있도록).
  * - 캔버스 해상도 = 방 크기(meta.rules.roomSizePx) × 월드 배율 + HUD 여백 (src/config/layout.ts).
  * - SD/타일은 meta.art.pixelFilter('nearest') 에 따라 pixelArt 렌더링, LD 포트레이트·HUD 는 DOM 레이어에서 그린다.
+ * - 페이지를 떠나기 직전(pagehide·숨김 전환)에 기록하지 못한 저장 변경을 SaveManager.flush 로 한 번 더 확인해 기록한다.
  */
 import * as Phaser from 'phaser';
 import { computeLayout } from './config/layout';
@@ -13,6 +14,7 @@ import { DungeonScene } from './scenes/DungeonScene';
 import { HubScene } from './scenes/HubScene';
 import { DataError, DataManager, formatDataProblems } from './systems/DataManager';
 import { DebugBridge } from './systems/DebugBridge';
+import { GameSession } from './systems/GameSession';
 import { UIRoot } from './ui/UIRoot';
 
 /** 캔버스 바탕색 (렌더링 전용 값, index.html 배경과 같은 색) */
@@ -113,6 +115,26 @@ function boot(): void {
 
   UIRoot.init(game, layout);
   DebugBridge.install(game);
+  installSaveFlushOnLeave();
+}
+
+/**
+ * 페이지를 떠나기 직전(새로고침·탭 닫기·다른 탭이나 앱으로 전환)에 저장소에 기록하지 못한 변경을 한 번 더 확인해 기록한다.
+ * SaveManager.flush 의 원본 보호 규칙 그대로 — 읽기가 회복되어 이어 쓸 수 있을 때만 쓰고(원본이 기준 원문과 같거나, 처음부터 읽지 못한
+ * 세션에서 원본이 '저장 없음'이고 그동안 다른 탭의 저장 알림을 받지 않았을 때), 그 밖에는 원본을 따르며, 기록할 것이 없으면 읽지도 않는다.
+ */
+function installSaveFlushOnLeave(): void {
+  const flush = (): void => {
+    try {
+      GameSession.get().save.flush();
+    } catch (error) {
+      console.warn('[main] 페이지를 떠나기 전 저장 확인에 실패했습니다.', error);
+    }
+  };
+  window.addEventListener('pagehide', flush);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flush();
+  });
 }
 
 try {

@@ -299,8 +299,8 @@ describe('저장 손상 복구', () => {
     expect(save.loadIssues.join('\n')).toContain('hub.pendingReturn.shardsEarned: 소수 값(12.7) → 내림 12');
   });
 
-  it('저장소 읽기 예외는 기본값으로 시작한다', () => {
-    silenceWarn();
+  it('저장소 읽기 예외는 임시 기본값으로 시작하고 저장 불가(읽기 실패)로 알린다 — 복구 내역으로 세지 않는다', () => {
+    const warn = silenceWarn();
     const storage: StorageLike = {
       getItem: () => {
         throw new Error('denied');
@@ -310,7 +310,12 @@ describe('저장 손상 복구', () => {
     };
     const save = makeSave(storage);
     expect(save.data.economy).toEqual(saveDefault);
-    expect(save.loadIssues.length).toBe(1);
+    // 읽지 못했을 뿐 고친 값이 없으므로 '저장 데이터를 복구했어요' 안내 대상이 아니다
+    expect(save.loadIssues).toEqual([]);
+    expect(save.lastReadFailed).toBe(true);
+    expect(save.canPersist).toBe(false);
+    expect(save.lastWriteFailed).toBe(false);
+    expect(warn.mock.calls.some((call) => String(call[0]).includes('저장소를 읽을 수 없습니다'))).toBe(true);
   });
 });
 

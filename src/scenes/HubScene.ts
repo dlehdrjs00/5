@@ -30,7 +30,9 @@
  *  키는 window keydown 을 버블 단계에서 듣는다 — 대사 중에는 대화창이 capture 단계에서 먼저 가로챈다.
  *
  * 저장: 다른 탭이 저장을 바꾸면(SaveManager.onExternalChange — 다시 읽은 직후 동기 알림) 화면을 다시 그린다.
- *       저장할 수 없거나(canPersist = false) 저장 데이터를 복구했으면(loadIssues·backupKey) 페이지 세션당 한 번 알린다.
+ *       저장소 읽기가 복구되어 SaveManager 가 원본을 다시 읽은 경우도 같은 알림으로 다시 그린다.
+ *       저장할 수 없거나(canPersist = false — 메모리 저장소·쓰기 실패·저장소 읽기 실패(lastReadFailed: 원본은 건드리지 않고
+ *       이번 세션에만 기록한다는 문구)) 저장 데이터를 복구했으면(loadIssues·backupKey) 페이지 세션당 한 번 알린다.
  * 디버그: game.events 의 DEBUG_EVENTS.saveChanged(지갑·강화 변경)를 받으면 화면을 다시 그린다.
  * E2E: 허브 화면 요소(.ss-screen[data-screen="hub"])의 data-phase 로 진행 단계를 노출한다
  *      (arriving | idle | dialogue | departing | leaving — idle 이 아니면 입력을 받지 않는다).

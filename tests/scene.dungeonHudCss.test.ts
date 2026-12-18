@@ -4,6 +4,8 @@
  * - 보스 HP 바는 월드 영역(--world-*) 기준 좌표로 놓이지 않는다 — 상단 바 진행 영역 안에 있어 위쪽 벽 근처의
  *   적 탄·보스·플레이어를 가리지 않는다. 토스트도 보스 바 때문에 자리를 옮기지 않는다.
  * - HUD 초상화(192×256 → 96×128 축소)만 부드러운 축소, 확대·1배 표시(허브·결과·컷인)는 pixelated.
+ * - 결과 화면(모달) 위 저장 경고: 올린 알림 층(.ss-toasts.is-raised, Toasts.setRaised)만 결과 화면보다 위다.
+ *   [3차] 올린 층은 월드 위쪽 여백(top = --world-y + 16px)에 놓여 가운데 결과 패널의 제목을 가리지 않는다(팀장 시각 수정).
  * 실제 배치(바 사각형이 월드 뷰포트와 겹치지 않음, 1px 선 보존)는 브라우저에서 따로 측정한다.
  */
 import { describe, expect, it } from 'vitest';
@@ -69,5 +71,43 @@ describe('LD 포트레이트 축소·확대 렌더링', () => {
   it('공용 포트레이트(허브 2배·결과 1배)와 컷인(1배)은 pixelated 를 유지한다', () => {
     expect(lastValue('.ss-portrait__img', 'image-rendering')).toBe('pixelated');
     expect(lastValue('.ss-cutin__img', 'image-rendering')).toBe('pixelated');
+  });
+});
+
+describe('결과 화면 위 저장 경고 층 (Toasts.setRaised → .ss-toasts.is-raised)', () => {
+  /** 선택자 규칙에서 마지막으로 선언된 z-index (정수여야 한다) */
+  function zIndexOf(selector: string): number {
+    const value = lastValue(selector, 'z-index');
+    expect(value, `${selector} 의 z-index 선언`).not.toBeNull();
+    const parsed = Number(value);
+    expect(Number.isInteger(parsed), `${selector} 의 z-index(${String(value)}) 는 정수`).toBe(true);
+    return parsed;
+  }
+
+  it('.ss-toasts.is-raised 의 z-index 가 .ss-result 의 z-index 보다 크고, 기본 .ss-toasts 는 .ss-result 보다 작다', () => {
+    const raised = zIndexOf('.ss-toasts.is-raised');
+    const result = zIndexOf('.ss-result');
+    const base = zIndexOf('.ss-toasts');
+    expect(raised).toBeGreaterThan(result);
+    expect(base).toBeLessThan(result);
+  });
+});
+
+describe('[3차] 정책 4 · 팀장 시각 수정 — 결과 화면 위 저장 경고의 자리 (.ss-toasts.is-raised 의 top)', () => {
+  /** top: calc(var(--world-y, 72px) + Npx) 꼴의 N (월드 영역 위쪽 기준 오프셋, px) */
+  function worldYOffset(selector: string): number {
+    const value = lastValue(selector, 'top');
+    expect(value, `${selector} 의 top 선언`).not.toBeNull();
+    const m = /^calc\(var\(--world-y, 72px\) \+ (\d+)px\)$/.exec(String(value));
+    expect(m, `${selector} 의 top(${String(value)}) 은 calc(var(--world-y, 72px) + Npx) 꼴`).not.toBeNull();
+    return Number(m?.[1]);
+  }
+
+  it('올린 층은 월드 위쪽 여백(--world-y + 16px)에 놓여 기본 토스트 자리(--world-y + 64px)보다 위다 — 가운데 놓인 결과 패널의 제목을 가리지 않는다', () => {
+    const raised = worldYOffset('.ss-toasts.is-raised');
+    const base = worldYOffset('.ss-toasts');
+    expect(raised).toBe(16);
+    expect(base).toBe(64);
+    expect(raised).toBeLessThan(base);
   });
 });

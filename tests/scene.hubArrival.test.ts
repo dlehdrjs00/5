@@ -3,9 +3,10 @@
  * - 귀환 대사 문맥: 이번 런 출격자(summary.result.characterId)로 고른다 (입장 기본 선택 = 직전 지킴이가 아니라)
  * - 결과·귀환 라벨: 정리한 "전투 방" 기준
  * - 저장 상태 알림: 저장할 수 없음·저장 데이터 복구(원본 백업)를 페이지 세션당 한 번
+ *   (저장소 읽기 실패면 '원본은 건드리지 않고 이번 세션에만 기록' 문구, 메모리 저장소·쓰기 실패는 일반 저장 불가 문구)
  * - 다른 탭의 저장 변경 알림 뒤 다시 읽은 허브 스냅샷
  */
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import raw from '../src/data/sunshower_mvp.json';
 import type { GameData } from '../src/types/gameData';
 import { DataManager } from '../src/systems/DataManager';
@@ -86,7 +87,19 @@ class ThrowingStorage extends MemoryStorage {
   }
 }
 
+/** 읽기(getItem)가 예외인 저장소 (보안 정책·프로필 손상 등). 내용은 peek 으로만 확인한다 */
+class ReadDeniedStorage extends MemoryStorage {
+  override getItem(): string | null {
+    throw new Error('SecurityError');
+  }
+
+  peek(k: string): string | null {
+    return super.getItem(k);
+  }
+}
+
 afterEach(() => {
+  vi.restoreAllMocks();
   GameSession.resetInstanceForTests();
 });
 
@@ -130,7 +143,7 @@ describe('결과·귀환 라벨은 정리한 전투 방 기준', () => {
 });
 
 describe('저장 상태 알림 (페이지 세션당 한 번)', () => {
-  const ok: HubSaveStatus = { canPersist: true, loadIssueCount: 0, backupKey: null };
+  const ok: HubSaveStatus = { canPersist: true, readFailed: false, loadIssueCount: 0, backupKey: null };
 
   it('저장 가능하고 복구한 것이 없으면 알림 없음 (기록도 그대로)', () => {
     const next = nextSaveNotices(ok, EMPTY_SAVE_NOTICE_LOG);
@@ -161,14 +174,14 @@ describe('저장 상태 알림 (페이지 세션당 한 번)', () => {
     expect(nextSaveNotices({ ...ok, loadIssueCount: 2, backupKey: 'k.backup' }, plain.log).toasts).toEqual([]);
     const withBackup = nextSaveNotices({ ...ok, loadIssueCount: 1, backupKey: 'k.backup' }, EMPTY_SAVE_NOTICE_LOG);
     expect(withBackup.toasts).toEqual([{ text: UI_TEXT.toastSaveRecoveredBackup, kind: 'warn' }]);
-    const both = nextSaveNotices({ canPersist: false, loadIssueCount: 1, backupKey: null }, EMPTY_SAVE_NOTICE_LOG);
+    const both = nextSaveNotices({ canPersist: false, readFailed: false, loadIssueCount: 1, backupKey: null }, EMPTY_SAVE_NOTICE_LOG);
     expect(both.toasts.map((t) => t.text)).toEqual([UI_TEXT.toastSaveUnavailable, UI_TEXT.toastSaveRecovered]);
     expect(both.log).toEqual({ unsaved: true, recovered: true });
   });
 
   it('메모리 저장소(localStorage 사용 불가)는 입장 때부터 저장 불가', () => {
     const status = readSaveStatus(makeSave(null));
-    expect(status).toEqual({ canPersist: false, loadIssueCount: 0, backupKey: null });
+    expect(status).toEqual({ canPersist: false, readFailed: false, loadIssueCount: 0, backupKey: null });
     expect(nextSaveNotices(status, EMPTY_SAVE_NOTICE_LOG).toasts.map((t) => t.text)).toEqual([UI_TEXT.toastSaveUnavailable]);
   });
 
@@ -191,6 +204,63 @@ describe('저장 상태 알림 (페이지 세션당 한 번)', () => {
     expect(afterWrite.backupKey).toBe(backupKeyFor(storageKey));
     expect(storage.getItem(backupKeyFor(storageKey))).toBe('{broken');
     expect(nextSaveNotices(afterWrite, EMPTY_SAVE_NOTICE_LOG).toasts.map((t) => t.text)).toEqual([UI_TEXT.toastSaveRecoveredBackup]);
+  });
+});
+
+describe('저장소 읽기 실패 알림 (원본 보호)', () => {
+  it('getItem 이 예외인 저장은 readFailed=true·canPersist=false·복구 내역 0 — 읽기 실패 경고 하나만 띄우고 같은 페이지에서 다시 띄우지 않는다', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const storage = new ReadDeniedStorage();
+    const original = JSON.stringify({
+      version: 1,
+      economy: { ...data.hub.economy.saveDefault, [currencyId]: 48 },
+      hub: { lastKeeperId: null, lastSelectedId: null, dialogueCursors: {}, hubLineCursors: {}, pendingReturn: null },
+    });
+    storage.setItem(storageKey, original);
+    const session = new GameSession(baseManager, makeSave(storage));
+
+    const status = readSaveStatus(session.save);
+    expect(status).toEqual({ canPersist: false, readFailed: true, loadIssueCount: 0, backupKey: null });
+    const first = nextSaveNotices(status, EMPTY_SAVE_NOTICE_LOG);
+    // 읽기 실패 문구 하나뿐 — 일반 저장 불가(toastSaveUnavailable)도, 복구 안내(toastSaveRecovered)도 아니다
+    expect(first.toasts).toEqual([{ text: UI_TEXT.toastSaveReadFailed, kind: 'warn' }]);
+    expect(first.log).toEqual({ unsaved: true, recovered: false });
+
+    // 입장 흐름(기본 선택 → 귀환 정산 → 입장 대사)을 지나도 읽기 실패 그대로이고 원본도 그대로 — 같은 페이지에서는 다시 띄우지 않는다
+    session.applyDefaultSelection();
+    const summary = session.consumePendingReturn();
+    session.dialogue.pickHubArrival(arrivalDialogueContext(summary, session.selectedCharacterId));
+    const afterEntry = readSaveStatus(session.save);
+    expect(afterEntry).toEqual({ canPersist: false, readFailed: true, loadIssueCount: 0, backupKey: null });
+    const again = nextSaveNotices(afterEntry, first.log);
+    expect(again.toasts).toEqual([]);
+    expect(again.log).toBe(first.log);
+    expect(storage.peek(storageKey)).toBe(original);
+    expect(warn.mock.calls.some((call) => String(call[0]).includes('저장소를 읽을 수 없습니다'))).toBe(true);
+  });
+
+  it('읽기 실패 경고 문구는 원본을 건드리지 않는다는 안내이며 일반 저장 불가·복구 안내 문구와 구별된다', () => {
+    expect(UI_TEXT.toastSaveReadFailed).toBe('저장된 진행을 읽을 수 없어요 — 원본은 건드리지 않고 이번 세션에만 기록돼요');
+    expect(UI_TEXT.toastSaveUnavailable).toBe('진행을 저장할 수 없어요 — 이번 세션에만 기록돼요');
+    const texts = [UI_TEXT.toastSaveReadFailed, UI_TEXT.toastSaveUnavailable, UI_TEXT.toastSaveRecovered, UI_TEXT.toastSaveRecoveredBackup];
+    expect(new Set(texts).size).toBe(texts.length);
+  });
+
+  it('쓰기 실패는 읽기 실패가 아니므로 여전히 일반 저장 불가 경고(toastSaveUnavailable)다', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const session = new GameSession(baseManager, makeSave(new ThrowingStorage()));
+    session.selectCharacter(LEFT_ID);
+    const status = readSaveStatus(session.save);
+    expect(status).toEqual({ canPersist: false, readFailed: false, loadIssueCount: 0, backupKey: null });
+    expect(nextSaveNotices(status, EMPTY_SAVE_NOTICE_LOG).toasts).toEqual([{ text: UI_TEXT.toastSaveUnavailable, kind: 'warn' }]);
+  });
+
+  it('메모리 저장소도 일반 저장 불가 경고(toastSaveUnavailable)다 — 읽기 실패 문구가 아니다', () => {
+    const save = makeSave(null);
+    expect(save.storageKind).toBe('memory');
+    const status = readSaveStatus(save);
+    expect(status).toEqual({ canPersist: false, readFailed: false, loadIssueCount: 0, backupKey: null });
+    expect(nextSaveNotices(status, EMPTY_SAVE_NOTICE_LOG).toasts).toEqual([{ text: UI_TEXT.toastSaveUnavailable, kind: 'warn' }]);
   });
 });
 
