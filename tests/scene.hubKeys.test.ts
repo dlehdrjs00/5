@@ -5,6 +5,8 @@
  * - 키캡 라벨(hubKeyCaps): 본체 Enter 와 숫자패드 Enter 가 한 동작에 함께 묶이면 Enter 키캡 하나, 따로 묶이면 Enter / NumEnter 로
  *   구분한다 (HUB_KEYCAP_TWINS). 「키캡에 보이는 라벨의 키를 누르면 그 동작이 실행된다」의 전수 확인은 tests/systems.keyLabel.test.ts.
  * - data-depart-key(departKeyReady)는 선택한 캐릭터가 있을 때만 ready 다 (키 해석 resolveHubKey·pressHubKey 는 선택 여부를 보지 않는다).
+ * - 서랍 여닫기와 data-depart-key: 서랍만 열고 닫은 같은 시각의 값(열림 = wait·구매, 닫힘 = ready·출격)과, 서랍이 열리거나
+ *   닫힌 직후 HubView 가 씬에 알려(onShopToggle) 같은 태스크 안에 속성을 다시 맞추는 연결 — 버튼 클릭 경로 포함.
  * - 허브 대사 진행 키(대화창 기본 진행 키 + 데이터 상호작용·공격 키)와 HubScene 연결.
  * 기대 키는 데이터(meta.rules.defaultKeys)와 허브 UI 보조 키 상수(HUB_AUX_KEYS)에서 계산한다.
  */
@@ -574,6 +576,39 @@ describe('data-depart-key(departKeyReady)는 선택한 캐릭터가 있을 때�
 });
 
 // ---------------------------------------------------------------------------
+// data-depart-key 와 서랍 여닫기 (씬이 서랍 알림을 받아 다시 계산하는 값)
+// ---------------------------------------------------------------------------
+
+describe('서랍만 여닫은 같은 시각의 data-depart-key 는 그때의 상호작용 키 해석과 같다', () => {
+  /** 가드·조용한 구간이 지났고 캐릭터를 골라 둔 idle (서랍 닫힘·배너 없음) */
+  const settled: HubKeyState = state({ nowMs: IDLE_AT + GUARD + QUIET, hasSelectedCharacter: true });
+
+  it('서랍을 열면 wait(상호작용 키 = 구매), 같은 시각에 다시 닫으면 곧바로 ready(상호작용 키 = 출격)', () => {
+    expect(departKeyReady(settled)).toBe(true);
+    expect(pressHubKey(map, keys.interact, settled).action).toBe('depart');
+    const opened: HubKeyState = { ...settled, shopOpen: true };
+    expect(departKeyReady(opened)).toBe(false);
+    const bought = pressHubKey(map, keys.interact, opened);
+    expect(bought.action).toBe('buy');
+    // 서랍 안의 구매는 출격 키 기록을 남기지 않으므로, 닫은 바로 그 시각에도 조용한 구간에 걸리지 않는다
+    const closedAgain: HubKeyState = { ...opened, shopOpen: false, lastDepartKeyAtMs: bought.lastDepartKeyAtMs };
+    expect(departKeyReady(closedAgain)).toBe(true);
+    expect(pressHubKey(map, keys.interact, closedAgain).action).toBe('depart');
+  });
+
+  it('정산 배너가 떠 있을 때 서랍을 열면 배너가 접힌다 — 닫은 뒤에는 가드만 지났으면 ready', () => {
+    const withBanner: HubKeyState = { ...settled, returnBannerVisible: true };
+    expect(departKeyReady(withBanner)).toBe(false);
+    // 서랍을 연 직후 (HubView.setShopOpen(true) 가 배너를 접은 뒤의 상태)
+    const opened: HubKeyState = { ...withBanner, shopOpen: true, returnBannerVisible: false };
+    expect(departKeyReady(opened)).toBe(false);
+    expect(departKeyReady({ ...opened, shopOpen: false })).toBe(true);
+    // 가드가 끝나기 전에 닫으면 아직 wait 다
+    expect(departKeyReady({ ...opened, shopOpen: false, nowMs: IDLE_AT + GUARD - 1 })).toBe(false);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // 허브 대사 진행 키와 HubScene 연결
 // ---------------------------------------------------------------------------
 
@@ -590,6 +625,16 @@ describe('허브 대사 진행 키 (DialogueBox 기본 진행 키 + 데이터 �
 
 describe('HubScene 연결 (씬은 node 환경에서 만들 수 없어 원문으로 확인한다)', () => {
   const source = fs.readFileSync(new URL('../src/scenes/HubScene.ts', import.meta.url), 'utf8');
+
+  /** 클래스 메서드 본문 원문 — `시그니처 {` 다음 줄부터 메서드를 닫는 `}`(2칸 들여쓰기) 앞까지. 없으면 빈 문자열 */
+  function methodBody(text: string, signature: string): string {
+    const head = `${signature} {\n`;
+    const start = text.indexOf(head);
+    if (start < 0) return '';
+    const from = start + head.length;
+    const end = text.indexOf('\n  }\n', from);
+    return end < 0 ? '' : text.slice(from, end);
+  }
 
   it('대사 진행 키는 자체 목록 없이 hubDialogueAdvanceCodes(대화창 기본 진행 키 기반)로 만든다', () => {
     expect(source).not.toMatch(/DIALOGUE_BASE_ADVANCE_CODES/);
@@ -612,6 +657,43 @@ describe('HubScene 연결 (씬은 node 환경에서 만들 수 없어 원문으�
     expect(source).toMatch(/override update\([^)]*\): void \{[^}]*this\.syncDepartKeyState\(\);/);
     // 표시는 departKeyReady(keyState) 하나로 정한다 (키 입력과 같은 상태)
     expect(source).toMatch(/departKeyReady\(this\.keyState\(\w+\)\)\s*\?\s*'ready'\s*:\s*'wait'/);
+  });
+
+  it('서랍이 열리거나 닫히면 HubView 가 같은 호출 안에서 알리고(onShopToggle), 씬은 그때 data-depart-key 를 다시 맞춘다', () => {
+    const view = fs.readFileSync(new URL('../src/ui/HubView.ts', import.meta.url), 'utf8');
+    const types = fs.readFileSync(new URL('../src/ui/uiTypes.ts', import.meta.url), 'utf8');
+    // HubViewCallbacks 의 선택 콜백이다 — 넘기지 않는 호출부도 그대로 동작한다
+    const callbacks = /export interface HubViewCallbacks \{[\s\S]*?\n\}/.exec(types)?.[0] ?? '';
+    expect(callbacks).toMatch(/\n {2}onShopToggle\?\(open: boolean\): void;/);
+    // [강화 상점]·닫기 버튼과 씬의 호출이 모두 setShopOpen 한 곳을 지난다 (서랍 상태를 바꾸는 곳은 거기뿐이다)
+    expect(view).toMatch(/\(\) => this\.setShopOpen\(!this\.shopOpen\)/);
+    expect(view).toMatch(/\(\) => this\.setShopOpen\(false\)/);
+    expect(view.match(/this\.shopOpen = /g) ?? []).toHaveLength(1);
+    // setShopOpen: 파괴됐거나 이미 같은 상태면 알리지 않고, 서랍 상태 → 배너 접기 → 알림 순서 (알림이 마지막 문장)
+    const guard = 'if (this.destroyed || this.shopOpen === open) return;';
+    const assign = 'this.shopOpen = open;';
+    const foldBanner = 'if (open) this.hideReturnBanner();';
+    const notify = 'this.callbacks.onShopToggle?.(open);';
+    const body = methodBody(view, '  setShopOpen(open: boolean): void');
+    const order = [guard, assign, foldBanner, notify].map((step) => body.indexOf(step));
+    expect(order.every((index) => index >= 0), JSON.stringify(order)).toBe(true);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(body.trimEnd().endsWith(notify)).toBe(true);
+    // 씬: 알림을 받으면 syncDepartKeyState 로 다시 맞춘다 — 화면이나 뷰가 없으면(뷰를 만드는 도중·정리 뒤) 아무것도 하지 않는다
+    expect(source).toMatch(/onShopToggle:\s*\(\)\s*=>\s*this\.syncDepartKeyState\(\)/);
+    expect(methodBody(source, '  private syncDepartKeyState(): void')).toMatch(/^\s*const screen = this\.screen;\s*const view = this\.view;\s*if \(screen === null \|\| view === null\) return;/);
+  });
+
+  it('출격 요청으로 씬이 서랍을 닫을 때는 단계를 먼저 바꾼다 — 닫힘 알림이 idle 상태를 보고 data-depart-key 를 ready 로 쓰지 않는다', () => {
+    const body = methodBody(source, '  private requestDepart(): void');
+    const leaveIdle = body.indexOf('this.playDialogue(');
+    const closeShop = body.indexOf('this.view?.setShopOpen(false);');
+    expect(leaveIdle).toBeGreaterThanOrEqual(0);
+    expect(closeShop).toBeGreaterThan(leaveIdle);
+    // 서랍을 닫는 곳은 한 군데다 (단계를 바꾸기 전에 닫는 호출이 따로 없다)
+    expect(body.match(/setShopOpen\(/g) ?? []).toHaveLength(1);
+    // 단계 전환(setPhase)마다 data-depart-key 를 맞추므로, 그 뒤에 온 닫힘 알림은 같은 값(wait)을 다시 계산할 뿐이다
+    expect(methodBody(source, '  private setPhase(phase: HubPhase): void')).toMatch(/this\.syncDepartKeyState\(\);/);
   });
 
   it('출격 키캡: wait 일 때 흐리게 하는 규칙은 활성 버튼에만 걸리고, 선택이 없거나 대사·연출 중이면 버튼이 비활성이라 비활성 키캡 색으로 보인다', () => {

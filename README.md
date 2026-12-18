@@ -25,6 +25,11 @@ npm run typecheck  # 타입 검사만
 npm run test:watch # 테스트 감시 모드
 ```
 
+## 플레이 테스트
+
+사람이 직접 플레이하며 확인할 항목은 [1차 플레이 테스트 체크리스트](docs/PLAYTEST_CHECKLIST.md)에 정리되어 있습니다.
+이미 알고 있는 제약은 아래 [알려진 한계](#알려진-한계)에 모아 두었으니, 플레이 중 이상해 보이는 동작은 먼저 그 목록과 견줘 보세요.
+
 ## 조작
 
 ### 던전
@@ -122,8 +127,10 @@ npm run test:watch # 테스트 감시 모드
 - **손상 복구**: 값 일부가 비정상이면 그 값만 고치고(지갑·강화 단계의 소수는 내림, 나머지는 기본값), 저장 전체를 읽을 수 없으면
   (JSON 파싱 실패·버전 불일치 등) 기본값으로 시작하되 덮어쓰기 전에 원본을 `sunshower_mvp.save.v1.backup` 키에 보관합니다.
   복구했으면 허브에 안내 토스트를 한 번 띄웁니다(원본을 보관했으면 그 사실도 알립니다). 고친 내용은 콘솔 경고에도 남습니다.
-- **저장할 수 없을 때**: 시크릿 모드·저장소 차단으로 `localStorage` 를 쓸 수 없거나 쓰기가 실패하면 '이번 세션에만 기록' 경고 토스트를
-  페이지당 한 번 띄웁니다. 이때 진행은 새로고침하면 사라집니다.
+- **저장할 수 없을 때**: `localStorage` 에 접근할 수 없거나(접근이 예외를 던지거나 `localStorage` 가 없는 환경) 저장 쓰기가 예외로
+  실패하면 '이번 세션에만 기록' 경고 토스트를 페이지당 한 번 띄웁니다. 이때 진행은 새로고침하면 사라집니다. [저장 초기화] 에서 기록 지우기만
+  실패하고 이어진 쓰기가 성공하면 초기화한 상태가 저장되므로, 토스트 없이 콘솔 경고만 남습니다. 게임은 실제 접근·쓰기 결과만 보고
+  판단합니다 — 어떤 브라우저 설정(저장소 차단, 시크릿 창 등)이 여기에 해당하는지는 브라우저마다 다르고, 저장소가 정상으로 동작하면 경고는 뜨지 않습니다.
 - **여러 탭**: 같은 브라우저의 탭들은 같은 저장을 공유하고, 다른 탭에서 바뀐 지갑·강화는 허브 화면에 바로 반영됩니다.
   모든 저장은 그 순간의 최신 저장 위에 고쳐 쓰므로 번갈아 저장해도 값이 되돌아가지 않습니다. 다만 브라우저가 다른 탭의 변경을
   조금 늦게 전하기 때문에 **두 탭이 거의 동시에(수십 ms 안) 저장하면 한쪽 변경이 사라질 수 있습니다.** 여러 탭에서 동시에 플레이하는 것은 권장하지 않습니다.
@@ -140,8 +147,13 @@ npm run test:watch # 테스트 감시 모드
 - 지원 값 고정: 구현되지 않은 값은 '지원하지 않는 값' 오류(예: `dungeon.returnAllowed`, 0 또는 1 만 받는 횟수·칸 수)
 - 일반 전투 방 수: `dungeon.normalCountOptions` 의 각 값은 0 이상 `MAX_NORMAL_ROOMS`(`src/systems/DataManager.ts`, 지금 10) 이하 정수.
   게임 수치가 아니라 HUD 상단 바(방마다 진행 핍 + 보스 HP 바)가 감당하는 범위이고, 근거는 명세 §3.1 '일반 방 수 상한'에 있습니다
+- 바닥 무기 자리: `dungeon.loot.rollsPerRoom` 은 일반 방을 정리했을 때 떨어지는 무기가 모두 방 안에 놓이는 횟수까지만 받습니다.
+  고정 숫자가 아니라 방 폭·`defaultFloorPositionPx`·간격(`src/sim/lootSlots.ts` 의 `FLOOR_ITEM_SPREAD_PX`)에서 계산합니다(동봉 수치에서는 0~11)
 - 저장·정산 수량: 0 이상 안전 정수와 한 런 보상 누계 상한
-- 강화 적용 사본: 업그레이드를 레벨별로 적용한 런 데이터도 같은 규칙으로 다시 검사
+- 텍스처 키: 데이터 id 로 만든 텍스처 키가 다른 텍스처 키와 겹치면 거부합니다. 지금 생길 수 있는 경우는 원거리 무기의 id 가 `enemy` 일 때
+  (`proj.enemy` = 적 탄 공용 키) 하나이고, 원본 데이터에 다른 구조·교차 참조 문제가 없을 때만 검사합니다
+- 강화 적용 사본: 업그레이드마다 단독 레벨 1~최대, 그리고 전부 최대로 적용한 런 데이터도 구조·교차 참조 규칙으로 다시 검사
+  (그 밖의 구매 조합은 아래 '알려진 한계')
 - 키: `defaultKeys` 허용 목록·중복·보조 키 충돌, 허브 보조 키 가림
 
 전체 목록과 이유는 [docs/IMPLEMENTATION_SPEC.md](docs/IMPLEMENTATION_SPEC.md) §3.1 에 있습니다.
@@ -182,15 +194,25 @@ __SUNSHOWER__.resetSave()                 // 저장 초기화 후 허브로
 - `cmd` 는 `teleportPlayer`·`setPlayerHp` 도 받습니다(`src/sim/simTypes.ts` 의 `SimDebugCommand`).
 - `grantCurrency` 는 소수를 내림하고 음수·비정상 값은 0 으로 보며, 잔액은 안전 정수 상한(`Number.MAX_SAFE_INTEGER` = 2^53 − 1)에서 멈춥니다.
 - 자동 조종은 장착할 수 있는 바닥 무기만 주우러 갑니다. `dungeon.loot.equipOnInteract` 가 false 이거나 `maxLootWeapons` 가 0 이면
-  바닥 무기를 지나쳐 문으로 가고, `replaceDestroysOld` 가 false(바꾼 무기를 그 자리에 내려놓음)면 루팅 무기가 없을 때만 줍습니다.
-  동봉 데이터에서는 예전과 같이 떨어진 무기를 줍습니다.
+  바닥 무기를 지나쳐 문으로 가고, `replaceDestroysOld` 가 false(바꾼 무기를 그 자리에 내려놓음)면 루팅 무기가 없을 때만 주우러 갑니다.
+  동봉 데이터에서는 떨어진 무기를 줍고 런을 끝까지 진행합니다. 멈추는 거리와 상호작용을 누르는 거리가 동봉 수치에 맞춘 코드 상수
+  (`src/sim/autopilot.ts` 의 `AUTOPILOT_TUNING`)라서 데이터를 바꾸면 아래 두 한계가 생길 수 있습니다. 둘 다 동봉 데이터에서는 생기지 않습니다
+  (같은 파일 머리말의 '알려진 한계', 재현 `tests/sim.autopilotLimits.test.ts`).
+  - **문 앞 교체 반복**: 문 앞에서 누른 상호작용은 게임 규칙대로(바닥 무기 → 문 순서) 범위 안의 바닥 무기를 먼저 집습니다. `replaceDestroysOld` 가 false 이고
+    드롭 자리(`defaultFloorPositionPx`)를 문 가까이 둔 데이터에서는, 루팅 무기를 든 채 문 앞에서 무기 교체만 되풀이해 방을 나가지 못할 수 있습니다.
+  - **범위 밖 정지**: 줍기 범위(`dungeon.loot.interactRangePx`)나 문 범위(`dungeon.doorInteractRangePx`)를 자동 조종이 멈추는 거리
+    (`lootStopPx`·`doorStopPx`)보다 좁힌 데이터에서는 대상 앞에 서서 누르기만 하며 멈출 수 있습니다. 벽에 붙은 자리의 무기라 그 거리까지
+    다가가지 못할 때도, 닿은 자리가 줍기 범위 밖이면 같습니다. 플레이어 반지름(`meta.rules.playerRadiusPx`)을 키워 벽에 막힌 자리가 문 중심에서
+    상호작용을 누르는 거리(`interactReachPx`)보다 멀어지면, 문 범위 안이어도 누르지 않고 멈춥니다(동봉 문 자리에서는 반지름 46 초과.
+    사람은 그 자리에서 `E` 로 지나갈 수 있습니다).
 - E2E 자동화: 허브 화면 `.ss-screen[data-screen="hub"]` 의 `data-phase`(`arriving` | `idle` | `dialogue` | `departing` | `leaving`)로
   진행 단계를, `data-depart-key`(`ready` | `wait`)로 지금 `E` 를 한 번 누르면 출격 절차가 시작되는지를 알 수 있습니다.
   `ready` 는 위 '출격 키 규칙'을 모두 만족하고 **선택한 캐릭터가 있을 때만** 됩니다. 한 번도 출격하지 않은 저장(첫 방문·저장 초기화 직후)은
   허브에 들어올 때 선택이 없어 계속 `wait` 이므로 먼저 캐릭터를 고르세요(`.ss-hub__col[data-character="<id>"] .ss-hub__select` 클릭 또는 `A`/`D`).
   `E` 로 출격하려면 `ready` 를 기다린 뒤 `E` 를 한 번 누르세요. 이미 `E` 를 눌렀다면 마지막 입력 뒤 0.4초가 지나야 `ready` 가 되므로,
-  `E` 를 계속 누르면서 기다리면 `ready` 가 오지 않습니다(의도한 동작). 출격 버튼 `.ss-hub__depart-btn` 클릭에는 가드가 없습니다
-  (선택한 캐릭터가 없으면 버튼이 비활성입니다).
+  `E` 를 계속 누르면서 기다리면 `ready` 가 오지 않습니다(의도한 동작). 강화 상점 서랍을 여닫으면(키, `.ss-hub__shop-toggle`·`.ss-hub__shop-close`
+  버튼 모두) 값이 그 자리에서 따라 바뀌므로 — 열리면 `wait`, 닫히면 나머지 조건에 따라 `ready` — 버튼을 누른 바로 다음에 읽어도 됩니다.
+  출격 버튼 `.ss-hub__depart-btn` 클릭에는 가드가 없습니다(선택한 캐릭터가 없으면 버튼이 비활성입니다).
 
 ## 디렉토리 구조
 
@@ -207,10 +229,12 @@ src/
     DungeonPlanner.ts        #   방 순서·출구 방향·로스터 계획
     player.ts enemyAI.ts bossAI.ts projectiles.ts combat.ts rooms.ts targeting.ts telegraphs.ts
     simTypes.ts time.ts geometry.ts internalTypes.ts
+    lootSlots.ts             #   바닥 무기 자리 계산 (rooms.ts 와 DataManager 검증이 함께 쓰는 순수 모듈)
     autopilot.ts             #   디버그 자동 조종 입력 (DebugBridge.autopilot 일 때 DungeonScene 이 사용)
     testSupport.ts           #   테스트 전용 보조 (게임 코드는 import 금지 — tests/contracts.imports.test.ts)
   systems/                   # 데이터·저장·세션·에셋·입력
-    DataManager.ts           #   JSON 검증(교차 참조·지원 값 고정·안전 정수·예약 이름 id·강화 적용 사본·키 충돌) + 동결
+    DataManager.ts           #   JSON 검증(교차 참조·지원 값 고정·안전 정수·예약 이름 id·바닥 무기 자리·텍스처 키 중복·
+                             #   강화 적용 사본·조작 키 충돌) + 동결
     SaveManager.ts           #   localStorage 저장 (읽기-수정-쓰기 transact, 정산 대기 결과, 손상 백업, 다른 탭 변경 알림)
     GameSession.ts           #   선택·지킴이·강화·출격·런 결과 기록·귀환 정산 (싱글톤)
     UpgradeApplier.ts        #   "characters.*.stats.hp" 같은 경로로 런 사본에 강화 적용
@@ -235,6 +259,7 @@ src/
     strings.ts dom.ts fonts.ts uiTypes.ts ui.css
 public/assets/README.md      # 실제 아트(PNG) 교체 가이드
 docs/IMPLEMENTATION_SPEC.md  # 규칙 해석·모듈 계약 명세
+docs/PLAYTEST_CHECKLIST.md   # 1차 플레이 테스트 체크리스트 (위 '플레이 테스트' 절)
 tests/                       # vitest (node 환경) — 아래 '테스트' 절
 ```
 
@@ -266,7 +291,7 @@ sunshower_mvp.json ──▶ DataManager(검증·동결) ──▶ GameSession(�
 
 ## 테스트
 
-`npm test` 는 `tests/` 의 38개 파일을 node 환경에서 실행합니다.
+`npm test` 는 `tests/` 의 42개 파일을 node 환경에서 실행합니다.
 
 - **계약·코드 경계**: `contracts`(틱/시간 변환, 기하, 시드 난수, 레이아웃), `contracts.imports`(게임 코드(src/)는 테스트 보조 모듈
   `src/sim/testSupport.ts` 를 어떤 형태로도 import 하지 않음 — 정적 검사)
@@ -274,24 +299,94 @@ sunshower_mvp.json ──▶ DataManager(검증·동결) ──▶ GameSession(�
   `data.safeIntegers`(0 이상 안전 정수 경계와 SaveManager·Economy 기준 일치, 한 런 보상 누계 상한), `data.supportedValues`(0/1 지원 값의 실제 동작),
   `data.upgradeCopies`(강화 적용 사본 — 공격 간격 강화는 통과, `fireRate` 는 원본만 검사),
   `data.reservedIds`(정의 id 의 예약 이름 거부, SaveManager 기준과 직접 비교, 자기 속성 `__proto__` 키 거부),
-  `data.roomCount`(일반 방 수 0~`MAX_NORMAL_ROOMS` 경계, 일반 방 0개·상한 런 완주, 상한의 근거인 HUD 치수 산식 감시)
+  `data.roomCount`(일반 방 수 0~`MAX_NORMAL_ROOMS` 경계, 일반 방 0개·상한 런 완주, 상한의 근거인 HUD 치수 산식 감시),
+  `data.lootSlots`(바닥 무기 자리 — `rollsPerRoom` 지원 범위의 경계·오류 문구, 검증과 시뮬레이션이 같은 자리 계산을 쓰는지, 강화 적용 사본),
+  `data.textureKeys`(텍스처 키 충돌 — 검증이 거부하는 id = 매니페스트에 중복 키를 만드는 id),
+  `data.textureKeyRules`(키 규칙을 바꿔 끼워도 같은 검사가 중복을 잡음)
 - **데이터 계층**: `data.upgrades`(와일드카드 경로 강화 적용), `data.economy`(상점 규칙·귀환 지급액), `data.dialogue`(대사 순환 매칭·허브 라인),
   `data.save`(저장 키·손상 복구·저장 실패·값 검증), `data.save.sync`(여러 탭 읽기-수정-쓰기, storage 이벤트 알림, transact, 원본 백업),
   `data.session`(지킴이/기본 선택, 출격, 정산 1회 지급), `data.session.persist`(정산 대기 결과의 영속과 새로고침 뒤 정산),
   `systems.hubKeys`(허브 키 배치 모듈의 순수성·재수출, `findHubKeyGaps`)
-- **시뮬레이션**: `sim.plan`(결정론, 던전 계획), `sim.player`(근접 1회 접촉, MP 부족 시 기본 무기, 대상 없음 → 발사 안 함, 휘두르기 탄 제거),
+- **시뮬레이션**: `sim.plan`(결정론, 던전 계획), `sim.player`(근접 1회 접촉, MP 부족 시 기본 무기, 대상 없음 → 발사 안 함,
+  조준 우선순위 — 가장자리 거리 → spawnIndex, 휘두르기 탄 제거),
   `sim.skill`(대시·펄스 재탐색), `sim.defense`(방어막 회복 타이밍, 피격 무적·동시 피격 최고 피해 1건), `sim.enemy`(적 AI), `sim.boss`(보스 패턴·2페이즈 전환),
   `sim.room`(방 정리·취소, 상호작용 거리, 루팅 추첨, RNG 소비 순서), `sim.tickOrder`(단계 순서를 바꾸면 결과가 달라짐),
-  `sim.autopilot`(자동 조종 모듈 경계, `dungeon.loot` 규칙을 바꾼 데이터에서도 런 완주 — 집을 수 없는 무기 앞에 멈추거나 교체를 되풀이하지 않음)
+  `sim.autopilot`(자동 조종 모듈 경계, 동봉 드롭 자리에서 `dungeon.loot` 규칙만 바꾼 데이터의 런 완주 — `maxLootWeapons` 0·`equipOnInteract` false·
+  `replaceDestroysOld` false), `sim.autopilotLimits`(자동 조종의 알려진 한계 재현 — 문 앞 교체 반복, 범위 밖 정지, 동봉 데이터는 조건 밖)
 - **통합 흐름**: `integration.runFlow`(강화 구매 → 출격 런, 귀환 뒤 루팅 무기 폐기)
 - **뷰모델·씬**: `scene.hubViewModel`(허브 화면 상태·상점 표기·대사 화자·귀환 정산), `scene.hubKeys`(허브 키 배치, 키캡 묶음(Enter/NumpadEnter),
-  확정 키 가드 경계, 출격 키 조용한 구간, `data-depart-key` 와 선택한 캐릭터, 허브 대사 진행 키, HubScene 연결·출격 키캡 CSS 원문 검사),
+  확정 키 가드 경계, 출격 키 조용한 구간, `data-depart-key` 와 선택한 캐릭터, 서랍을 여닫은 같은 시각의 `data-depart-key`, 허브 대사 진행 키,
+  HubScene 연결(서랍 알림 `onShopToggle`, 출격 요청 때 서랍을 닫는 순서 포함)·출격 키캡 CSS 원문 검사),
   `systems.keyLabel`(허용 키의 표시 라벨 — 숫자패드 `Num` 라벨, 겹치는 라벨은 Shift 한 쌍뿐, 허브 키캡에 보이는 키 = 그 동작의 키, 던전 키 안내),
   `scene.hubArrival`(귀환 대사 문맥, '정리한 전투 방' 라벨, 저장 알림, 다른 탭 변경),
   `scene.dungeonViewModel`(HUD 상태·토스트·컷인·결과, 결과 확인 키), `scene.dungeonRunEnd`(런 결과를 결과 화면 전에 정확히 1회 기록),
   `scene.dungeonHudCss`(보스 HP 바 위치, HUD 초상화 축소 렌더링)
 - **렌더·에셋**: `render.renderMath`(안전 영역, 적 HP 바·마스코트·힌트 자리, 피격 플래시 > 무적 깜박임과 깜박임 위상, 픽셀아트 배율),
   `render.portraitFit`(LD 포트레이트 기기 픽셀 정수 배율), `assets.environmentPalette`(데이터 색 → 환경 팔레트), `assets.vfxNames`(연출 이름 목록·모르는 이름 경고)
+
+## 알려진 한계
+
+지금 빌드에서 확인해 둔 제약입니다. 다른 절에 자세히 적은 것은 한 줄로 줄이고 그 절을 가리킵니다.
+
+**구현하지 않은 것 (MVP 범위 밖)**
+
+- 사운드(효과음·배경음)가 없습니다.
+- 일시정지·설정 메뉴가 없습니다. 조작 키는 JSON 의 `meta.rules.defaultKeys` 를 고쳐서만 바꿉니다(위 '키 바꾸기').
+- 키보드와 마우스로만 조작합니다. 터치·게임패드용 조작은 없고, 마우스는 UI 버튼과 던전의 기본 공격(왼쪽 클릭)에만 쓰이므로
+  던전의 이동·스킬·상호작용에는 키보드가 필요합니다.
+- 무기 수동 전환(`dungeon.loot.manualSwitch`), 루팅 무기 2칸 이상(`dungeon.loot.maxLootWeapons`), 되돌아가는 문(`dungeon.returnAllowed`),
+  던전 2구역 이상(`dungeon.zone`), 방 안 장애물(`meta.rules.interiorObstacles`), 치명타(`meta.rules.damage.critEnabled`)는 만들지 않았습니다.
+  데이터에서 켜면 부팅 검증이 '지원하지 않는 값'으로 거부합니다(위 '데이터 검증', 명세 §3.1 '지원 값 고정').
+
+**플레이**
+
+- 창이 포커스를 잃거나 탭이 가려져도 게임이 스스로 일시정지하지 않습니다. 누르고 있던 키와 마우스 버튼만 뗀 것으로 처리합니다.
+  가려진 탭에서 게임이 흐르는지는 브라우저가 화면 갱신(`requestAnimationFrame`)을 계속 불러 주는지에 달렸고, 오래 멈췄다 돌아와도
+  밀린 시간을 따라잡지 않습니다(`src/scenes/DungeonScene.ts` 의 `MAX_FRAME_DELTA_MS`·`MAX_STEPS_PER_FRAME`).
+- 런 도중 새로고침하거나 탭을 닫으면 그 런은 버려집니다(위 '게임 흐름' 4).
+- 두 탭이 거의 동시에 저장하면 한쪽 변경이 사라질 수 있습니다(위 '저장 데이터'의 여러 탭).
+- JSON 의 설명 문구 가운데 화면에 나오지 않는 것이 있습니다: `weapons[].description`, `enemies[]` 의 `name`·`appearance`·`attack.name`·`attack.telegraph`,
+  `boss.appearance`, `boss.patterns[]` 의 `name`·`telegraph`, `dungeon.theme`. `characters[].appearance` 와 `mascot.species`·`mascot.visual` 은
+  플레이스홀더 그림의 생김새를 정하는 데만 쓰이고, `characters[].skill.description` 은 허브 카드 스킬 이름의 툴팁으로만 보입니다.
+
+**화면**
+
+- 1280×720 과 그 정수배가 아닌 창에서는 픽셀 폭이 고르지 않게 보일 수 있습니다(위 '화면 배율').
+- 보스 그림은 판정 원(`boss.radiusPx`)보다 커서, 보스가 좌우 벽에 붙으면 그림의 바깥쪽이, 위쪽 벽에 붙으면 머리 쪽이 방 가장자리에서 잘려 보입니다.
+  판정에는 영향이 없습니다(`public/assets/README.md` §5-4).
+
+**데이터를 바꿀 때** — 동봉 데이터에는 해당하지 않습니다. 따로 적지 않은 한 아래 값들은 부팅 검증을 통과합니다.
+
+- 일반 방 수 상한(`MAX_NORMAL_ROOMS`)은 동봉 방 폭(`meta.rules.roomSizePx`)과 동봉 보스의 이름 길이·HP 자릿수가 전제입니다. 방 폭을 줄이거나
+  `boss.name`·`boss.hp` 의 글자가 길어지면 상한 안에서도 보스 HP 바의 글자가 넘칠 수 있습니다(명세 §3.1 '일반 방 수 상한').
+- 강화 적용 사본 검사는 업그레이드별 단독 레벨과 전부 최대만 봅니다. 같은 값을 서로 반대 방향으로 바꾸는 강화들을 일부만 산 런에서는
+  일반 방 수 상한·바닥 무기 자리 범위가 지켜지지 않을 수 있습니다(명세 §3.1 '강화 적용 사본').
+- `dungeon.loot.rollsPerRoom` 의 지원 범위는 고정 숫자가 아니라 방 폭·`defaultFloorPositionPx` 를 바꾸면 함께 달라지고, 텍스처 키 충돌은
+  다른 구조·교차 참조 문제를 모두 고친 뒤에야 보고됩니다(위 '데이터 검증').
+- `rollsPerRoom` 을 지원 범위의 최댓값 가까이 두면 바닥 무기가 오른쪽 벽까지 늘어서, 벽에 가까운 무기는 벽 타일 위에 겹쳐 그려지고
+  마지막 자리가 방 가장자리 선 위면(동봉 수치에서 11개일 때 x 480) 그 무기 그림의 절반이 방 밖으로 잘립니다. 집을 수는 있습니다.
+- 보스 패턴의 `shotsPerVolley`·`blasts`, 무기의 `hitsPerContact`, `meta.rules.tickHz` 같은 횟수·속도 값에는 상한이 없습니다.
+  지나치게 큰 `shotsPerVolley`·`hitsPerContact` 는 틱을 느리게 하고, 지나치게 큰 `blasts` 는 그 패턴이 끝나지 않게 하며, `tickHz` 를 크게 올리면
+  한 프레임에 돌리는 틱 수 상한(`MAX_STEPS_PER_FRAME`) 때문에 게임이 느리게 흐릅니다. 방 크기(`meta.rules.roomSizePx`)에도 상한이 없어,
+  방 폭을 아주 크게 하면 `rollsPerRoom` 의 지원 범위도 그만큼 넓어지고 일반 방을 정리하는 한 틱의 추첨도 그만큼 길어집니다(명세 §3.1 '바닥 무기 자리').
+- 이동·공격·스킬·상호작용을 모두 숫자패드 키로 바꾸면 던전 하단의 키 안내가 길어져, 가운데 상호작용 안내가 뜰 때 끝부분이 그 밑에 가려집니다.
+  `NumpadDivide` 의 라벨 `Num/` 는 구분자 `/` 와 붙어 `Num//Space` 처럼 보입니다.
+- 허브에서 서랍이 닫혔을 때의 키캡(카드의 선택 키, 강화 상점 버튼의 `Q`)은 서랍이 열려도 그대로 보입니다. `defaultKeys.move` 의 위·아래 키
+  (`move[0]`·`move[2]`)를 `ArrowLeft`·`ArrowRight`·`KeyQ` 로 두면, 서랍이 열린 동안 그 키는 그 키캡과 달리 서랍 안 항목을 고릅니다
+  (서랍 안의 고르기 키캡은 실제 동작과 같습니다).
+- `interact` 가 `NumpadEnter` 면 서랍의 강화 키캡은 `Enter` 하나로 보입니다(출격 키캡과 던전 키 안내는 `NumEnter`). 두 키 모두 강화합니다.
+- `dungeon.loot.replaceDestroysOld` 를 false 로 두고 드롭 자리(`defaultFloorPositionPx`)를 문 가까이 옮기면, 루팅 무기를 들고 있을 때 문과
+  바닥 무기가 함께 범위에 드는 자리의 상호작용은 문 대신 무기 교체가 됩니다. 문만 범위에 드는 자리에서 누르면 지나갑니다. 드롭 자리가 그 방 출구의
+  문 좌표(`dungeon.routeSteps[].doorPx`)와 같으면(범위 값은 동봉 그대로) 그런 자리가 없어, 루팅 무기를 든 채 그 방에 무기가 떨어지면 나갈 수 없습니다.
+- 상호작용 범위(`dungeon.doorInteractRangePx`·`dungeon.loot.interactRangePx`)는 0 이상이면 통과합니다. 문 범위가 0 이면 문을 사실상 열 수 없고,
+  줍기 범위가 플레이어 반지름(`meta.rules.playerRadiusPx`)보다 작으면 방 가장자리 선 위에 둔 드롭 자리의 무기를 집을 수 없습니다.
+
+**디버그·자동화**
+
+- 자동 조종에는 데이터를 바꿨을 때 생기는 한계 둘(문 앞 교체 반복, 범위 밖 정지)이 있습니다(위 '디버그').
+- `__SUNSHOWER__.cmd` 는 던전 안이면 모르는 `type` 도 받아 `true` 를 돌려주고 아무 일도 하지 않습니다(명령 이름의 오타를 알려 주지 않습니다).
+- 출격 키 가드에 걸려 버려진 `E` 도 시각을 남기므로, 그 뒤 `HUB_INPUT_GUARD.departQuietMs` 안에 다시 누른 `E` 도 버려집니다(위 '출격 키 규칙' 4).
+  자동화는 `data-depart-key` 가 `ready` 가 된 뒤 한 번만 누르세요.
 
 ## 라이선스 메모
 

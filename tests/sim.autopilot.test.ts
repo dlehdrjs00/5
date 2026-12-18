@@ -4,8 +4,9 @@
  *   게임 코드(src/) 전체가 testSupport 를 import 하지 않는다는 정적 계약은 tests/contracts.imports.test.ts 가 검사한다.
  * - 자동 조종은 읽기 전용 뷰만 읽는다: 시뮬레이션 내부 상태·테스트 보조 모듈·비결정 API 에 기대지 않고, 호출이 상태를 바꾸지 않는다.
  * - 바닥 무기는 시뮬레이션이 실제로 장착해 주고 그 장착이 한 번으로 끝날 때만 주우러 간다. dungeon.loot 의 maxLootWeapons = 0,
- *   equipOnInteract = false, replaceDestroysOld = false 인 (유효한) 데이터에서도 런이 끝까지 진행된다 —
+ *   equipOnInteract = false, replaceDestroysOld = false 인 (유효한) 데이터에서도 동봉 드롭 자리에서는 런이 끝까지 진행된다 —
  *   집을 수 없는 무기 앞에 멈추거나, 내려놓은 무기를 끝없이 다시 집지 않는다. 동봉 데이터에서는 떨어진 무기를 모두 줍는다.
+ *   드롭 자리를 문 가까이 옮기거나 상호작용 범위를 좁힌 데이터의 알려진 한계는 tests/sim.autopilotLimits.test.ts 가 재현한다.
  */
 import { describe, expect, it } from 'vitest';
 import raw from '../src/data/sunshower_mvp.json';
@@ -159,7 +160,7 @@ describe('자동 조종과 루팅 규칙 (dungeon.loot)', () => {
     for (const run of runs) expect(run.drops, run.label).toBeGreaterThan(0);
   });
 
-  it('replaceDestroysOld = false (바꾼 무기를 그 자리에 내려놓음): 루팅 무기가 없을 때만 주워 교체를 되풀이하지 않는다', () => {
+  it('replaceDestroysOld = false (바꾼 무기를 그 자리에 내려놓음): 루팅 무기가 없을 때만 주워, 동봉 드롭 자리에서는 교체를 되풀이하지 않는다', () => {
     const patch: Partial<LootRules> = { replaceDestroysOld: false };
     expect(validateGameData(dataWithLoot(patch))).toEqual([]);
     const runs = runAll(() => dataWithLoot(patch));

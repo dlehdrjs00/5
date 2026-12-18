@@ -15,10 +15,13 @@
  *      - 규칙 간 검사: tickOrder ↔ 우선순위 플래그, defaultKeys 형식·중복·InputManager 보조 키 충돌·허브 보조 키 가림,
  *        공격 한 주기 시간 > 0 등.
  *   2) 교차 참조 검사: 무기/적/캐릭터/패턴 id 참조, saveDefault 키 집합과 초기 레벨(levelStart), 업그레이드 target 경로,
- *      대사 화자, 좌표 범위, 적 거리 밴드 폭(한 틱 이동량 이상), 기본 무기 MP 비용, 한 런 최대 보상(안전 정수 이하).
+ *      대사 화자, 좌표 범위, 바닥 무기 자리(일반 방 정리 때 놓일 수 있는 dungeon.loot.rollsPerRoom 개의 자리가 모두 방 범위 안 —
+ *      시뮬레이션과 같은 sim/lootSlots 로 계산), 적 거리 밴드 폭(한 틱 이동량 이상), 기본 무기 MP 비용, 한 런 최대 보상(안전 정수 이하).
  *      교차 검사는 구조가 일부 망가져 있어도 확인 가능한 항목은 모두 보고하도록 방어적으로 읽는다.
- *   3) 원본 전용 검사: 런타임이 읽지 않는 설명용 사본(weapons[].fireRate)이 실제 값(intervalMs)과 맞는지 본다.
- *      강화는 실제 값만 바꾸고 설명용 사본은 그대로 두므로 강화 적용 사본에는 적용하지 않는다.
+ *   3) 원본 전용 검사: 강화(mode add)가 바꾸지 않는 것만 보므로 강화 적용 사본에는 적용하지 않는다.
+ *      - 설명용 사본: 런타임이 읽지 않는 weapons[].fireRate 가 실제 값(intervalMs)과 맞는지 본다 (강화는 실제 값만 바꾼다).
+ *      - 텍스처 키 충돌: 1)·2) 가 통과하면 소비자인 에셋 매니페스트(buildAssetManifest)를 만들어 텍스처 키가 서로 겹치지 않는지 본다
+ *        (예: 원거리 무기 id "enemy" 의 투사체 키 = 적 탄 공용 키. 키는 id 와 무기 kind 로만 정해지고 강화는 숫자만 바꾼다).
  *   4) 강화 적용 사본 검사: 1)~3) 이 모두 통과하면 런 시작과 같은 buildRunData 로 업그레이드를 적용한 사본
  *      (업그레이드마다 단독 Lv 1..maxLevel, 그 뒤 전부 최대 레벨)을 1)·2) 로 다시 검사한다.
  *   문제는 "경로: 설명" 형식의 한글 문자열 배열로 반환한다. 빈 배열 = 정상.
@@ -26,6 +29,7 @@
  * - data 는 깊게 동결(deep freeze)된 원본이다. 런마다 바뀌는 값은 createRunCopy()(applyTo: freshRunCopy) 사본에서만 다룬다.
  */
 import raw from '../data/sunshower_mvp.json';
+import { FLOOR_ITEM_SPREAD_PX, floorItemSlotPx } from '../sim/lootSlots';
 import { DIALOGUE_CATEGORIES } from '../types/gameData';
 import type {
   AimPriorityKey,
@@ -99,6 +103,7 @@ import type {
   WeaponDef,
   WeightedId,
 } from '../types/gameData';
+import { buildAssetManifest, type AssetEntry, type PlaceholderSpec } from './AssetManifest';
 import { buildHubKeyMap, findHubKeyGaps, hubKeyActionFor, type HubKeyAction, type HubKeyLayoutName } from './hubKeys';
 import { buildBindings, INPUT_ACTIONS, type InputAction } from './InputManager';
 import { UNSAFE_KEYS } from './SaveManager';
@@ -1920,20 +1925,40 @@ function checkDialogueRefs(dialogues: unknown, characterIds: ReadonlySet<string>
   }
 }
 
+/** 방 크기 [폭, 높이] (meta.rules.roomSizePx) — 양수 두 개가 아니면 null (구조 검사가 보고한다) */
+function roomSizeOf(root: unknown): Px2 | null {
+  const size = fieldOf(fieldOf(fieldOf(root, 'meta'), 'rules'), 'roomSizePx');
+  if (!isList(size) || size.length !== 2) return null;
+  const [width, height] = size;
+  if (typeof width !== 'number' || typeof height !== 'number' || !(width > 0) || !(height > 0)) return null;
+  return [width, height];
+}
+
+/** 유한한 숫자 두 개로 된 좌표 [x, y] — 아니면 null (구조 검사가 보고한다) */
+function pointOf(value: unknown): Px2 | null {
+  if (!isList(value) || value.length !== 2) return null;
+  const [x, y] = value;
+  if (typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+  return [x, y];
+}
+
+/** 좌표가 방 범위(0..폭, 0..높이 — 경계 포함) 안인가 (checkPositions 와 checkFloorItemSlots 가 같은 기준을 쓴다) */
+function isInsideRoom(point: Readonly<Px2>, room: Readonly<Px2>): boolean {
+  const [x, y] = point;
+  const [width, height] = room;
+  return !(x < 0 || x > width || y < 0 || y > height);
+}
+
 /** 데이터 좌표가 방(roomSizePx) 범위 안인지 확인 */
 function checkPositions(root: unknown, out: string[]): void {
-  const size = fieldOf(fieldOf(fieldOf(root, 'meta'), 'rules'), 'roomSizePx');
-  if (!isList(size) || size.length !== 2) return;
-  const [width, height] = size;
-  if (typeof width !== 'number' || typeof height !== 'number' || !(width > 0) || !(height > 0)) return;
+  const room = roomSizeOf(root);
+  if (room === null) return;
+  const [width, height] = room;
 
   const checkPoint = (value: unknown, path: string): void => {
-    if (!isList(value) || value.length !== 2) return;
-    const [x, y] = value;
-    if (typeof x !== 'number' || typeof y !== 'number' || !Number.isFinite(x) || !Number.isFinite(y)) return;
-    if (x < 0 || x > width || y < 0 || y > height) {
-      report(out, path, `방 범위(0..${width}, 0..${height}) 밖의 좌표입니다 (받은 값: [${x}, ${y}])`);
-    }
+    const point = pointOf(value);
+    if (point === null || isInsideRoom(point, room)) return;
+    report(out, path, `방 범위(0..${width}, 0..${height}) 밖의 좌표입니다 (받은 값: [${point[0]}, ${point[1]}])`);
   };
 
   const dungeon = fieldOf(root, 'dungeon');
@@ -1947,6 +1972,61 @@ function checkPositions(root: unknown, out: string[]): void {
   });
   checkPoint(fieldOf(fieldOf(dungeon, 'loot'), 'defaultFloorPositionPx'), 'dungeon.loot.defaultFloorPositionPx');
   checkPoint(fieldOf(fieldOf(root, 'boss'), 'spawnPx'), 'boss.spawnPx');
+}
+
+/**
+ * 방 범위 안에 놓이는 바닥 무기 자리 수 — 방 안의 기준 자리에서 순번대로 벌려 놓을 때 방을 벗어나지 않는 자리의 개수.
+ * 자리는 +x 로만 벌어지므로(lootSlots.floorItemSlotPx) 남은 폭 ÷ 간격으로 어림한다. 어림은 부동소수 반올림 때문에
+ * 실제 자리 계산과 한 칸 어긋날 수 있어, 시뮬레이션과 같은 계산으로 이웃한 순번만 확인해 맞춘다 (반복하지 않는다).
+ */
+function floorItemSlotsInRoom(base: Readonly<Px2>, room: Readonly<Px2>): number {
+  const fits = (order: number): boolean => isInsideRoom(floorItemSlotPx(base, order), room);
+  const estimate = Math.floor((room[0] - base[0]) / FLOOR_ITEM_SPREAD_PX);
+  let last = estimate;
+  if (fits(estimate + 1)) last = estimate + 1;
+  else if (!fits(estimate)) last = estimate - 1;
+  // 기준 자리(0번)가 방 안이므로 적어도 한 자리는 있다
+  return Math.max(last, 0) + 1;
+}
+
+/**
+ * 바닥 무기 자리 검사 — 일반 방을 정리할 때 놓일 수 있는 모든 바닥 무기 자리가 방 범위 안이어야 한다
+ * (dungeon.loot.rollsPerRoom 의 지원 범위. 게임 수치가 아니라 방 폭·기준 자리·간격에서 나오는 구현 지원 범위다).
+ * 시뮬레이션(rooms.ts 의 rollNormalLoot)은 일반 방을 정리할 때 rollsPerRoom 번 추첨하고, 떨어진 무기를 순서대로 기준 자리
+ * (defaultFloorPositionPx)에서 +x 로 FLOOR_ITEM_SPREAD_PX 씩 벌려 놓는다 — 방 경계로 자르지 않으므로 많으면 방 밖에 놓인다.
+ * 모두 떨어지면 순번은 0..rollsPerRoom − 1 이고 x 는 순번에 따라 늘기만 하므로 마지막 순번의 자리만 본다.
+ * - 소비자와 같은 기준: 자리는 시뮬레이션이 쓰는 lootSlots.floorItemSlotPx 로 계산하고, 방 범위는 checkPositions 와 같은 isInsideRoom 이다.
+ * - 반복 없이 산술로 판정한다 (값이 1e9 여도 바로 끝난다). 2^53·1e21 처럼 안전 정수가 아닌 정수도 같은 문구로 거부한다.
+ * - 드롭 확률(normalDropChance)과 무관하게 본다 — 추첨 반복은 확률이 0 이어도 rollsPerRoom 번 돈다. 이 범위 덕분에 방 정리 한 틱의
+ *   추첨 횟수도 방 폭 ÷ 간격 + 1 이하로 묶인다 (방 폭이 정상이면 1e9 같은 값으로 방 정리 틱이 멈추지 않는다 — 방 크기 자체에는 상한이 없다).
+ * - 같은 원인을 두 번 보고하지 않는다: rollsPerRoom 이 0 이상 정수가 아니거나 방 크기·기준 자리가 구조 검사를 통과하지 못하면
+ *   구조 검사가, 기준 자리가 방 밖이면 checkPositions 가 보고하므로 건너뛴다. 0 은 추첨하지 않으므로 놓이는 자리가 없다.
+ * - 보물 방은 0번 자리(기준 자리) 하나만 쓰므로 checkPositions 로 충분하다.
+ * 강화 적용 사본에도 실행되므로 rollsPerRoom 을 올리거나 기준 자리·방 폭을 옮기는 강화도 이 범위로 확인된다
+ * (반대 방향으로 작용하는 강화의 중간 조합은 확인하지 않는다 — checkUpgradedRunCopies 의 한계).
+ */
+function checkFloorItemSlots(root: unknown, out: string[]): void {
+  const room = roomSizeOf(root);
+  // 방 크기는 구조 검사와 같은 기준(1 이상 정수)일 때만 쓴다
+  if (room === null || !room.every((side) => Number.isInteger(side))) return;
+  const loot = fieldOf(fieldOf(root, 'dungeon'), 'loot');
+  const base = pointOf(fieldOf(loot, 'defaultFloorPositionPx'));
+  if (base === null || !isInsideRoom(base, room)) return;
+  const rolls = fieldOf(loot, 'rollsPerRoom');
+  if (typeof rolls !== 'number' || !Number.isInteger(rolls) || rolls < 1) return;
+  if (isInsideRoom(floorItemSlotPx(base, rolls - 1), room)) return;
+
+  const supported = floorItemSlotsInRoom(base, room);
+  report(
+    out,
+    'dungeon.loot.rollsPerRoom',
+    unsupportedValue(
+      `0~${supported}`,
+      `일반 방을 정리하면 무기가 최대 rollsPerRoom 개 떨어지고, 떨어진 순서대로 defaultFloorPositionPx([${base[0]}, ${base[1]}])에서 ` +
+        `x 로 ${FLOOR_ITEM_SPREAD_PX}px 씩 벌려 놓는다 — ${supported + 1}번째부터는 방 범위(0..${room[0]}, 0..${room[1]}) 밖에 놓인다`,
+      describe(rolls),
+    ),
+  );
 }
 
 /** 값이 0 이상 안전 정수인 필드 (아니면 null — 구조 검사가 보고한다) */
@@ -2023,6 +2103,7 @@ function checkCrossReferences(root: unknown, out: string[]): void {
   checkUpgradeTargets(root, upgrades, out);
   checkDialogueRefs(root.dialogues, characterIds, out);
   checkPositions(root, out);
+  checkFloorItemSlots(root, out);
   checkRunRewardLimit(root, out);
 }
 
@@ -2036,7 +2117,7 @@ function checkStructure(raw: unknown, out: string[]): void {
 const FIRE_RATE_TOLERANCE = 0.005;
 
 /**
- * 원본 전용 검사 — 런타임이 읽지 않는 설명용 사본이 실제 값과 맞는지 본다.
+ * 원본 전용 검사(설명용 사본) — 런타임이 읽지 않는 설명용 사본이 실제 값과 맞는지 본다.
  * weapons[].fireRate 는 intervalMs 의 설명용 사본(초당 공격 수 = 1000 / intervalMs)이고 공격 간격은 intervalMs 로만 정해진다.
  * 업그레이드(mode add)는 실제 값(intervalMs)만 바꾸고 사본은 그대로 두므로 강화 적용 사본에는 이 검사를 하지 않는다
  * (강화로 바뀐 공격 간격은 fireRate 에 반영되지 않는다 — 1000 / intervalMs 는 레벨에 선형이 아니어서 fireRate 강화로 맞출 수도 없다).
@@ -2058,6 +2139,93 @@ function checkDescriptiveCopies(root: unknown, out: string[]): void {
   });
 }
 
+/** 매니페스트 엔트리 종류의 이름표 (검증 문구용 — PlaceholderSpec 의 type 과 1:1) */
+const TEXTURE_KIND_LABELS: Readonly<Record<PlaceholderSpec['type'], string>> = {
+  sd: '캐릭터 SD 스프라이트',
+  portrait: '캐릭터 포트레이트',
+  mascot: '마스코트',
+  enemy: '적',
+  boss: '보스',
+  weaponIcon: '무기 아이콘',
+  projectile: '원거리 무기 투사체',
+  common: '공용',
+};
+
+/** 텍스처 키를 만든 데이터 id 와 그 id 를 정의한 자리 */
+interface TextureKeySource {
+  readonly path: string;
+  readonly id: string;
+}
+
+/** id 로 정의를 찾아 그 원소의 경로를 만든다 (예: weapons[4:crystal_brush]) */
+function definitionPath(listPath: string, items: ReadonlyArray<{ readonly id: string }>, id: string): string {
+  const index = items.findIndex((item) => item.id === id);
+  return indexPath(listPath, index, items[index]);
+}
+
+/**
+ * 매니페스트 엔트리의 텍스처 키가 어느 데이터 id 에서 나왔는가 (코드가 고정해 둔 공용 텍스처 키면 null).
+ * PlaceholderSpec 의 모든 type 을 다뤄야 컴파일된다 — 매니페스트에 새 종류의 엔트리가 생기면 여기서 알아챈다.
+ */
+function textureKeySource(data: GameData, spec: PlaceholderSpec): TextureKeySource | null {
+  switch (spec.type) {
+    case 'sd':
+    case 'portrait':
+      return { path: `${definitionPath('characters', data.characters, spec.characterId)}.id`, id: spec.characterId };
+    case 'mascot':
+      return { path: `${definitionPath('characters', data.characters, spec.characterId)}.mascot.id`, id: spec.mascotId };
+    case 'enemy':
+      return { path: `${definitionPath('enemies', data.enemies, spec.enemyId)}.id`, id: spec.enemyId };
+    case 'boss':
+      return { path: 'boss.id', id: spec.bossId };
+    case 'weaponIcon':
+    case 'projectile':
+      return { path: `${definitionPath('weapons', data.weapons, spec.weaponId)}.id`, id: spec.weaponId };
+    case 'common':
+      return null;
+  }
+}
+
+/**
+ * 텍스처 키 충돌 검사 (원본 전용) — 에셋 매니페스트(AssetManifest.buildAssetManifest)의 텍스처 키는 서로 겹치지 않아야 한다.
+ * 텍스처는 키마다 하나만 등록된다 (같은 키의 둘째 엔트리는 플레이스홀더 생성을 건너뛰고, 실제 PNG 도 키 → 파일 매핑이라 한 파일이다).
+ * 키가 겹치면 한쪽 그림이 다른 쪽에도 쓰인다 — 예: 원거리 무기 id 가 "enemy" 면 투사체 키(proj.<무기 id>)가 적 탄 공용 키와 같아진다.
+ * - 소비자와 같은 기준: 겹치는 경우를 따로 적어 두지 않고 매니페스트를 직접 만들어 중복 키를 찾는다 (키 규칙이 바뀌어도 어긋나지 않는다).
+ *   겹치지 않는 id 는 거부하지 않는다 (근접 무기 id "enemy" 는 투사체 키를 만들지 않는다).
+ * - 문제는 겹친 키를 만든 id 를 정의한 자리에 한 건 보고한다. 코드가 고정해 둔 공용 키(textureKeys.ts)와 겹치면 데이터 쪽 자리에,
+ *   데이터 id 로 만든 키끼리 겹치면 나중 것의 자리에 보고한다. 공용 키끼리의 중복은 데이터로 만들 수 없으므로 보지 않는다.
+ * - 매니페스트는 GameData 형태를 전제하므로 구조·교차 검사를 통과한 데이터에만 실행한다. 그래서 id 중복(캐릭터·무기·적의 uniqueIds,
+ *   캐릭터 간 마스코트 id)처럼 다른 검사가 이미 보고한 원인을 한 번 더 보고하지 않는다.
+ * - 키는 id 와 무기 kind 로만 정해지고 강화(mode add)는 숫자만 바꾸므로 강화 적용 사본에는 실행하지 않는다.
+ */
+function checkTextureKeys(data: GameData, out: string[]): void {
+  const usesByKey = new Map<string, AssetEntry[]>();
+  for (const entry of buildAssetManifest(data)) {
+    const uses = usesByKey.get(entry.key);
+    if (uses === undefined) usesByKey.set(entry.key, [entry]);
+    else uses.push(entry);
+  }
+  for (const [key, entries] of usesByKey) {
+    if (entries.length < 2) continue;
+    const uses = entries.map((entry) => ({ entry, source: textureKeySource(data, entry.placeholder) }));
+    // 견줄 상대: 코드가 고정해 둔 공용 키가 있으면 그쪽(데이터가 피해야 한다), 없으면 먼저 나온 엔트리
+    const anchor = uses.find((use) => use.source === null) ?? uses[0];
+    const anchorText =
+      anchor.source === null
+        ? `코드가 고정해 둔 ${TEXTURE_KIND_LABELS[anchor.entry.placeholder.type]} 텍스처 키(textureKeys.ts)`
+        : `${anchor.source.path} 로 만든 ${TEXTURE_KIND_LABELS[anchor.entry.placeholder.type]} 텍스처 키`;
+    for (const use of uses) {
+      if (use === anchor || use.source === null) continue;
+      report(
+        out,
+        use.source.path,
+        `이 id 로 만든 ${TEXTURE_KIND_LABELS[use.entry.placeholder.type]} 텍스처 키 ${quote(key)} 가 ${anchorText}와 겹칩니다 — ` +
+          `텍스처는 키마다 하나만 등록되어 한쪽 그림이 다른 쪽에도 쓰인다 (받은 값: ${describe(use.source.id)})`,
+      );
+    }
+  }
+}
+
 /** 사본 검사 문제에 어떤 업그레이드 조합을 적용한 사본인지 덧붙인다 */
 function reportCopyProblems(label: string, problems: readonly string[], out: string[]): void {
   for (const problem of problems) out.push(`${label} ${problem}`);
@@ -2067,10 +2235,11 @@ function reportCopyProblems(label: string, problems: readonly string[], out: str
  * 강화 적용 사본 검사 — 구조·교차·원본 전용 검사를 모두 통과한 데이터에만 실행한다.
  * 런 시작과 같은 buildRunData 로 업그레이드를 적용한 사본을 checkStructure 로 다시 검사해,
  * 강화 때문에 범위를 벗어나는 값(예: 음수 shieldDelayMs, 0 이하 HP·intervalMs, 소수 보상 금액)을 부팅 시점에 잡는다.
- * 설명용 사본 검사(checkDescriptiveCopies)는 하지 않는다 — 강화는 실제 값만 바꾼다.
+ * 원본 전용 검사(설명용 사본 checkDescriptiveCopies, 텍스처 키 checkTextureKeys)는 하지 않는다 — 강화는 실제 숫자 값만 바꾼다.
  * 1) 업그레이드마다 단독으로 Lv 1..maxLevel (다른 업그레이드는 Lv 0) — 업그레이드별로 처음 실패한 레벨만 보고
  * 2) 단독 사본이 모두 통과하면, 모든 업그레이드를 maxLevel 로 함께 적용한 사본
- * mode 가 add 뿐이라 각 값은 레벨에 선형이다. 같은 값을 여러 업그레이드가 반대 부호로 바꾸는 중간 조합은 따로 확인하지 않는다.
+ * mode 가 add 뿐이라 각 값은 레벨에 선형이다. 같은 값을 여러 업그레이드가 반대 부호로 바꾸는 중간 조합은 따로 확인하지 않는다
+ * (한 규칙에 함께 걸린 여러 값을 서로 반대 방향으로 바꾸는 조합도 같다 — 예: rollsPerRoom 을 올리는 강화 둘과 기준 자리를 옮기는 강화 하나).
  */
 function checkUpgradedRunCopies(data: GameData, out: string[]): void {
   const noUpgrades: Record<string, number> = {};
@@ -2100,15 +2269,17 @@ function checkUpgradedRunCopies(data: GameData, out: string[]): void {
 
 /**
  * 게임 데이터 전체를 검사해 문제 목록을 반환한다 (빈 배열 = 정상). 어떤 입력에도 예외를 던지지 않는다.
- * 구조(필수 키/알 수 없는 키/타입/리터럴/범위/지원 값) + 교차 참조 + 원본 전용(설명용 사본)을 검사하고,
+ * 구조(필수 키/알 수 없는 키/타입/리터럴/범위/지원 값) + 교차 참조 + 원본 전용(설명용 사본, 텍스처 키 충돌)을 검사하고,
  * 모두 통과하면 강화 적용 사본(checkUpgradedRunCopies)까지 검사한다.
  */
 export function validateGameData(raw: unknown): string[] {
   const problems: string[] = [];
   try {
     checkStructure(raw, problems);
+    // 구조·교차 검사가 통과했으면 raw 는 GameData 형태다 (매니페스트를 만드는 텍스처 키 검사와 강화 적용 사본 검사의 전제)
+    const shapeOk = problems.length === 0;
     checkDescriptiveCopies(raw, problems);
-    // 구조가 통과했으므로 raw 는 GameData 형태다
+    if (shapeOk) checkTextureKeys(raw as GameData, problems);
     if (problems.length === 0) checkUpgradedRunCopies(raw as GameData, problems);
   } catch (error) {
     problems.push(`${pathLabel('')}: 검증 중 예외가 발생했습니다 (${String(error)})`);

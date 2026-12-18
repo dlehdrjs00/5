@@ -4,13 +4,30 @@
  *
  * - 게임 규칙이 아니라 시연·회귀 확인용 결정론적 조작이다. 같은 뷰 → 같은 입력 (상태를 따로 기억하지 않는다).
  * - RunSimView(읽기 전용 뷰)만 읽고 시뮬레이션 상태를 바꾸지 않는다 (내부 상태 접근·테스트 보조 모듈 import 금지).
- * - 바닥 무기는 시뮬레이션이 실제로 장착해 주고 그 장착이 한 번으로 끝날 때만 주우러 간다 (wantsFloorItem:
- *   dungeon.loot.equipOnInteract·maxLootWeapons·replaceDestroysOld). 그 밖에는 바닥 무기를 두고 문으로 간다 —
- *   집을 수 없는 무기 앞에 멈춰 서거나 내려놓은 무기를 끝없이 다시 집지 않는다.
+ * - 바닥 무기는 루팅 규칙상 시뮬레이션이 장착해 주고 그 장착이 한 번으로 끝날 때만 주우러 간다 (wantsFloorItem:
+ *   dungeon.loot.equipOnInteract·maxLootWeapons·replaceDestroysOld). 그 밖에는 바닥 무기를 두고 문으로 간다.
+ *
+ * 알려진 한계 — 상호작용 안내(getInteraction)를 보지 않고 거리 상수(AUTOPILOT_TUNING, 동봉 수치에 맞춘 값)만으로 멈추고
+ * 누르기 때문에 생긴다. 동봉 데이터에서는 생기지 않고, 디버그 도구라 드문 데이터 조합은 고치지 않고 적어 둔다
+ * (재현: tests/sim.autopilotLimits.test.ts).
+ * - 문 앞 교체 반복: 문에서 interactReachPx 안이면 상호작용을 누르는데, 시뮬레이션은 범위 안의 바닥 무기를 문보다 먼저
+ *   처리한다 (rooms.ts tryInteract). replaceDestroysOld 가 false 이고 드롭 자리가 문 가까이인 데이터에서는, 루팅 무기를 든 채
+ *   문 앞에 선 자리(문에서 doorStopPx 안)에서 바닥 무기가 loot.interactRangePx 안이면 누를 때마다 교체만 되풀이해 방을
+ *   나가지 못한다.
+ * - 범위 밖 정지: 대상(바닥 무기·문) 앞에 선 자리가 데이터의 상호작용 범위 밖이면 눌러도 아무 일이 없어 그 자리에 멈춘다.
+ *   loot.interactRangePx 가 lootStopPx 보다 작거나 dungeon.doorInteractRangePx 가 doorStopPx 보다 작은 데이터에서 생길 수 있고,
+ *   벽에 붙은 자리의 대상이라 정지 거리까지 다가가지 못할 때도 닿은 자리가 범위 밖이면 같다.
+ *   닿은 자리가 자동 조종의 누르는 거리(interactReachPx) 밖이면 데이터의 범위 안이어도 누르지 않고 멈춘다 — meta.rules.playerRadiusPx 가
+ *   커서 벽에 막혀 문 중심에 다가가지 못하는 데이터가 그렇다 (동봉 문 자리에서는 반지름이 문과 벽 사이 거리 + interactReachPx,
+ *   곧 46 을 넘을 때. 사람은 그 자리에서 눌러 지나갈 수 있다).
  */
 import { EMPTY_INPUT, type Combatant, type InputSnapshot, type RunSimView } from './simTypes';
 
-/** 자동 조종 조작 상수 (게임 데이터가 아닌 디버그 조작 튜닝 값) */
+/**
+ * 자동 조종 조작 상수 (게임 데이터가 아닌 디버그 조작 튜닝 값).
+ * 멈추는 거리·누르는 거리는 동봉 데이터의 상호작용 범위(loot.interactRangePx·dungeon.doorInteractRangePx)에 맞춘 값이고,
+ * 데이터의 범위를 읽어 맞추지는 않는다 (머리말의 「알려진 한계」).
+ */
 const AUTOPILOT_TUNING = Object.freeze({
   /** 근접 무기: 대상 반지름에 이 거리(px)를 더한 곳까지 다가간다 */
   meleeApproachMarginPx: 20,
@@ -29,11 +46,13 @@ const AUTOPILOT_TUNING = Object.freeze({
 });
 
 /**
- * 바닥 무기를 주우러 갈 것인가 — 상호작용 키가 실제로 장착으로 이어지고, 그 장착이 한 번으로 끝날 때만.
+ * 바닥 무기를 주우러 갈 것인가 — 루팅 규칙(dungeon.loot)상 상호작용이 장착으로 이어지고, 그 장착이 한 번으로 끝날 때만.
  * - dungeon.loot.equipOnInteract 가 false 이거나 maxLootWeapons 가 1 미만이면 시뮬레이션이 바닥 무기를 상호작용 대상으로
  *   보지 않는다 (rooms.ts nearestFloorItem 과 같은 조건). 그 앞에 서서 키를 눌러도 아무 일도 일어나지 않는다.
  * - replaceDestroysOld 가 false 면 바꾼 무기가 집은 자리에 다시 놓인다. 루팅 무기를 든 채로 주우면 내려놓은 무기를 다음
- *   입력에 다시 집어 교체가 끝나지 않으므로, 루팅 무기가 없을 때만 줍는다.
+ *   입력에 다시 집어 교체가 끝나지 않으므로, 루팅 무기가 없을 때만 주우러 간다.
+ * 어디로 갈지만 정한다 (거리·상호작용 범위는 보지 않는다). 주우러 가지 않기로 해도, 문 앞에서 누른 상호작용이 범위 안의
+ * 바닥 무기에 먼저 닿는 것까지 막지는 못한다 — 머리말의 「알려진 한계」.
  */
 function wantsFloorItem(view: RunSimView): boolean {
   const loot = view.data.dungeon.loot;

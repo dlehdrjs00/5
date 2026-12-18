@@ -7,6 +7,7 @@
  *   · 위쪽 현판: 허브 이름·지역 (창 위 들보 자리)
  *   · 아래 출격 안내(y 520~704): 허브 소개, 탐험지·목표, [출격](키 표시) + [강화 상점](잔액·살 수 있는 수), 안내 문구
  *   · 강화 상점 서랍: [강화 상점] 으로 열고 닫는다(닫기 버튼). 저장 초기화는 서랍 아래에 있다.
+ *     서랍이 열리거나 닫히면(버튼 클릭·setShopOpen 모두) callbacks.onShopToggle 로 씬에 곧바로 알린다.
  * - 키보드 조작 표시: 씬이 넘긴 keyCaps 를 키캡으로 보여 준다 — [선택](왼쪽 열 = 이전, 오른쪽 열 = 다음 키),
  *   선택한 카드의 대화 키, [강화 상점] 열기 키, 서랍의 닫기·고르기·강화 키. 키 처리 자체는 씬(HubScene)이 한다.
  *   서랍 안 키보드 커서는 setShopFocus 로 받은 항목에 is-focused 로 표시한다.
@@ -602,7 +603,11 @@ export class HubView {
     this.resetBtn.disabled = state.busy;
   }
 
-  /** 강화 상점 서랍을 열고 닫는다 (열면 귀환 정산 배너는 접는다) */
+  /**
+   * 강화 상점 서랍을 열고 닫는다 (열면 귀환 정산 배너는 접는다). [강화 상점]·닫기 버튼도 이 경로로 여닫는다.
+   * 상태가 바뀌면 서랍·배너 상태를 모두 바꾼 뒤 callbacks.onShopToggle 로 알린다 — 씬이 같은 태스크 안에서
+   * 서랍 상태에 딸린 표시(data-depart-key)를 다시 맞춘다. 파괴된 뒤이거나 이미 같은 상태면 아무것도 하지 않는다.
+   */
   setShopOpen(open: boolean): void {
     if (this.destroyed || this.shopOpen === open) return;
     this.shopOpen = open;
@@ -610,6 +615,7 @@ export class HubView {
     this.shopToggle.setAttribute('aria-expanded', String(open));
     this.shopEl.setAttribute('aria-hidden', String(!open));
     if (open) this.hideReturnBanner();
+    this.callbacks.onShopToggle?.(open);
   }
 
   /** 강화 상점 서랍이 열려 있는가 */

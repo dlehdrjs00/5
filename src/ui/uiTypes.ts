@@ -81,6 +81,12 @@ export interface HubViewCallbacks {
   onBuy(upgradeId: string): void;
   onDepart(): void;
   onResetSave(): void;
+  /**
+   * 강화 상점 서랍이 열리거나 닫힌 직후 (선택 — 없으면 알리지 않는다). 토글·닫기 버튼 클릭이든 setShopOpen 호출이든,
+   * HubView 가 서랍 상태(isShopOpen)와 귀환 정산 배너(isReturnBannerVisible)를 모두 바꾼 뒤 같은 호출 안에서 부른다.
+   * 상태가 바뀌지 않았거나 뷰가 파괴된 뒤에는 부르지 않는다.
+   */
+  onShopToggle?(open: boolean): void;
 }
 
 // ---------------------------------------------------------------------------

@@ -25,8 +25,9 @@ const FATAL_TEXT = {
   hint: 'src/data/sunshower_mvp.json 을 확인한 뒤 새로고침하세요. 자세한 내용은 개발자 도구 콘솔에도 있습니다.',
 } as const;
 
-/** Phaser 없이 DOM 으로 오류 내용을 보여 준다 */
+/** Phaser 없이 DOM 으로 오류 내용을 보여 준다 (탭 제목도 오류 제목으로 바꿔 로딩 중으로 보이지 않게 한다) */
 function showFatalError(title: string, detail: string): void {
+  document.title = title;
   const host = document.getElementById('app') ?? document.body;
   const panel = document.createElement('div');
   panel.setAttribute('role', 'alert');

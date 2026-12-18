@@ -3,8 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <!-- 실제 제목은 main.ts 가 JSON(meta.title / meta.titleEn)에서 설정한다 -->
+    <!-- 실제 제목은 main.ts 가 JSON(meta.title / meta.titleEn)에서 설정한다 (데이터 오류 화면에서는 오류 제목) -->
     <title>Loading…</title>
+    <!-- 파비콘 그림은 두지 않는다: 빈 아이콘을 지정해 브라우저가 /favicon.ico 를 요청하지 않게 한다 (콘솔 404 방지) -->
+    <link rel="icon" href="data:," />
     <style>
       html,
       body {

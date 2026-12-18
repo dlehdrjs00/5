@@ -14,6 +14,7 @@ import {
   type PlayerInternal,
   type SimState,
 } from './internalTypes';
+import { floorItemSlotPx } from './lootSlots';
 import type {
   BossState,
   EnemyState,
@@ -24,9 +25,6 @@ import type {
 } from './simTypes';
 import { aimFromVector } from './targeting';
 import { msToTicksCeil } from './time';
-
-/** 바닥 아이템이 여러 개 떨어질 때 x 간격(px) — 배치용 표시 상수 (명세 §2.10) */
-const FLOOR_ITEM_SPREAD_PX = 24;
 
 // ---------------------------------------------------------------------------
 // 생성
@@ -122,9 +120,10 @@ function filterPool(s: SimState, pool: readonly WeightedId[]): WeightedId[] {
   });
 }
 
+/** order 번째(0부터) 드롭을 바닥에 놓는다 — 자리는 lootSlots.floorItemSlotPx (부팅 검증이 같은 함수로 방 범위 안인지 확인한다) */
 function dropFloorItem(s: SimState, weaponId: string, source: 'normal' | 'treasure', order: number): void {
-  const [bx, by] = s.data.dungeon.loot.defaultFloorPositionPx;
-  const item: FloorItemState = { uid: allocUid(s), weaponId, x: bx + FLOOR_ITEM_SPREAD_PX * order, y: by, source };
+  const [x, y] = floorItemSlotPx(s.data.dungeon.loot.defaultFloorPositionPx, order);
+  const item: FloorItemState = { uid: allocUid(s), weaponId, x, y, source };
   s.floorItems.push(item);
   emit(s, { type: 'lootDropped', uid: item.uid, weaponId, x: item.x, y: item.y, source });
 }

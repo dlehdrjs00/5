@@ -36,7 +36,8 @@
  *      (arriving | idle | dialogue | departing | leaving — idle 이 아니면 입력을 받지 않는다).
  *      data-depart-key(ready | wait)는 상호작용 키를 지금 한 번 누르면 출격 절차가 시작되는지 알려 준다 — idle 이고 서랍이 닫혀 있고
  *      가드·정산 배너·조용한 구간을 지났으며 선택한 캐릭터가 있을 때 ready, 그 밖에는 wait (첫 방문·저장 초기화 직후처럼
- *      선택이 없으면 출격 키는 선택 안내만 띄우므로 wait).
+ *      선택이 없으면 출격 키는 선택 안내만 띄우므로 wait). 서랍을 여닫으면(키·[강화 상점]·닫기 버튼 어느 쪽이든) 같은 태스크
+ *      안에 값이 따라 바뀐다 (HubView 의 onShopToggle 알림).
  *      강화 상점은 평소 닫혀 있다 — .ss-hub__shop-toggle 로 연 뒤 .ss-hub__upgrade[data-upgrade] .ss-hub__buy 를 누른다.
  *
  * 정리: SHUTDOWN(재시작·던전 전환)·DESTROY 에서 DOM 화면·대화창·알림·키 입력·이벤트 구독(저장 외부 변경 포함)을 모두
@@ -177,6 +178,8 @@ export class HubScene extends Phaser.Scene {
         onBuy: (id) => this.handleBuy(id),
         onDepart: () => this.requestDepart(),
         onResetSave: () => this.handleResetSave(),
+        // 서랍이 열리거나 닫힌 직후(버튼 클릭 포함) 같은 태스크 안에서 data-depart-key 를 다시 맞춘다
+        onShopToggle: () => this.syncDepartKeyState(),
       },
       { departKeyLabel: keyLabel(rules.defaultKeys.interact), keyCaps: hubKeyCaps(keyMap, keyLabel) },
     );
@@ -298,10 +301,12 @@ export class HubScene extends Phaser.Scene {
       return;
     }
     this.view?.hideReturnBanner();
-    this.view?.setShopOpen(false);
     this.returnBannerPending = false;
     const entry = this.session.dialogue.pick('beforeDeparture', { selectedCharacterId: selectedId, outcome: null });
     this.playDialogue(entry === null ? [] : entry.lines, 'departing', () => this.leaveForDungeon());
+    // 서랍은 단계가 idle 을 벗어난 뒤에 닫는다 (같은 태스크라 화면에는 함께 반영된다) — 닫힘 알림(onShopToggle)이
+    // 아직 idle 인 상태를 보고 data-depart-key 를 잠깐 ready 로 쓰지 않게
+    this.view?.setShopOpen(false);
   }
 
   /** 화면을 어둡게 한 뒤 출격한다 */
@@ -436,8 +441,9 @@ export class HubScene extends Phaser.Scene {
 
   /**
    * 상호작용 키를 지금 한 번 누르면 출격 절차가 시작되는지 화면 요소 data-depart-key 로 노출한다 (ready | wait, 바뀔 때만 쓴다).
-   * 매 프레임(update)과 키 입력·단계 전환 직후에 맞춘다 — 조용한 구간은 시간이 지나면 저절로 풀리고, 선택한 캐릭터는
-   * 씬 밖(디버그 브리지의 session)에서도 바뀔 수 있으므로 매 프레임 확인한다.
+   * 매 프레임(update)과 키 입력·단계 전환·서랍 여닫기(HubView 의 onShopToggle — 버튼 클릭 포함) 직후에 맞춘다 —
+   * 조용한 구간은 시간이 지나면 저절로 풀리고, 선택한 캐릭터는 씬 밖(디버그 브리지의 session)에서도 바뀔 수 있으므로
+   * 매 프레임 확인한다. 화면이나 뷰가 없으면(뷰를 만드는 도중·정리 뒤에 온 알림) 아무것도 하지 않는다.
    */
   private syncDepartKeyState(): void {
     const screen = this.screen;

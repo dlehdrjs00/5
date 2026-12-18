@@ -237,6 +237,53 @@ describe('원거리 기본 공격', () => {
   });
 });
 
+describe('자동 조준 우선순위 (meta.rules.aim.priority — 가장자리 거리 → spawnIndex)', () => {
+  /** 방 가운데의 플레이어 좌우로 같은 종류의 적 둘을 같은 거리에 둔다 — 가장자리 거리가 같다 */
+  function tiedPair(firstOnRight: boolean) {
+    const sim = combatSim('yeonha');
+    const s = simState(sim);
+    s.player.x = 240;
+    s.player.y = 144;
+    const first = spawnEnemyForTest(sim, 'rain_haechi', firstOnRight ? 340 : 140, 144, { frozen: true });
+    const second = spawnEnemyForTest(sim, 'rain_haechi', firstOnRight ? 140 : 340, 144, { frozen: true });
+    return { sim, s, first, second };
+  }
+
+  it('전제: 동봉 규칙은 가장자리 거리 다음에 spawnIndex 를 본다', () => {
+    expect(freshData().meta.rules.aim.priority).toEqual(['edgeDistance', 'spawnIndex']);
+  });
+
+  it.each([
+    { side: '오른쪽', firstOnRight: true, cos: 1 },
+    { side: '왼쪽', firstOnRight: false, cos: -1 },
+  ])('가장자리 거리가 같으면 먼저 생성된(spawnIndex 가 작은) 적을 겨눈다 — 먼저 생성된 적이 $side', ({ firstOnRight, cos }) => {
+    const { sim, first, second } = tiedPair(firstOnRight);
+    expect(first.spawnIndex).toBeLessThan(second.spawnIndex);
+    const shot = ofType(stepN(sim, 1, makeInput({ attackPressed: true })), 'basicAttack')[0];
+    expect(shot?.targetUid).toBe(first.uid);
+    expect(Math.cos(((shot?.dirDeg ?? Number.NaN) * Math.PI) / 180)).toBeCloseTo(cos, 9);
+  });
+
+  it('적 목록의 순서가 생성 순서와 달라도 spawnIndex 로 고른다', () => {
+    const { sim, s, first } = tiedPair(true);
+    s.enemies.reverse();
+    expect(s.enemies[0]?.uid).not.toBe(first.uid);
+    const shot = ofType(stepN(sim, 1, makeInput({ attackPressed: true })), 'basicAttack')[0];
+    expect(shot?.targetUid).toBe(first.uid);
+  });
+
+  it('가장자리 거리가 먼저다 — 나중에 생성된 적이라도 더 가까우면 그 적을 겨눈다', () => {
+    const sim = combatSim('yeonha');
+    const s = simState(sim);
+    s.player.x = 240;
+    s.player.y = 144;
+    spawnEnemyForTest(sim, 'rain_haechi', 340, 144, { frozen: true });
+    const nearer = spawnEnemyForTest(sim, 'rain_haechi', 150, 144, { frozen: true });
+    const shot = ofType(stepN(sim, 1, makeInput({ attackPressed: true })), 'basicAttack')[0];
+    expect(shot?.targetUid).toBe(nearer.uid);
+  });
+});
+
 describe('전투 밖 자원 동결 (run.freezeResourcesOutsideCombat)', () => {
   it('시작 방(비전투)에서 루팅 근접 무기를 휘둘러도 MP 가 줄지 않는다', () => {
     const sim = new RunSimulation({ data: freshData(), characterId: 'soha', seed: 7 });
