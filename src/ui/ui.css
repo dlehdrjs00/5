@@ -319,9 +319,6 @@
   width: var(--pw, 384px);
   height: var(--ph, 512px);
   transform-origin: 50% 50%;
-  transition:
-    transform 160ms steps(4, end),
-    filter 160ms steps(4, end);
 }
 
 .ss-portrait__frame {
@@ -353,9 +350,22 @@
     linear-gradient(180deg, #17214a 0%, #0d1430 62%, #0a0f26 100%);
 }
 
+/* 알파가 있는 두 표정의 밝기가 중간에 떨어지지 않도록 이미지끼리만 합성한다. */
+.ss-portrait__art {
+  position: absolute;
+  inset: 0;
+  isolation: isolate;
+  pointer-events: none;
+}
+
+.ss-portrait__outgoing {
+  mix-blend-mode: plus-lighter;
+}
+
 /* 기본은 프레임을 꽉 채운다. 정수 배율 모드에서는 PortraitFrame 이 기기 픽셀 정수 배율 상자를
    인라인 left/top/width/height 로 덮어써 가운데에 두고(data-pixel-scale='integer'), 남는 여백은 배경이 보인다 */
-.ss-portrait__img {
+.ss-portrait__img,
+.ss-portrait__outgoing {
   position: absolute;
   inset: 0;
   display: block;
@@ -484,16 +494,34 @@
   filter: drop-shadow(2px 2px 0 var(--ss-shadow));
 }
 
-/* 말하는 쪽은 살짝 앞으로 (확대하면 텍셀 배율이 바뀌므로 들어 올리기만 한다).
-   --portrait-lift 는 PortraitFrame 이 기기 픽셀 정수로 맞춘 값을 넣는다 (기본 4px = PORTRAIT_PIXEL_SCALE.speakingLiftPx) */
+/* 프레임 전체가 함께 움직여 바운스 중에도 그림 아래쪽을 프레임에 밀착한다. */
 .ss-portrait[data-speaking='true'] {
   z-index: 2;
-  transform: translateY(calc(var(--portrait-lift, 4px) * -1));
-  filter: brightness(1.08);
+  animation: ss-speak 180ms ease-out;
 }
 
-.ss-portrait[data-speaking='false'] {
-  filter: brightness(0.55) saturate(0.7);
+@keyframes ss-speak {
+  0%, 100% { transform: translateY(0); }
+  40% { transform: translateY(calc(-1 * var(--portrait-lift, 4px))); }
+}
+
+.ss-hub__col .ss-portrait::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: #060b1c;
+  opacity: 0;
+  transition: opacity 120ms ease-out;
+}
+
+.ss-hub__col .ss-portrait[data-speaking='false']::after {
+  opacity: 0.45;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ss-portrait[data-speaking='true'] { animation: none; }
+  .ss-hub__col .ss-portrait::after { transition: none; }
 }
 
 .ss-portrait.is-clickable .ss-portrait__frame {
@@ -616,6 +644,11 @@
   animation: ss-bob 900ms steps(2, end) infinite;
 }
 
+/* LD 하단(y=524)과 대화창 장식·건너뛰기 버튼이 겹치지 않도록 한다. */
+.ss-hub__dialogue .ss-dialogue__panel {
+  top: 8px;
+}
+
 .ss-dialogue__skip {
   position: absolute;
   right: 18px;
@@ -661,6 +694,13 @@
 /* 하단 대화창 이름표와 겹치지 않도록 허브 포트레이트 이름표를 조금 올린다 */
 .ss-hub__col .ss-portrait__name {
   bottom: 30px;
+  left: 4px;
+  padding: 2px 3px 4px;
+}
+
+.ss-hub__col .ss-portrait--right .ss-portrait__name {
+  left: auto;
+  right: 4px;
 }
 
 .ss-hub__card {
@@ -2353,7 +2393,8 @@
 .ss-cutin__img {
   position: absolute;
   left: 50%;
-  top: -56px;
+  /* 두 캐릭터의 눈과 입을 기존 120×96 컷인 창 중앙에 맞춘다. */
+  top: -28px;
   width: 192px;
   height: 256px;
   margin-left: -96px;

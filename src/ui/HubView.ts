@@ -18,6 +18,8 @@
 import type { ReturnOutcome } from '../types/gameData';
 import type { HubCharacterCard, HubCharacterStatus, HubUpgradeRow, HubViewCallbacks, HubViewState } from './uiTypes';
 import { PortraitFrame } from './PortraitFrame';
+import { DEFAULT_EXPRESSION } from './expressionRegistry';
+import { expressionUrl, onExpressionReady, preloadExpressions } from './portraitExpressions';
 import type { DomChild } from './dom';
 import { Memo, button, h, keyCap, memoAttr, memoClass, memoHidden, memoText, setStyle, shardIcon } from './dom';
 import { UI_TEXT, formatText } from './strings';
@@ -128,6 +130,8 @@ class CharacterColumn {
   readonly id: string;
   readonly el: HTMLElement;
   readonly portrait: PortraitFrame;
+  private baseUrl = '';
+  private expression = DEFAULT_EXPRESSION;
 
   private readonly title: Memo<string>;
   private readonly styleChip: Memo<string>;
@@ -254,7 +258,11 @@ class CharacterColumn {
     setStyle(this.el, '--accent', card.accent);
     this.portrait.setAccent(card.accent);
     this.portrait.setName(card.name);
-    this.portrait.setPortraitUrl(card.portraitUrl);
+    // 저장 동기화 등으로 카드를 다시 그려도 재생 중인 표정은 유지한다.
+    if (this.baseUrl !== card.portraitUrl) {
+      this.baseUrl = card.portraitUrl;
+      this.showExpression(false);
+    }
     this.portrait.setStatus(card.status, UI_TEXT.status[card.status]);
     this.portrait.setClickable(!busy);
     this.portrait.setSubtitle(card.nameEn);
@@ -280,8 +288,21 @@ class CharacterColumn {
     this.statusAttr.set(this.status);
   }
 
-  setSpeaking(speaking: boolean | null): void {
+  setSpeaking(speaking: boolean | null, expression: string): void {
     this.portrait.setSpeaking(speaking);
+    this.expression = speaking ? expression : DEFAULT_EXPRESSION;
+    this.showExpression(speaking !== null);
+  }
+
+  refreshPendingExpression(): void {
+    if (this.portrait.el.dataset.expression !== this.expression) this.showExpression(true);
+  }
+
+  private showExpression(animate: boolean): void {
+    const url = expressionUrl(this.id, this.expression, this.baseUrl);
+    const actual = url === this.baseUrl ? DEFAULT_EXPRESSION : this.expression;
+    this.portrait.el.dataset.expression = actual;
+    this.portrait.setPortraitUrl(url, animate && actual === this.expression);
   }
 
   destroy(): void {
@@ -438,11 +459,18 @@ export class HubView {
   private lastWallet: number | null = null;
   private busy = false;
   private speakerId: string | null = null;
+  private speakerExpression = DEFAULT_EXPRESSION;
+  private readonly unsubscribeExpressions: () => void;
   private destroyed = false;
 
   constructor(parent: HTMLElement, callbacks: HubViewCallbacks, opts: HubViewOptions = {}) {
     this.callbacks = callbacks;
     this.keyCaps = opts.keyCaps ?? NO_KEY_CAPS;
+    // 디코드 중에 스킵하거나 화자가 바뀌었을 수 있다. 현재 행에서 기다리는 표정만 갱신한다.
+    this.unsubscribeExpressions = onExpressionReady(() => {
+      for (const column of this.columns) column.refreshPendingExpression();
+    });
+    void preloadExpressions();
 
     // ── 위쪽 현판: 허브 이름·지역 (창 위 들보 자리 — 창 안의 하늘·해·무지개를 가리지 않는다) ──
     const hubNameEl = h('h1', { className: 'ss-hub__hub-name' });
@@ -645,10 +673,11 @@ export class HubView {
   }
 
   /** 말하는 캐릭터 강조: 해당 포트레이트 true, 다른 쪽 false, null 이면 모두 보통 */
-  setSpeaker(characterId: string | null): void {
+  setSpeaker(characterId: string | null, expression = DEFAULT_EXPRESSION): void {
     this.speakerId = characterId;
+    this.speakerExpression = expression;
     for (const column of this.columns) {
-      column.setSpeaking(characterId === null ? null : column.id === characterId);
+      column.setSpeaking(characterId === null ? null : column.id === characterId, expression);
     }
   }
 
@@ -675,6 +704,7 @@ export class HubView {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.unsubscribeExpressions();
     for (const column of this.columns) column.destroy();
     for (const row of this.upgradeRows) row.destroy();
     this.columns = [];
@@ -712,7 +742,7 @@ export class HubView {
       );
       this.columnsKey = key;
       // 재생성된 포트레이트에도 현재 화자 강조를 다시 적용
-      if (this.speakerId !== null) this.setSpeaker(this.speakerId);
+      if (this.speakerId !== null) this.setSpeaker(this.speakerId, this.speakerExpression);
     }
     visible.forEach((card, index) => this.columns[index]?.update(card, this.busy));
   }

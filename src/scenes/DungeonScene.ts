@@ -39,6 +39,7 @@ import { InputManager } from '../systems/InputManager';
 import { InputMode, type InputKind } from '../systems/InputMode';
 import type { TouchLayout } from '../systems/touch/touchLayout';
 import { getPortraitDataUrl, getWeaponIconDataUrl } from '../systems/TextureBridge';
+import { hudCue, withCombatPortrait } from '../ui/combatExpressions';
 import { SkillCutIn } from '../ui/CutIn';
 import { HudView } from '../ui/HudView';
 import { ResultOverlay } from '../ui/ResultOverlay';
@@ -100,6 +101,8 @@ export class DungeonScene extends Phaser.Scene {
   private paused = false;
   private discardNextDelta = false;
   private hud: HudView | null = null;
+  /** 실제 피격 직후의 무적 종료 틱만 기억한다. 돌진·방 입장의 무적은 피격이 아니다. */
+  private hudHitEndTick = 0;
   private toasts: Toasts | null = null;
   private cutIn: SkillCutIn | null = null;
   private resultOverlay: ResultOverlay | null = null;
@@ -137,6 +140,7 @@ export class DungeonScene extends Phaser.Scene {
     this.accumulatorMs = 0;
     this.builtRoomKey = '';
     this.lastBossInfo = null;
+    this.hudHitEndTick = 0;
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, this.teardown, this);
     this.events.once(Phaser.Scenes.Events.DESTROY, this.teardown, this);
     this.events.on(Phaser.Scenes.Events.PAUSE, this.onPause, this);
@@ -310,9 +314,13 @@ export class DungeonScene extends Phaser.Scene {
       }
     }
     for (const ev of events) {
-      if (ev.type === 'skillCast' && context !== null) {
+      if (ev.type === 'roomEntered') {
+        this.hudHitEndTick = 0;
+      } else if (ev.type === 'playerDamaged') {
+        this.hudHitEndTick = sim.player.invulnEndTick;
+      } else if (ev.type === 'skillCast' && context !== null) {
         // cutInPausesGame = false: 컷인은 클릭을 막지 않고 게임도 멈추지 않는다
-        this.cutIn?.play(buildCutInInfo(context));
+        this.cutIn?.play(withCombatPortrait(buildCutInInfo(context), context.characterId, 'skill'));
       } else if (ev.type === 'runEnded') {
         this.beginEnding(ev.outcome);
       }
@@ -332,7 +340,7 @@ export class DungeonScene extends Phaser.Scene {
     const interaction = sim.getInteraction();
     const state = buildHudState(sim, context, { defeatedBoss, interaction, touchMode: this.touchMode });
     if (sim.boss !== null) this.lastBossInfo = state.boss;
-    hud.update(state);
+    hud.update(withCombatPortrait(state, context.characterId, hudCue(state, sim.tick < this.hudHitEndTick)));
     const layout = this.touchLayout;
     const view = this.touchControls;
     if (!view || !layout || !this.controls) return;
@@ -419,7 +427,7 @@ export class DungeonScene extends Phaser.Scene {
     this.phase = 'result';
     this.toasts?.clear();
     this.cutIn?.stop();
-    const closed = overlay.show(buildResultInfo(sim, context, outcome));
+    const closed = overlay.show(withCombatPortrait(buildResultInfo(sim, context, outcome), context.characterId, outcome));
     this.showResultSaveWarning();
     await closed;
     // 결과 화면이 떠 있는 동안 씬이 다른 이유(디버그 재출격·저장 초기화 등)로 종료되었으면 아무것도 하지 않는다

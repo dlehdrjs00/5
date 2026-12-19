@@ -57,16 +57,16 @@
  * 세대 번호(generation)로 무효화한다.
  */
 import * as Phaser from 'phaser';
-import type { DialogueLine, GameData } from '../types/gameData';
+import type { GameData } from '../types/gameData';
 import { HubBackdrop } from '../render/HubBackdrop';
 import { DEBUG_EVENTS } from '../systems/DebugBridge';
-import { linesOf } from '../systems/DialogueManager';
 import { GameSession } from '../systems/GameSession';
 import type { ReturnSummary, RunLaunchInfo } from '../systems/GameSession';
 import { isEditableTarget, keyLabel } from '../systems/InputManager';
 import { InputMode, pointerKindOf } from '../systems/InputMode';
 import { getPortraitDataUrl } from '../systems/TextureBridge';
 import { DialogueBox } from '../ui/DialogueBox';
+import { eventLines, individualLines, type PresentedLine } from '../ui/dialogueExpressions';
 import { HubView } from '../ui/HubView';
 import { Toasts } from '../ui/Toasts';
 import { UiClock } from '../ui/UiClock';
@@ -289,14 +289,14 @@ export class HubScene extends Phaser.Scene {
   /** 입장 대사: 귀환이면 이번 런 출격자의 return(정산 결과), 아니면 현재 선택의 hubEnter */
   private playArrivalDialogue(summary: ReturnSummary | null): void {
     const picked = this.session.dialogue.pickHubArrival(arrivalDialogueContext(summary, this.session.selectedCharacterId));
-    this.playDialogue(linesOf(picked), 'dialogue', () => {
+    this.playDialogue(picked.flatMap(({ entry }) => eventLines(entry)), 'dialogue', () => {
       this.setPhase('idle');
       if (this.returnBannerPending) this.scheduleReturnBannerHide();
     });
   }
 
   /** 대사를 재생하고 끝나면(완료·건너뛰기) onDone. 0줄이면 바로 onDone */
-  private playDialogue(lines: readonly DialogueLine[], phase: 'dialogue' | 'departing', onDone: () => void): void {
+  private playDialogue(lines: readonly PresentedLine[], phase: 'dialogue' | 'departing', onDone: () => void): void {
     const box = this.dialogueBox;
     if (box === null || lines.length === 0) {
       onDone();
@@ -305,9 +305,9 @@ export class HubScene extends Phaser.Scene {
     this.setPhase(phase);
     const generation = this.generation;
     box
-      .play([...lines], {
+      .play(lines.map(({ line }) => line), {
         skippable: this.gameData.hub.dialoguePolicy.skipAllowed,
-        onLine: (line) => this.view?.setSpeaker(speakerHighlightId(this.gameData, line.speakerId)),
+        onLine: (line, index) => this.view?.setSpeaker(speakerHighlightId(this.gameData, line.speakerId), lines[index].expression),
       })
       .then(() => {
         if (generation !== this.generation) return;
@@ -316,7 +316,10 @@ export class HubScene extends Phaser.Scene {
       })
       .catch((error: unknown) => {
         console.error('[HubScene] 대사 종료 처리 중 오류', error);
-        if (generation === this.generation) this.setPhase('idle');
+        if (generation === this.generation) {
+          this.view?.setSpeaker(null);
+          this.setPhase('idle');
+        }
       });
   }
 
@@ -329,13 +332,13 @@ export class HubScene extends Phaser.Scene {
       return;
     }
     const entry = this.session.dialogue.pick('characterSelect', { selectedCharacterId: characterId, outcome: null });
-    this.playDialogue(entry === null ? [] : entry.lines, 'dialogue', () => this.setPhase('idle'));
+    this.playDialogue(eventLines(entry), 'dialogue', () => this.setPhase('idle'));
   }
 
   private handleTalk(characterId: string): void {
     if (this.phase !== 'idle') return;
     const line = this.session.dialogue.nextHubLine(characterId);
-    this.playDialogue(line === null ? [] : [line], 'dialogue', () => this.setPhase('idle'));
+    this.playDialogue(individualLines(this.gameData.characters, line), 'dialogue', () => this.setPhase('idle'));
   }
 
   private handleBuy(upgradeId: string): void {
@@ -373,7 +376,7 @@ export class HubScene extends Phaser.Scene {
     this.view?.hideReturnBanner();
     this.returnBannerPending = false;
     const entry = this.session.dialogue.pick('beforeDeparture', { selectedCharacterId: selectedId, outcome: null });
-    this.playDialogue(entry === null ? [] : entry.lines, 'departing', () => this.leaveForDungeon());
+    this.playDialogue(eventLines(entry), 'departing', () => this.leaveForDungeon());
     // 서랍은 단계가 idle 을 벗어난 뒤에 닫는다 (같은 태스크라 화면에는 함께 반영된다) — 닫힘 알림(onShopToggle)이
     // 아직 idle 인 상태를 보고 data-depart-key 를 잠깐 ready 로 쓰지 않게
     this.view?.setShopOpen(false);

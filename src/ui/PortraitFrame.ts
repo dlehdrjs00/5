@@ -9,13 +9,14 @@
  *   프레임 가운데에 두되 왼쪽 위 모서리를 기기 픽셀 경계에 맞춘다(경계가 픽셀 중심에 걸려 한 줄씩 밀리는 것 방지).
  *   남는 여백은 프레임 배경(.ss-portrait__backdrop)이 채운다. 말하는 중 들어 올림(--portrait-lift)도 기기 픽셀
  *   정수로 맞춰, 들어 올린 상태에서도 격자가 어긋나지 않는다.
- *   UIRoot.onLayerChange(창 크기·레이어 위치·devicePixelRatio 변경)와 transitionend 때 다시 맞춘다.
+ *   UIRoot.onLayerChange(창 크기·레이어 위치·devicePixelRatio 변경) 때 다시 맞춘다.
  * - <img> 는 image-rendering: pixelated (CSS). 1배·축소 표시(결과 192, HUD 96)는 기본값('auto')에서 예전처럼
  *   프레임을 꽉 채운다(object-fit: contain). 정수로 내리면 1920×1080 등에서 1배로 떨어져 2/3 크기가 되는 손해가
  *   커서다. HUD 축소의 부드러운 보간은 HUD 블록 CSS 가 맡는다. 찻집은 하단 정렬을 위해 'fill' 을 직접 지정한다.
  * - 상태 배지(출격 준비/찻집 지킴이/선택 대기), 이름표, 말하는 중 강조(setSpeaking)를 제공한다.
  */
 import type { HubCharacterStatus } from './uiTypes';
+import { PortraitFade } from './portraitFade';
 import { h, setStyle } from './dom';
 import { UIRoot, type UiScaleInfo } from './UIRoot';
 
@@ -141,6 +142,7 @@ export class PortraitFrame {
 
   private readonly frame: HTMLElement;
   private readonly img: HTMLImageElement;
+  private readonly fade = new PortraitFade();
   private readonly fallback: HTMLElement;
   private readonly statusEl: HTMLElement;
   private readonly nameEl: HTMLElement;
@@ -177,11 +179,6 @@ export class PortraitFrame {
     this.applyFit();
   };
 
-  /** 들어 올림 전환이 끝나면 최종 위치 기준으로 기기 픽셀 정렬을 다시 확인한다 */
-  private readonly onTransitionEnd = (event: TransitionEvent): void => {
-    if (event.target === this.el && event.propertyName === 'transform') this.applyFit();
-  };
-
   constructor(parent: HTMLElement, opts: PortraitFrameOptions) {
     const width = Math.max(16, Math.round(opts.width ?? DEFAULT_WIDTH));
     const height = Math.round((width * 4) / 3);
@@ -201,7 +198,7 @@ export class PortraitFrame {
     this.frame = h('div', { className: 'ss-portrait__frame' }, [
       h('div', { className: 'ss-portrait__backdrop' }),
       this.fallback,
-      this.img,
+      h('div', { className: 'ss-portrait__art' }, [this.img]),
       this.overlay,
       h('div', { className: 'ss-portrait__shine' }),
     ]);
@@ -228,7 +225,6 @@ export class PortraitFrame {
       [this.frame, this.statusEl, this.nameEl],
     );
     this.frame.addEventListener('click', this.onFrameClick);
-    this.el.addEventListener('transitionend', this.onTransitionEnd);
     this.unsubscribeLayer = UIRoot.tryGet()?.onLayerChange(() => this.applyFit()) ?? null;
 
     this.setAccent(opts.accent);
@@ -256,7 +252,7 @@ export class PortraitFrame {
     this.statusEl.hidden = true;
   }
 
-  /** true = 말하는 중(밝게 + 살짝 들어 올림), false = 듣는 중(어둡게), null = 보통 */
+  /** true = 발화 시작 때 한 번만 바운스, false = 듣는 중(어둡게), null = 보통 */
   setSpeaking(speaking: boolean | null): void {
     const value = speaking === null ? 'none' : speaking ? 'true' : 'false';
     if (this.el.dataset.speaking !== value) this.el.dataset.speaking = value;
@@ -273,9 +269,11 @@ export class PortraitFrame {
     this.el.classList.toggle('is-clickable', clickable && this.clickHandlers.length > 0);
   }
 
-  setPortraitUrl(url: string | null): void {
+  setPortraitUrl(url: string | null, crossfade = false): void {
+    this.fade.cancel();
     const next = url ?? '';
     if (next === this.currentUrl) return;
+    if (crossfade && next && this.currentUrl) this.fade.begin(this.img);
     this.currentUrl = next;
     if (next === '') {
       this.img.removeAttribute('src');
@@ -315,7 +313,7 @@ export class PortraitFrame {
 
   destroy(): void {
     this.frame.removeEventListener('click', this.onFrameClick);
-    this.el.removeEventListener('transitionend', this.onTransitionEnd);
+    this.fade.cancel();
     this.img.removeEventListener('load', this.onImageLoad);
     this.img.removeEventListener('error', this.onImageError);
     this.unsubscribeLayer?.();
