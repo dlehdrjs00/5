@@ -14,6 +14,9 @@ class TestContext extends EventTarget {
   currentTime = 0;
   state = 'running';
   resume = vi.fn();
+  shaper = { curve: new Float32Array(0), connect: vi.fn(), disconnect: vi.fn() };
+  createWaveShaper = vi.fn(() => this.shaper);
+  createGain = vi.fn(() => ({ gain: { value: 1 }, connect: vi.fn(), disconnect: vi.fn() }));
   createBuffer = vi.fn((_channels: number, length: number, rate: number) => {
     const samples = new Float32Array(length);
     return { getChannelData: () => samples, duration: length / rate };
@@ -39,22 +42,70 @@ afterEach(() => {
 
 describe('HitAudio', () => {
   it('네 종류를 별도 버퍼로 합성하고 Phaser의 마스터 출력에 연결한다', () => {
-    const { audio, voices, manager } = setup();
-    for (const kind of ['normal', 'skill', 'kill', 'hurt'] as const) audio.play(kind);
+    const { audio, voices, manager, context } = setup();
+    const kinds = ['normal', 'skill', 'kill', 'hurt'] as const;
+    for (const kind of kinds) audio.play(kind);
     expect(voices().map(v => v.buffer?.duration)).toEqual([0.09, 0.15, 0.18, 0.178]);
-    for (const v of voices()) {
-      expect(v.connect.mock.calls[0][0]).toBe(manager.destination);
+    expect(context.shaper.connect.mock.calls[0][0]).toBe(manager.destination);
+    for (const [index, v] of voices().entries()) {
+      expect(v.connect.mock.calls[0][0]).toBe(context.shaper);
       expect(v.start).toHaveBeenCalledOnce();
       const data = v.buffer!.getChannelData(0);
       expect(data[0] === 0 && data.at(-1) === 0).toBe(true);
       expect(data.some(x => Math.abs(x) > 0.05)).toBe(true);
-      expect(data.every(x => Math.abs(x) < 0.25)).toBe(true);
+      const limit = kinds[index] === 'hurt' ? 0.27 : 0.25;
+      expect(data.every(x => Math.abs(x) < limit)).toBe(true);
       v.onended!();
       expect(v.disconnect).toHaveBeenCalledOnce();
     }
     audio.destroy();
     for (const v of voices()) expect(v.stop).not.toHaveBeenCalled();
     expect(manager.volume).toBe(0.6);
+  });
+
+  it('4음이 리미터 하나를 공유하며 평상시 음량과 양·음 대칭을 보존한다', () => {
+    const { audio, context, voices } = setup();
+    audio.play('normal', 'full_moon_jade');
+    audio.play('normal', 'rain_chime');
+    audio.play('skill', 'petal_step');
+    audio.play('hurt');
+    expect(voices()).toHaveLength(4);
+    for (const v of voices()) expect(v.connect).toHaveBeenCalledWith(context.shaper);
+    expect(context.createWaveShaper).toHaveBeenCalledOnce();
+    expect(context.shaper.connect).toHaveBeenCalledOnce();
+    const { curve } = context.shaper;
+    expect(curve.length).toBeGreaterThan(1);
+    expect(curve.every((y, i) => {
+      const x = 2 * i / (curve.length - 1) - 1;
+      return (i === 0 || y >= curve[i - 1]) && y === -curve[curve.length - 1 - i]
+        && (Math.abs(x) > 0.75 || y === x);
+    })).toBe(true);
+    expect(curve.at(-1)).toBeGreaterThan(0.9);
+    expect(curve.at(-1)).toBeLessThan(0.93);
+    audio.stop();
+    expect(context.shaper.disconnect).not.toHaveBeenCalled();
+    audio.destroy();
+    audio.destroy();
+    expect(context.shaper.disconnect).toHaveBeenCalledOnce();
+  });
+
+  it('리미터 생성 실패 시 안전 게인으로 우회하고 두 경로 모두 실패하면 무음으로 진행한다', () => {
+    const { manager, audio } = setup();
+    const unavailable = () => { throw new Error('unavailable'); };
+    const fallback = manager.context = new TestContext();
+    fallback.createWaveShaper.mockImplementation(unavailable);
+    audio.play('normal', 'full_moon_jade');
+    const gain = fallback.createGain.mock.results[0].value;
+    expect(gain.gain.value).toBe(0.8);
+    expect(gain.connect).toHaveBeenCalledWith(manager.destination);
+    expect(fallback.createBufferSource.mock.results[0].value.connect).toHaveBeenCalledWith(gain);
+    const unsupported = manager.context = new TestContext();
+    unsupported.createWaveShaper.mockImplementation(unavailable);
+    unsupported.createGain.mockImplementation(unavailable);
+    audio.play('kill', 'rain_chime');
+    expect(gain.disconnect).toHaveBeenCalledOnce();
+    expect(unsupported.createBufferSource).not.toHaveBeenCalled();
+    audio.destroy();
   });
 
   it('같은 음색은 50ms 경계부터 버퍼를 재사용하고 피치를 ±6% 안에서 바꾼다', () => {
@@ -196,6 +247,7 @@ describe('HitAudio', () => {
     const detach = vi.spyOn(next, 'removeEventListener');
     audio.play('normal', 'willow_bow');
     expect(remove).toHaveBeenCalledOnce();
+    expect(context.shaper.disconnect).toHaveBeenCalledOnce();
     expect(voices()[0].stop).toHaveBeenCalledOnce();
     expect(next.createBuffer).toHaveBeenCalledTimes(15);
     expect(next.createBuffer).toHaveBeenCalledWith(1, Math.round(0.103 * 44100), 44100);
