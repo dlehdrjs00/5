@@ -8,6 +8,9 @@
  * - 서랍 여닫기와 data-depart-key: 서랍만 열고 닫은 같은 시각의 값(열림 = wait·구매, 닫힘 = ready·출격)과, 서랍이 열리거나
  *   닫힌 직후 HubView 가 씬에 알려(onShopToggle) 같은 태스크 안에 속성을 다시 맞추는 연결 — 버튼 클릭 경로 포함.
  * - 허브 대사 진행 키(대화창 기본 진행 키 + 데이터 상호작용·공격 키)와 HubScene 연결.
+ * - 구매 입력 연결과 구매 취소 뒤 조용한 구간(HUB_INPUT_GUARD.buyChangedQuietMs — buyInputQuiet): 값 버튼·서랍 안 구매 키가
+ *   같은 handleBuy 로 마지막으로 그린 행(shownUpgrades)을 넘기고, 취소 안내 직후의 빠른 다음 구매 입력은 버린다
+ *   (구매 판단과 가드 흐름은 tests/scene.hubShopTerms.test.ts).
  * 기대 키는 데이터(meta.rules.defaultKeys)와 허브 UI 보조 키 상수(HUB_AUX_KEYS)에서 계산한다.
  */
 import { describe, expect, it } from 'vitest';
@@ -22,6 +25,7 @@ import {
   HUB_INPUT_GUARD,
   HUB_KEYCAP_TWINS,
   buildHubKeyMap,
+  buyInputQuiet,
   departKeyAllowed,
   departKeyQuiet,
   departKeyReady,
@@ -502,6 +506,24 @@ describe('출격 키 조용한 구간 (HUB_INPUT_GUARD.departQuietMs)', () => {
   });
 });
 
+describe('구매 취소 뒤 조용한 구간 (HUB_INPUT_GUARD.buyChangedQuietMs — buyInputQuiet)', () => {
+  const BUY_QUIET = HUB_INPUT_GUARD.buyChangedQuietMs;
+
+  it('연출 값: 더블클릭·연타 간격보다 충분히 길고 일부러 다시 누르는 간격보다 짧다 (300~500ms — 출격 키 조용한 구간과 같은 근거)', () => {
+    expect(BUY_QUIET).toBeGreaterThanOrEqual(300);
+    expect(BUY_QUIET).toBeLessThanOrEqual(500);
+    expect(BUY_QUIET).toBeGreaterThan(150 * 2.5);
+  });
+
+  it('경계값: 직전 취소가 없으면(null) 바로 받고, 기록한 시각에서 정확히 buyChangedQuietMs 가 지난 입력은 받으며 1ms 모자라면 버린다', () => {
+    expect(buyInputQuiet(null, 0)).toBe(true);
+    expect(buyInputQuiet(100, 100)).toBe(false);
+    expect(buyInputQuiet(100, 100 + BUY_QUIET - 1)).toBe(false);
+    expect(buyInputQuiet(100, 100 + BUY_QUIET)).toBe(true);
+    expect(buyInputQuiet(100, 100, 0)).toBe(true);
+  });
+});
+
 // ---------------------------------------------------------------------------
 // data-depart-key(departKeyReady)와 선택한 캐릭터
 // ---------------------------------------------------------------------------
@@ -711,5 +733,52 @@ describe('HubScene 연결 (씬은 node 환경에서 만들 수 없어 원문으�
     // 출격 버튼은 선택한 캐릭터가 없거나(canDepart = false — tests/scene.hubViewModel.test.ts) 대사·연출 중(busy)이면 비활성이다
     expect(view).toMatch(/this\.departBtn\.disabled\s*=\s*state\.busy\s*\|\|\s*!state\.canDepart/);
     expect(source).toMatch(/busy:\s*this\.phase\s*!==\s*'idle'/);
+  });
+
+  it('구매 입력: 값 버튼(onBuy)과 서랍 안 구매 키(runKeyAction 의 buy)가 같은 handleBuy 로 가고, handleBuy 는 마지막으로 그린 행(shownUpgrades)을 buyFromShop 에 넘긴 뒤 알림 → 다시 그리기 순서다', () => {
+    expect(source).toMatch(/onBuy:\s*\(id\)\s*=>\s*this\.handleBuy\(id\)/);
+    expect(methodBody(source, '  private runKeyAction(action: HubKeyAction): void')).toMatch(
+      /case 'buy': \{\s*const upgradeId = this\.focusedUpgradeId\(\);\s*if \(upgradeId !== null\) this\.handleBuy\(upgradeId\);/,
+    );
+    const body = methodBody(source, '  private handleBuy(upgradeId: string): void');
+    const order = ['buyFromShop(this.session, this.shownUpgrades, upgradeId)', 'this.showToast(toast);', 'this.refresh();'].map((step) =>
+      body.indexOf(step),
+    );
+    expect(order.every((index) => index >= 0), JSON.stringify(order)).toBe(true);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    // 화면 조건 없이 최신 조건으로 바로 사는 옛 경로(buyUpgrade → buyResultToast)가 없다
+    expect(body).not.toMatch(/buyUpgrade\(/);
+    expect(source).not.toMatch(/buyResultToast/);
+  });
+
+  it('화면에 보인 조건(shownUpgrades)은 refresh 가 view.update 로 그린 바로 그 행이고, 입장(create)·정리(SHUTDOWN) 때 비운다 — 그 밖에서는 바꾸지 않는다', () => {
+    const refresh = methodBody(source, '  private refresh(): void');
+    const drawn = refresh.indexOf('view.update(state);');
+    const shown = refresh.indexOf('this.shownUpgrades = state.upgrades;');
+    expect(drawn).toBeGreaterThanOrEqual(0);
+    expect(shown).toBeGreaterThan(drawn);
+    expect(source.match(/this\.shownUpgrades = /g) ?? []).toHaveLength(3);
+    expect(methodBody(source, '  create(): void')).toContain('this.shownUpgrades = [];');
+    expect(methodBody(source, '  private handleShutdown(): void')).toContain('this.shownUpgrades = [];');
+  });
+
+  it('구매 취소 뒤 조용한 구간: handleBuy 는 idle 확인 → 시각 → buyInputQuiet 로 버리기(시각 갱신) → buyFromShop → 취소면 시각 기록·판단이면 해제 순서이고, 입장·정리 때 기록을 비운다', () => {
+    const body = methodBody(source, '  private handleBuy(upgradeId: string): void');
+    const steps = [
+      "if (this.phase !== 'idle') return;",
+      'const now = guardClockMs();',
+      'if (!buyInputQuiet(this.lastBuyChangedAtMs, now)) {',
+      'buyFromShop(',
+      "this.lastBuyChangedAtMs = purchase?.kind === 'changed' ? now : null;",
+    ];
+    const order = steps.map((step) => body.indexOf(step));
+    expect(order.every((index) => index >= 0), JSON.stringify(order)).toBe(true);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    // 버린 입력도 시각을 남기고 곧바로 돌아간다 (커서 이동·구매·알림·다시 그리기 없음)
+    expect(body).toMatch(/if \(!buyInputQuiet\(this\.lastBuyChangedAtMs, now\)\) \{\s*this\.lastBuyChangedAtMs = now;\s*return;\s*\}/);
+    // 기록을 바꾸는 곳은 입장·정리(비움)와 handleBuy 두 곳뿐이다
+    expect(source.match(/this\.lastBuyChangedAtMs = /g) ?? []).toHaveLength(4);
+    expect(methodBody(source, '  create(): void')).toContain('this.lastBuyChangedAtMs = null;');
+    expect(methodBody(source, '  private handleShutdown(): void')).toContain('this.lastBuyChangedAtMs = null;');
   });
 });

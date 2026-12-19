@@ -11,6 +11,11 @@
  *       return 대사(returnReplacesHubEnter), 아니면 현재 선택으로 hubEnter 대사(cycleMatching).
  *  2. 대기(idle): 캐릭터 선택(바뀔 때 characterSelect 대사) · 대화(초상화 클릭·대화 키 — 허브 라인 한 줄, cyclePerCharacter)
  *     · 강화 구매(강화 상점 서랍 — 성공·재화 부족·최대 강화 알림) · 저장 초기화(서랍 아래, 허브 재시작).
+ *     강화 구매는 마지막으로 그린 상점 행의 조건(강화·현재 단계·구매할 단계·비용·구매 가능)으로 산다(hubViewModel.buyFromShop).
+ *     구매 순간 최신 저장(읽기 복구·다른 탭의 변경)과 조건이 다르거나, 그 구매 거래가 원본을 따르며 기록하지 못한 진행을
+ *     버렸으면 사지 않고 '강화 정보가 바뀌었어요' 안내 뒤 최신 값으로 다시 그린다. 그 입력은 재시도하지 않는다 — 다시 사려면
+ *     갱신된 상점을 보고 새로 눌러야 하고, 취소 뒤 HUB_INPUT_GUARD.buyChangedQuietMs 안의 구매 입력(더블클릭·연타의 다음 입력)은
+ *     버린다(buyInputQuiet — 마우스·키보드 공통). 조건이 같으면 입력 한 번에 산다.
  *  3. 출격: 상호작용 키(meta.rules.defaultKeys.interact) 또는 출격 버튼 → (상점 서랍 닫기) beforeDeparture 대사
  *     → 화면(캔버스·DOM) 어둡게 → session.startRun() → DungeonScene({ launch }).
  *  대사가 재생되는 동안은 busy(버튼 비활성) + 키 입력 차단. 대사가 0줄이면 바로 다음 단계로 넘어간다.
@@ -26,6 +31,8 @@
  *  - 조용한 구간: idle 에서 누른 출격 키는 버려져도 시각을 기록하고(pressHubKey), 출격 키는 직전 기록에서
  *    HUB_INPUT_GUARD.departQuietMs 가 지난 뒤 새로 누른 것만 출격한다 — 가드·배너가 끝난 뒤에도 이어진 연타로는
  *    출격하지 않는다. 대사·연출 중 키와 자동 반복은 기록하지 않는다. 출격 버튼(마우스)·서랍 안 구매·대화 키는 대상이 아니다.
+ *  - 구매 취소 뒤 조용한 구간: 구매 입력이 'changed' 로 취소되면 그 시각을 기록하고, HUB_INPUT_GUARD.buyChangedQuietMs 가
+ *    지나기 전의 구매 입력(값 버튼 클릭·서랍 안 구매 키)은 버리며 시각을 갱신한다(handleBuy — buyInputQuiet).
  *  - 대사 진행: 대화창 기본 진행 키(Space·Enter·NumpadEnter)에 데이터의 상호작용·공격 키를 더한다 (hubDialogueAdvanceCodes).
  *  키는 window keydown 을 버블 단계에서 듣는다 — 대사 중에는 대화창이 capture 단계에서 먼저 가로챈다.
  *
@@ -61,6 +68,7 @@ import { HubView } from '../ui/HubView';
 import { Toasts } from '../ui/Toasts';
 import { UIRoot } from '../ui/UIRoot';
 import { UI_TEXT } from '../ui/strings';
+import type { HubUpgradeRow } from '../ui/uiTypes';
 import type { HubKeyAction, HubKeyMap, HubKeyState, HubToast, SaveNoticeLog } from './hubViewModel';
 import {
   EMPTY_SAVE_NOTICE_LOG,
@@ -68,7 +76,8 @@ import {
   buildHubKeyMap,
   buildHubViewState,
   buildReturnBanner,
-  buyResultToast,
+  buyFromShop,
+  buyInputQuiet,
   departKeyReady,
   hubCharacters,
   hubDialogueAdvanceCodes,
@@ -140,6 +149,13 @@ export class HubScene extends Phaser.Scene {
   private lastDepartKeyAtMs: number | null = null;
   /** 강화 상점 키보드 커서 (data.upgrades 순서의 위치, 항목이 없으면 null) */
   private shopFocusIndex: number | null = null;
+  /** 마지막으로 화면에 그린 강화 상점 행 (refresh 마다 바뀐다) — 구매 입력은 이 행에 보인 조건으로 산다 */
+  private shownUpgrades: readonly HubUpgradeRow[] = [];
+  /**
+   * 구매 입력이 마지막으로 'changed' 로 취소됐거나, 그 뒤 조용한 구간 안이라 버려진 시각 (guardClockMs, 입장마다 null).
+   * 여기서 HUB_INPUT_GUARD.buyChangedQuietMs 가 지나기 전의 구매 입력은 버린다 (buyInputQuiet). 구매를 판단하면(취소 아님) null
+   */
+  private lastBuyChangedAtMs: number | null = null;
   /** create / SHUTDOWN 마다 늘어난다 — 지난 입장의 비동기 후속 처리를 무시하기 위한 번호 */
   private generation = 0;
   /** 입장 대사가 끝나면 감출 정산 배너가 떠 있는가 */
@@ -160,6 +176,8 @@ export class HubScene extends Phaser.Scene {
     this.lastDepartKeyAtMs = null;
     this.returnBannerPending = false;
     this.departKeyState = '';
+    this.shownUpgrades = [];
+    this.lastBuyChangedAtMs = null;
     this.portraitUrls.clear();
 
     this.session = GameSession.get();
@@ -282,15 +300,25 @@ export class HubScene extends Phaser.Scene {
 
   private handleBuy(upgradeId: string): void {
     if (this.phase !== 'idle') return;
+    // 직전 구매가 취소된 뒤 조용한 구간 안의 구매 입력(더블클릭·연타의 다음 입력 — 마우스·키보드 공통, 어느 줄이든)은 버린다.
+    // 다시 그린 상점을 사람이 아직 보지 못했을 수 있다. 버린 입력도 시각을 남겨, 연타가 이어지는 동안은 계속 버린다
+    const now = guardClockMs();
+    if (!buyInputQuiet(this.lastBuyChangedAtMs, now)) {
+      this.lastBuyChangedAtMs = now;
+      return;
+    }
     const index = this.gameData.upgrades.findIndex((upgrade) => upgrade.id === upgradeId);
     // 마우스로 산 항목에도 키보드 커서를 옮겨 둔다 (이어서 키로 사면 같은 항목)
     if (index >= 0 && index !== this.shopFocusIndex) {
       this.shopFocusIndex = index;
       this.view?.setShopFocus(upgradeId);
     }
-    const before = { wallet: this.session.getCurrency(), level: index >= 0 ? this.session.getUpgradeLevel(upgradeId) : 0 };
-    const result = this.session.buyUpgrade(upgradeId);
-    this.showToast(buyResultToast(this.gameData, result, before));
+    // 마지막으로 그린 행의 조건으로 산다 — 구매 순간의 최신 조건(읽기 복구·다른 탭의 변경 반영)과 다르거나 그 거래가 기록하지 못한
+    // 진행을 버렸으면 사지 않고 안내한다. 어느 쪽이든 곧바로 다시 그려 최신 잔액·단계·비용을 보여 준다.
+    // 이 입력은 보관하거나 재시도하지 않는다 (다시 사려면 새 입력). 취소했으면 그 시각부터 조용한 구간을 재고, 판단했으면 푼다
+    const { purchase, toast } = buyFromShop(this.session, this.shownUpgrades, upgradeId);
+    this.lastBuyChangedAtMs = purchase?.kind === 'changed' ? now : null;
+    this.showToast(toast);
     this.refresh();
   }
 
@@ -476,12 +504,13 @@ export class HubScene extends Phaser.Scene {
     const view = this.view;
     if (view === null) return;
     const snapshot = readHubSnapshot(this.session);
-    view.update(
-      buildHubViewState(this.gameData, snapshot, {
-        busy: this.phase !== 'idle',
-        portraitUrl: (id) => this.portraitUrl(id),
-      }),
-    );
+    const state = buildHubViewState(this.gameData, snapshot, {
+      busy: this.phase !== 'idle',
+      portraitUrl: (id) => this.portraitUrl(id),
+    });
+    view.update(state);
+    // 구매 입력이 비교할 '화면에 보인 조건' — 방금 그린 행 그대로
+    this.shownUpgrades = state.upgrades;
     this.backdrop?.setCharacters(snapshot.selectedId, snapshot.keeperId);
     // 입장 대사를 고르기(입장 후 첫 저장 쓰기) 전에는 원본 백업·쓰기 실패 여부를 아직 모른다
     if (this.phase !== 'arriving') this.showSaveNotices();
@@ -536,6 +565,8 @@ export class HubScene extends Phaser.Scene {
     this.offExternalChange = null;
     this.keyMap = null;
     this.shopFocusIndex = null;
+    this.shownUpgrades = [];
+    this.lastBuyChangedAtMs = null;
     this.dialogueBox?.destroy();
     this.dialogueBox = null;
     this.toasts?.destroy();

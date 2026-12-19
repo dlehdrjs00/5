@@ -87,6 +87,8 @@ export const UI_TEXT = {
   // {name} 은 '은/는' 조사가 붙은 이름
   toastBuyMaxed: '{name} 이미 최대 강화예요',
   toastBuyUnavailable: '지금은 강화할 수 없어요',
+  // 화면에 보인 구매 조건(단계·비용·구매 가능)이 구매 순간의 최신 저장과 달랐거나, 그 순간의 원본 확인이 기록하지 못한 진행을 버려 사지 않았다 — 다시 그린 상점을 보고 새로 눌러야 산다
+  toastBuyChanged: '강화 정보가 바뀌었어요. 다시 확인해 주세요.',
   returnBannerLabel: '귀환 정산',
   // {name} 은 '은/는', {hub} 는 '으로/로' 조사가 붙은 이름
   returnClearLine: '{name} 무사히 {hub} 돌아왔다',

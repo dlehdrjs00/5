@@ -1,7 +1,9 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import raw from '../src/data/sunshower_mvp.json';
 import type { GameData, UpgradeDef } from '../src/types/gameData';
 import { DataManager } from '../src/systems/DataManager';
+import { getNextUpgradeCost, purchaseTermsOf, quotePurchase } from '../src/systems/Economy';
+import type { PurchaseTerms, ShownPurchaseResult } from '../src/systems/Economy';
 import { GameSession } from '../src/systems/GameSession';
 import type { ReturnSummary } from '../src/systems/GameSession';
 import { MemoryStorage, SaveManager, saveKeyFor } from '../src/systems/SaveManager';
@@ -10,6 +12,7 @@ import {
   UNKNOWN_SPEAKER_COLOR,
   buildHubViewState,
   buildReturnBanner,
+  buyFromShop,
   buyResultToast,
   departHintFor,
   formatUpgradeAmount,
@@ -18,6 +21,8 @@ import {
   isTimeTarget,
   readHubSnapshot,
   resolveSpeakerInfo,
+  shownPurchaseTerms,
+  shownPurchaseToast,
   speakerHighlightId,
   upgradeTargetLabel,
 } from '../src/scenes/hubViewModel';
@@ -27,13 +32,13 @@ const data: Readonly<GameData> = manager.data;
 const currencyId = data.hub.economy.currency.id;
 const PORTRAITS = { busy: false, portraitUrl: (id: string): string => `url:${id}` };
 
-function makeSession(): GameSession {
+function makeSession(storage: MemoryStorage = new MemoryStorage(), dataManager: DataManager = manager): GameSession {
   const save = new SaveManager({
-    saveDefault: data.hub.economy.saveDefault,
-    storageKey: saveKeyFor(data.meta.id),
-    storage: new MemoryStorage(),
+    saveDefault: dataManager.data.hub.economy.saveDefault,
+    storageKey: saveKeyFor(dataManager.data.meta.id),
+    storage,
   });
-  return new GameSession(manager, save);
+  return new GameSession(dataManager, save);
 }
 
 function upgrade(id: string): UpgradeDef {
@@ -54,6 +59,7 @@ function view(session: GameSession, busy = false) {
 
 afterEach(() => {
   GameSession.resetInstanceForTests();
+  vi.restoreAllMocks();
 });
 
 describe('hubViewModel: 첫 방문 화면 상태', () => {
@@ -262,5 +268,131 @@ describe('hubViewModel: 대화 화자 / 귀환 정산', () => {
     expect(defeat.title).toBe(UI_TEXT.resultDefeatTitle);
     expect(defeat.line).toBe('연하는 쓰러졌지만 물거울 찻집으로 돌아왔다');
     expect(defeat.wallet).toBe(`보유 ${16 + defeat.granted}`);
+  });
+});
+
+describe('hubViewModel: 상점 구매 입력 — 그린 행의 조건·알림 (shownPurchaseTerms · shownPurchaseToast · buyFromShop)', () => {
+  /** 원본 JSON 의 상점 규칙을 바꾼 뒤 검증을 통과하는 DataManager */
+  function managerWithShop(patch: Partial<GameData['hub']['economy']['shop']>): DataManager {
+    const edited = structuredClone(raw);
+    Object.assign(edited.hub.economy.shop, patch);
+    return new DataManager(edited);
+  }
+
+  /** 비용 경계 둘레의 잔액 (0·비용−1·비용·비용+1·넉넉함, 비용이 없으면 0·넉넉함) */
+  function walletsAround(cost: number | null): number[] {
+    const wallets = cost === null ? [0, 1000] : [0, cost - 1, cost, cost + 1, 1000];
+    return [...new Set(wallets.filter((wallet) => wallet >= 0))];
+  }
+
+  /** economy 저장 상태에서 upgradeId 를 지금 사려 할 때의 최신 견적 (번들 데이터) */
+  function latestAt(economy: Readonly<Record<string, number>>, upgradeId: string) {
+    const session = makeSession();
+    session.save.updateEconomy(economy);
+    return quotePurchase(data, session.save, upgradeId);
+  }
+
+  it('여러 저장 상태(단계 0..max·범위 밖 저장 단계 × 잔액 × 상점 규칙)에서 그린 행의 조건 = quotePurchase 의 조건 — 그대로 누르면 입력 한 번에 판단하고(취소 없음) 알림은 기존 구매 결과 알림', () => {
+    const managers: Array<[string, DataManager]> = [
+      ['번들 데이터', manager],
+      ['buyLevelsAtOnce 2', managerWithShop({ buyLevelsAtOnce: 2 })],
+      ['requireFunds false', managerWithShop({ requireFunds: false })],
+      ['rejectAtMaxLevel false', managerWithShop({ rejectAtMaxLevel: false })],
+    ];
+    const actual: unknown[] = [];
+    const expected: unknown[] = [];
+    for (const [name, dataManager] of managers) {
+      const d = dataManager.data;
+      for (const def of d.upgrades) {
+        // 저장 단계 0..maxLevel 과 범위 밖 저장 단계(maxLevel + 1·99 — 0..maxLevel 로 클램프해서 그린다)
+        const storedLevels = [...Array.from({ length: def.maxLevel + 1 }, (_, level) => level), def.maxLevel + 1, 99];
+        for (const stored of storedLevels) {
+          const level = Math.min(stored, def.maxLevel);
+          for (const wallet of walletsAround(getNextUpgradeCost(def, level))) {
+            const session = makeSession(new MemoryStorage(), dataManager);
+            session.save.updateEconomy({ [currencyId]: wallet, [def.id]: stored });
+            const state = buildHubViewState(d, readHubSnapshot(session), PORTRAITS);
+            const row = state.upgrades.find((r) => r.id === def.id);
+            const label = `${name} · ${def.id} 저장 ${stored} · 잔액 ${wallet}`;
+            const latest = quotePurchase(d, session.save, def.id);
+            // 그린 화면 그대로 한 번 누른다 (HubScene.handleBuy 와 같은 경로)
+            const pressed = buyFromShop(session, state.upgrades, def.id);
+            actual.push({
+              label,
+              level: row?.level,
+              terms: row === undefined ? null : shownPurchaseTerms(d, row),
+              kind: pressed.purchase?.kind ?? null,
+              toast: pressed.toast,
+            });
+            expected.push({
+              label,
+              level,
+              terms: purchaseTermsOf(latest),
+              kind: 'matched',
+              toast: buyResultToast(d, latest.result, { wallet, level }),
+            });
+          }
+        }
+      }
+    }
+    expect(actual).toEqual(expected);
+  });
+
+  it('shownPurchaseToast: changed 는 최신 조건과 상관없이 「강화 정보가 바뀌었어요. 다시 확인해 주세요.」(warn) — 성공·재화 부족·최대 알림이 아니다', () => {
+    const shown: PurchaseTerms = { upgradeId: 'dew_tea', level: 0, nextLevel: 1, cost: upgrade('dew_tea').costs[0], canBuy: true };
+    const changedToast = { text: '강화 정보가 바뀌었어요. 다시 확인해 주세요.', kind: 'warn' };
+    // 최신 조건이 살 수 있음(48·2단계) / 재화 부족(7·2단계) / 최대 단계여도 같은 안내
+    const latests = [
+      latestAt({ [currencyId]: 48, dew_tea: 2 }, 'dew_tea'),
+      latestAt({ [currencyId]: 7, dew_tea: 2 }, 'dew_tea'),
+      latestAt({ [currencyId]: 48, dew_tea: upgrade('dew_tea').maxLevel }, 'dew_tea'),
+    ];
+    expect(latests.map((latest) => latest.result.ok || latest.result.reason)).toEqual([true, 'insufficientFunds', 'maxLevel']);
+    for (const latest of latests) expect(shownPurchaseToast(data, { kind: 'changed', shown, latest })).toEqual(changedToast);
+    expect(UI_TEXT.toastBuyChanged).toBe(changedToast.text);
+  });
+
+  it('shownPurchaseToast: matched 는 판단에 쓴 최신 값으로 — 성공(reward)·재화 부족분(최신 비용 − 최신 잔액)·최대(info)·알 수 없음(warn)', () => {
+    const matched = (economy: Readonly<Record<string, number>>, upgradeId: string): ShownPurchaseResult => {
+      const latest = latestAt(economy, upgradeId);
+      return { kind: 'matched', result: latest.result, latest };
+    };
+    const dew = upgrade('dew_tea');
+    expect(shownPurchaseToast(data, matched({ [currencyId]: 30 }, 'dew_tea'))).toEqual({
+      text: `${dew.name} 강화! Lv 1/${dew.maxLevel}`,
+      kind: 'reward',
+    });
+    // 2단계 비용 16 − 잔액 7 = 9 (구매 전에 따로 읽은 값이 아니라 거래 안에서 판단에 쓴 최신 비용·잔액)
+    expect(shownPurchaseToast(data, matched({ [currencyId]: 7, dew_tea: 2 }, 'dew_tea'))).toEqual({
+      text: `날씨의 조각이 ${dew.costs[2] - 7}개 부족해요`,
+      kind: 'warn',
+    });
+    expect(shownPurchaseToast(data, matched({ [currencyId]: 30, hydrangea_tea: 2 }, 'hydrangea_tea'))).toEqual({
+      text: '수국 찻잔 빚기는 이미 최대 강화예요',
+      kind: 'info',
+    });
+    expect(shownPurchaseToast(data, matched({ [currencyId]: 30 }, 'golden_teapot'))).toEqual({ text: '지금은 강화할 수 없어요', kind: 'warn' });
+  });
+
+  it('buyFromShop: 그린 행에 그 강화가 없으면(아직 그리지 않음·다른 강화의 행뿐·알 수 없는 id) 사지 않고 「지금은 강화할 수 없어요」(warn)', () => {
+    const storage = new MemoryStorage();
+    const session = makeSession(storage);
+    session.save.addNumber(currencyId, 100);
+    const stored = storage.getItem(saveKeyFor(data.meta.id));
+    const buyShown = vi.spyOn(session, 'buyShownUpgrade');
+    const buyPlain = vi.spyOn(session, 'buyUpgrade');
+    const rows = view(session).upgrades;
+    const unavailable = { purchase: null, toast: { text: '지금은 강화할 수 없어요', kind: 'warn' } };
+
+    expect(buyFromShop(session, [], 'dew_tea')).toEqual(unavailable);
+    expect(buyFromShop(session, rows.filter((row) => row.id !== 'dew_tea'), 'dew_tea')).toEqual(unavailable);
+    expect(buyFromShop(session, rows, 'golden_teapot')).toEqual(unavailable);
+
+    expect({ buyShown: buyShown.mock.calls.length, buyPlain: buyPlain.mock.calls.length }).toEqual({ buyShown: 0, buyPlain: 0 });
+    expect({
+      wallet: session.getCurrency(),
+      levels: session.getUpgradeLevels(),
+      stored: storage.getItem(saveKeyFor(data.meta.id)),
+    }).toEqual({ wallet: 100, levels: { dew_tea: 0, mirror_polish: 0, hydrangea_tea: 0 }, stored });
   });
 });

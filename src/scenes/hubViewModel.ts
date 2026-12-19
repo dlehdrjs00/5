@@ -9,15 +9,24 @@
  * - 강화 효과 문구의 단위는 대상 경로에서 유도한다: 마지막 키가 meta.units.timeSuffix('Ms')로 끝나거나
  *   meta.units 에서 'ms' 단위인 키(cooldown·duration)면 초 단위로 바꿔 보여 준다.
  * - 키보드 조작: 키 → 허브 동작 배치(buildHubKeyMap 등)는 순수 모듈 systems/hubKeys 에 있고 여기서 그대로 다시 내보낸다
- *   (데이터 검증도 같은 배치를 쓴다). 키 해석과 입력 가드(pressHubKey·resolveHubKey·departKeyAllowed·departKeyReady),
- *   선택·상점 커서 이동(stepCharacterSelection·stepShopFocus), 키캡(hubKeyCaps), 대사 진행 키(hubDialogueAdvanceCodes)는
- *   이 파일의 순수 함수다.
+ *   (데이터 검증도 같은 배치를 쓴다). 키 해석과 입력 가드(pressHubKey·resolveHubKey·departKeyAllowed·departKeyReady,
+ *   구매 취소 뒤 조용한 구간 buyInputQuiet), 선택·상점 커서 이동(stepCharacterSelection·stepShopFocus), 키캡(hubKeyCaps),
+ *   대사 진행 키(hubDialogueAdvanceCodes)는 이 파일의 순수 함수다.
  * - 저장 상태 알림(nextSaveNotices)은 페이지 세션당 한 번만 띄우도록 "이미 띄운 알림" 기록을 주고받는다.
+ * - 강화 구매 입력(buyFromShop)만 세션을 통해 저장을 바꾼다 — 마우스·키보드 구매가 함께 쓰는 HubScene 의 구매 판단을
+ *   씬 밖에서 테스트할 수 있게 여기에 둔다. 마지막으로 그린 상점 행의 조건(shownPurchaseTerms)으로 사고,
+ *   구매 순간 최신 조건과 다르거나 그 거래가 기록하지 못한 진행을 버렸으면 사지 않고 안내한다 (GameSession.buyShownUpgrade).
  */
 import type { CharacterDef, GameData, MetaUnits, Rules, UpgradeDef } from '../types/gameData';
 import type { DialogueContext } from '../systems/DialogueManager';
-import type { BuyResult } from '../systems/Economy';
-import { evaluatePurchase, getNextUpgradeCost } from '../systems/Economy';
+import type { BuyResult, PurchaseTerms, ShownPurchaseResult } from '../systems/Economy';
+import {
+  evaluatePurchase,
+  findUpgradeDef,
+  getBuyLevelStep,
+  getNextUpgradeCost,
+  getNextUpgradeLevel,
+} from '../systems/Economy';
 import type { GameSession, ReturnSummary } from '../systems/GameSession';
 import type { HubKeyAction, HubKeyBinding, HubKeyMap } from '../systems/hubKeys';
 import { hubKeyActionFor, hubKeyCodesOf } from '../systems/hubKeys';
@@ -203,11 +212,6 @@ export function formatUpgradeAmount(data: Readonly<GameData>, upgrade: UpgradeDe
   return `${sign}${trimNumber(magnitude, SECONDS_DIGITS)}`;
 }
 
-/** 한 번 구매로 오르는 레벨 수 (shop.buyLevelsAtOnce, Economy.evaluatePurchase 와 같은 해석) */
-function buyStep(data: Readonly<GameData>): number {
-  return Math.max(1, Math.floor(data.hub.economy.shop.buyLevelsAtOnce));
-}
-
 /**
  * 강화 효과 문구 — 현재 누적 효과(perLevel × level)와 다음 단계 효과.
  * 예) Lv0 '강화하면 최대 HP +1' / Lv1 '최대 HP +1 (다음 +2)' / 최대 '최대 HP +5 (최대 강화)'
@@ -219,9 +223,25 @@ export function formatUpgradeEffect(data: Readonly<GameData>, upgrade: UpgradeDe
   if (current >= upgrade.maxLevel) {
     return formatText(UI_TEXT.upgradeEffectMaxed, { label, current: amountAt(current) });
   }
-  const next = amountAt(current + buyStep(data));
+  const next = amountAt(current + getBuyLevelStep(data));
   if (current <= 0) return formatText(UI_TEXT.upgradeEffectFirst, { label, next });
   return formatText(UI_TEXT.upgradeEffectNext, { label, current: amountAt(current), next });
+}
+
+/**
+ * 화면에 그린 상점 한 줄이 보여 준 구매 조건 — 구매 입력 때 그대로 넘겨 구매 순간 최신 조건과 비교한다.
+ * 현재 단계·비용·구매 가능 여부는 행에 그린 값이고, 구매할 단계는 그 단계에서 한 번 사면 오를 단계다
+ * (Economy.quotePurchase 와 같은 계산 — 저장이 그대로면 구매 순간의 최신 조건과 같다).
+ */
+export function shownPurchaseTerms(data: Readonly<GameData>, row: Readonly<HubUpgradeRow>): PurchaseTerms {
+  const upgrade = findUpgradeDef(data, row.id);
+  return {
+    upgradeId: row.id,
+    level: row.level,
+    nextLevel: upgrade === undefined ? null : getNextUpgradeLevel(data, upgrade, row.level),
+    cost: row.nextCost,
+    canBuy: row.canBuy,
+  };
 }
 
 /** 상점 한 줄 */
@@ -343,7 +363,11 @@ export function hubDialogueAdvanceCodes(rules: Rules): string[] {
 // 알림
 // ---------------------------------------------------------------------------
 
-/** 구매 결과 알림. before = 구매 직전의 지갑·레벨 (실패 사유 문구에 부족분을 넣는다) */
+/**
+ * 구매 결과 알림. before = 구매를 판단한 지갑·레벨 (재화 부족 문구의 부족분 = 그 레벨의 비용 − 그 지갑).
+ * 상점 입력은 shownPurchaseToast 가 구매 거래 안에서 판단에 쓴 최신 값(latest)을 넘긴다 — 거래 밖에서 미리 읽은 값은
+ * 읽기 복구·다른 탭의 변경 뒤에 낡을 수 있다.
+ */
 export function buyResultToast(
   data: Readonly<GameData>,
   result: BuyResult,
@@ -375,6 +399,41 @@ export function buyResultToast(
       return { text: `${UI_TEXT.toastBuyUnavailable} (${String(unknownReason)})`, kind: 'warn' };
     }
   }
+}
+
+/**
+ * 화면 조건 구매 결과 알림.
+ * - changed(조건이 바뀌었거나 구매 거래가 기록하지 못한 진행을 버려 사지 않았다): '강화 정보가 바뀌었어요. 다시 확인해 주세요.'
+ *   — 성공·재화 부족 알림은 띄우지 않는다.
+ * - matched: buyResultToast. 재화 부족분은 판단에 쓴 최신 비용·잔액(latest)으로 계산한다 (구매 전에 따로 읽은 값이 아니다).
+ */
+export function shownPurchaseToast(data: Readonly<GameData>, purchase: ShownPurchaseResult): HubToast {
+  if (purchase.kind === 'changed') return { text: UI_TEXT.toastBuyChanged, kind: 'warn' };
+  return buyResultToast(data, purchase.result, { wallet: purchase.latest.wallet, level: purchase.latest.level });
+}
+
+/** 상점 구매 입력 한 번의 결과 (buyFromShop) */
+export interface ShopBuyOutcome {
+  /** 세션 구매 결과 (그린 행이 없어 사지 않았으면 null) */
+  purchase: ShownPurchaseResult | null;
+  /** 띄울 알림 */
+  toast: HubToast;
+}
+
+/**
+ * 강화 상점 구매 입력 한 번 — 마우스 값 버튼 클릭과 키보드 구매가 함께 쓰는 경로 (HubScene.handleBuy).
+ * 마지막으로 화면에 그린 행(shownRows) 가운데 upgradeId 행의 조건으로 GameSession.buyShownUpgrade 를 부른다:
+ * 같은 저장 거래 안에서 최신 원본을 반영한 조건과 비교해 같으면 기존처럼 한 번에 사고, 다르거나 그 거래의 원본 확인이
+ * 기록하지 못한 이 세션의 진행을 버렸으면 사지 않는다('changed').
+ * 호출한 쪽은 결과와 상관없이 곧바로 화면을 다시 그린다 — 취소했으면 갱신된 화면을 본 뒤 새로 누른 입력으로만 다시 산다
+ * (이 함수와 씬은 취소한 입력을 보관하거나 재시도하지 않는다. 씬은 취소 뒤 HUB_INPUT_GUARD.buyChangedQuietMs 안의 구매 입력을
+ * 버린다 — buyInputQuiet). 그린 행이 없으면 사지 않고 '지금은 강화할 수 없어요'.
+ */
+export function buyFromShop(session: GameSession, shownRows: readonly HubUpgradeRow[], upgradeId: string): ShopBuyOutcome {
+  const row = shownRows.find((r) => r.id === upgradeId);
+  if (row === undefined) return { purchase: null, toast: { text: UI_TEXT.toastBuyUnavailable, kind: 'warn' } };
+  const purchase = session.buyShownUpgrade(shownPurchaseTerms(session.data, row));
+  return { purchase, toast: shownPurchaseToast(session.data, purchase) };
 }
 
 /** 귀환 정산 배너 (허브 입장 시 consumePendingReturn 결과) */
@@ -416,6 +475,15 @@ export const HUB_INPUT_GUARD = {
    * 다시 누르는 간격(시각 반응 약 250ms 에 다시 누르는 동작이 더해져 보통 0.5초 안팎)보다는 짧다.
    */
   departQuietMs: 400,
+  /**
+   * 구매 취소 뒤의 조용한 구간 — 상점 구매 입력이 'changed'(조건이 바뀌었거나 구매 거래가 기록하지 못한 진행을 버림)로
+   * 취소되면, 그 뒤 이만큼 지나기 전에 들어온 구매 입력(마우스 값 버튼·키보드 구매 공통, 어느 줄이든)은 버린다.
+   * 버린 입력도 시각을 남기므로(buyInputQuiet 를 쓰는 HubScene.handleBuy) 연타가 이어지는 동안은 계속 버리고, 손을 멈췄다가
+   * 새로 누른 입력만 산다 — 더블클릭·연타의 다음 입력이 사람이 아직 보지 못한 갱신 조건으로 사지 않게.
+   * 400ms: departQuietMs 와 같은 근거 — 연타 간격(약 60~150ms)의 2.5배를 넘고, 바뀐 값을 보고 일부러 다시 누르는 간격
+   * (시각 반응 약 250ms 에 다시 누르는 동작이 더해져 보통 0.5초 안팎)보다는 짧다. 직전 취소가 없는 구매에는 걸지 않는다.
+   */
+  buyChangedQuietMs: 400,
 } as const;
 
 /** idle 에 들어온 뒤 가드 시간이 지났는가 (idle 이 아니면 false). 정확히 guardMs 가 지난 순간부터 true */
@@ -438,6 +506,22 @@ export function departKeyQuiet(
 ): boolean {
   if (lastDepartKeyAtMs === null) return true;
   return nowMs - lastDepartKeyAtMs >= quietMs;
+}
+
+/**
+ * 구매 입력을 지금 받아도 되는가 — 직전 구매 취소('changed') 또는 그 뒤 버린 구매 입력의 시각(lastBuyChangedAtMs)에서
+ * 조용한 구간(HUB_INPUT_GUARD.buyChangedQuietMs)이 지났을 때 true. 기록이 없으면(null — 직전 구매가 취소되지 않았다) true,
+ * 정확히 quietMs 가 지난 순간부터 true.
+ * 씬(HubScene.handleBuy — 마우스·키보드 공통)은 false 면 그 입력을 버리고 기록을 nowMs 로 갱신하며(연타가 이어지면 계속 버린다),
+ * 구매를 판단한 뒤에는 취소면 그 시각을, 아니면 null 을 남긴다.
+ */
+export function buyInputQuiet(
+  lastBuyChangedAtMs: number | null,
+  nowMs: number,
+  quietMs: number = HUB_INPUT_GUARD.buyChangedQuietMs,
+): boolean {
+  if (lastBuyChangedAtMs === null) return true;
+  return nowMs - lastBuyChangedAtMs >= quietMs;
 }
 
 /**

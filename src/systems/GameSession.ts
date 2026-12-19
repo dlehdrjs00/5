@@ -37,9 +37,10 @@ import {
   getUpgradeLevel,
   getUpgradeLevels,
   isReturnOutcome,
+  tryBuyShownUpgrade,
   tryBuyUpgrade,
 } from './Economy';
-import type { BuyResult } from './Economy';
+import type { BuyResult, PurchaseTerms, ShownPurchaseResult } from './Economy';
 import { SaveManager, saveKeyFor } from './SaveManager';
 import type { SaveData, SavedRunResult } from './SaveManager';
 import { buildRunData } from './UpgradeApplier';
@@ -225,8 +226,22 @@ export class GameSession {
     return getUpgradeLevels(this.data, this.save);
   }
 
+  /**
+   * 업그레이드를 최신 조건으로 바로 산다 (Economy.tryBuyUpgrade — 화면에 보인 조건을 받지 않는 내부 구매).
+   * 상점 화면의 구매 입력은 buyShownUpgrade 를 쓴다.
+   */
   buyUpgrade(id: string): BuyResult {
     return tryBuyUpgrade(this.data, this.save, id);
+  }
+
+  /**
+   * 상점 화면에 보인 구매 조건(shown)으로 산다 (HubScene 의 구매 입력 — hubViewModel.buyFromShop).
+   * 같은 저장 거래 안에서 최신 원본을 반영한 조건과 비교해 같으면 buyUpgrade 와 똑같이 산다. 조건이 다르거나, 그 거래의 원본 확인이
+   * 기록하지 못한 이 세션의 진행을 버렸으면 사지 않는다('changed' — 이 구매의 차감·단계 상승은 쓰지 않는다. 같은 거래의 원본 확인 —
+   * 5a·5a' 이어 쓰기, 5b 버림 — 은 transact 규칙대로 일어난다). Economy.tryBuyShownUpgrade — 재시도하지 않는다.
+   */
+  buyShownUpgrade(shown: Readonly<PurchaseTerms>): ShownPurchaseResult {
+    return tryBuyShownUpgrade(this.data, this.save, shown);
   }
 
   /** 현재 업그레이드를 적용한 런 데이터 미리보기 (허브 스탯 표시용, 매번 새 사본) */
