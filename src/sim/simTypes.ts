@@ -37,6 +37,8 @@ export interface InputSnapshot {
   /** 스킬: 직전 sample 이후 새로 눌림 (엣지). 스킬은 엣지 입력으로만 시전 */
   skillPressed: boolean;
   skillHeld: boolean;
+  /** 이번 틱 회피 입력 (누를 때만, 길게 눌러도 반복하지 않음) */
+  dodgePressed: boolean;
   /** 상호작용(E): 직전 sample 이후 새로 눌림 (엣지) */
   interactPressed: boolean;
 }
@@ -48,6 +50,7 @@ export const EMPTY_INPUT: Readonly<InputSnapshot> = Object.freeze({
   attackPressed: false,
   skillPressed: false,
   skillHeld: false,
+  dodgePressed: false,
   interactPressed: false,
 });
 
@@ -105,7 +108,7 @@ export interface SwingState {
   startTick: number;
   /** 배타적 종료 틱: startTick <= tick < endTick 동안 활성 (activeMs) */
   endTick: number;
-  /** 시작 시 고정 (swingTurns = false) */
+  /** 시작 방향. swingTurns=false 면 최초 접촉의 작은 보정(aimAssistDeg) 외에는 고정 */
   dirDeg: number;
   arcDeg: number;
   rangePx: number;
@@ -120,27 +123,29 @@ export interface SwingState {
   hitUids: number[];
 }
 
-export interface DashActiveState {
-  type: 'dash';
-  skillId: string;
+export interface DodgeState {
+  startX: number;
+  startY: number;
   startTick: number;
-  /** 배타적 종료 틱 (duration) */
+  /** 배타적 종료 틱. 무적 시간은 invulnEndTick 으로 별도 판정 */
   endTick: number;
   dirX: number;
   dirY: number;
   dirDeg: number;
-  traveledPx: number;
-  /** skill.range (rules.attacks.skillRange.dash = travelDistance) */
-  maxTravelPx: number;
-  /** 이번 틱 이동 구간 (sweptCircle 판정/탄 제거용) */
-  segFromX: number;
-  segFromY: number;
-  segToX: number;
-  segToY: number;
-  hitRadiusPx: number;
+}
+
+export interface SlashActiveState {
+  type: 'slash';
+  skillId: string;
+  startTick: number;
+  endTick: number;
+  /** 시전 원점과 방향은 참격이 끝날 때까지 고정 */
+  x: number;
+  y: number;
+  dirDeg: number;
+  arcDeg: number;
+  rangePx: number;
   hitUids: number[];
-  /** 벽/거리/시간 종료가 결정됨 — 이번 틱 처리 후 제거 */
-  finished: boolean;
 }
 
 export interface PulseRecord {
@@ -164,7 +169,7 @@ export interface PulseActiveState {
   pulses: PulseRecord[];
 }
 
-export type ActiveSkillState = DashActiveState | PulseActiveState;
+export type ActiveSkillState = SlashActiveState | PulseActiveState;
 
 export interface PlayerState {
   characterId: string;
@@ -185,7 +190,7 @@ export interface PlayerState {
   mp: number;
   maxMp: number;
   alive: boolean;
-  /** tick < invulnEndTick 이면 무적 (피격 무적/스킬 무적 공통) */
+  /** tick < invulnEndTick 이면 무적 (피격·회피·입장 무적 공통) */
   invulnEndTick: number;
   /** 방어막 지연 시계의 원점 틱 (마지막 '수락된' 피격 또는 전투 시작) */
   shieldClockStartTick: number;
@@ -202,6 +207,8 @@ export interface PlayerState {
   skillReadyTick: number;
   lastCastTick: number | null;
   skill: ActiveSkillState | null;
+  dodgeReadyTick: number;
+  dodge: DodgeState | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -354,7 +361,7 @@ export type InteractionPrompt =
 // ---------------------------------------------------------------------------
 
 /** 적 피해 출처. 'debug' 는 디버그 명령(damageBoss) 전용 */
-export type EnemyDamageSource = 'swing' | 'projectile' | 'impact' | 'dash' | 'pulse' | 'debug';
+export type EnemyDamageSource = 'swing' | 'projectile' | 'impact' | 'slash' | 'pulse' | 'debug';
 
 export type SimEvent =
   | { type: 'roomEntered'; roomIndex: number; kind: RoomKind; name: string }
@@ -385,7 +392,7 @@ export type SimEvent =
     }
   | { type: 'enemyKilled'; uid: number; defId: string; isBoss: boolean; x: number; y: number }
   | { type: 'impact'; weaponId: string; x: number; y: number; radiusPx: number; color: string }
-  | { type: 'bulletErased'; x: number; y: number; by: 'swing' | 'dash'; color: string }
+  | { type: 'bulletErased'; x: number; y: number; by: 'swing' | 'slash'; color: string }
   | {
       type: 'skillCast';
       skillId: string;
@@ -396,7 +403,7 @@ export type SimEvent =
       dirDeg: number;
     }
   | { type: 'skillRejected'; skillId: string; reason: 'cooldown' | 'noTarget' | 'insufficientMp' | 'notInCombat' }
-  | { type: 'dashEnded'; x: number; y: number; reason: 'duration' | 'wall' | 'range' | 'canceled' }
+  | { type: 'dodgeStarted'; x: number; y: number; dirDeg: number }
   | { type: 'pulse'; skillId: string; index: number; x: number; y: number; radiusPx: number; targetUid: number; hitCount: number }
   | { type: 'pulseSkipped'; skillId: string; index: number }
   | { type: 'enemyWindup'; uid: number; defId: string; isBoss: boolean; attackKind: string }
@@ -457,6 +464,7 @@ export interface RunSimView {
   getInteraction(): InteractionPrompt | null;
   /** 남은 스킬 쿨타임(ms). 준비되었으면 0 */
   getSkillCooldownRemainingMs(): number;
+  getDodgeCooldownRemainingMs(): number;
   /** 다음 기본 공격이 사용할 무기 id (루팅 무기 + MP 충분 → 루팅, 아니면 기본 무기) */
   getNextAttackWeaponId(): string;
   /** 플레이어 무적 여부 */

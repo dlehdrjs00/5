@@ -13,6 +13,7 @@ import { UIRoot } from '../src/ui/UIRoot';
 import type { TouchControlsState } from '../src/ui/TouchControlsView';
 import type { HudState } from '../src/ui/uiTypes';
 import { HitFeel } from '../src/render/HitFeel';
+import * as portraits from '../src/ui/portraitExpressions';
 import { EMPTY_INPUT, type SimEvent } from '../src/sim/simTypes';
 
 vi.mock('phaser', () => ({
@@ -121,7 +122,7 @@ function setup(display: InputKind = 'touch', foundation = true, character = 'soh
     key: (code: string, repeat = false) => win.dispatchEvent(Object.assign(new Event('keydown'), { code, repeat })),
     setDisplay: (kind: InputKind) => modeListeners.forEach(cb => cb(kind)),
     resize: (width: number) => { layer.layout = layoutFor(width); changes.forEach(cb => cb(layer.layout)); },
-    press: (id: number, button: 'attack' | 'skill' | 'interact') => {
+    press: (id: number, button: 'attack' | 'skill' | 'dodge' | 'interact') => {
       const { cx, cy } = layer.layout[button];
       pointer('pointerdown', id, cx, cy);
     },
@@ -163,6 +164,30 @@ describe('던전 터치 연결과 씬 수명', () => {
     expect(r.steps.mock.calls[0][0]).toMatchObject({ moveX: 1, attackHeld: true, attackPressed: true, skillPressed: true });
     r.tick();
     expect(r.steps.mock.calls[1][0]).toMatchObject({ moveX: 1, attackHeld: true, attackPressed: false, skillPressed: false });
+  });
+
+  it.each(['soha', 'yeonha'])('%s 이동·공격 중 회피는 피격 표정 없이 두 HUD에 같은 쿨타임을 표시한다', character => {
+    const url = vi.spyOn(portraits, 'expressionUrl').mockImplementation((_id, key) => key ?? null);
+    const r = setup('touch', true, character);
+    const x = r.sim.player.x;
+    r.move();
+    r.press(2, 'attack');
+    r.press(3, 'dodge');
+    r.tick();
+    expect(r.sim.player.dodge).not.toBeNull();
+    expect(r.sim.player.x).toBeGreaterThan(x + r.sim.player.speedPxS / 60);
+    expect(latest().held.dodge).toBe(true);
+    expect(latest().held.attack).toBe(true);
+    const hud = mocks.hud.mock.calls.at(-1)![0];
+    expect(hud).toMatchObject({ characterId: character, invulnerable: true, portraitUrl: 'default' });
+    expect(url).toHaveBeenLastCalledWith(character, 'default', null);
+    expect(hud.dodgeCooldownMs).toBeGreaterThan(0);
+    expect(latest().cooldowns.dodgeCooldownMs).toBe(hud.dodgeCooldownMs);
+    r.lift(3);
+    r.tick();
+    expect(latest().held.dodge).toBe(false);
+    expect(latest().cooldowns.dodgeCooldownMs).toBeLessThan(hud.dodgeCooldownMs);
+    expect(r.steps.mock.calls.at(-1)![0].dodgePressed).toBe(false);
   });
 
   it('막타 틱에서는 추가 스텝을 멈추고 44ms 안에 누른 스킬은 다음 스텝에 한 번만 전달한다', () => {

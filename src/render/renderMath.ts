@@ -345,11 +345,11 @@ export interface PlayerFlashState {
 /**
  * 우선순위: 피격 플래시 > 무적 깜박임 > 기본.
  * 플래시 동안은 알파 1 로 고정하고, 깜박임 위상은 플래시가 끝난 시각부터 센다(끝난 직후 첫 칸은 항상 보임).
- * 대시 중에는 잔상이 있으므로 깜박이지 않는다.
+ * 회피 중에는 잔상이 있으므로 깜박이지 않는다.
  */
-export function playerFlashState(timeMs: number, hurtUntilMs: number, invulnerable: boolean, dashing: boolean): PlayerFlashState {
+export function playerFlashState(timeMs: number, hurtUntilMs: number, invulnerable: boolean, dodging: boolean): PlayerFlashState {
   const hurtFlash = timeMs < hurtUntilMs;
-  if (hurtFlash || !invulnerable || dashing) return { hurtFlash, alpha: 1 };
+  if (hurtFlash || !invulnerable || dodging) return { hurtFlash, alpha: 1 };
   const since = timeMs - Math.max(0, hurtUntilMs);
   const dim = Math.floor(since / PLAYER_BLINK.periodMs) % 2 === 1;
   return { hurtFlash, alpha: dim ? PLAYER_BLINK.dimAlpha : 1 };

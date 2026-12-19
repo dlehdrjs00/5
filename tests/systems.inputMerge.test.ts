@@ -21,6 +21,7 @@ const NO_KEYS: KeyInputSample = {
   attackPressed: false,
   skillHeld: false,
   skillPressed: false,
+  dodgePressed: false,
   interactPressed: false,
 };
 const NO_MOUSE: MouseInputSample = { attackHeld: false, attackPressed: false };
@@ -125,6 +126,7 @@ describe('키보드만 있을 때는 이전 sample() 과 같다', () => {
       attackPressed: false,
       skillHeld: false,
       skillPressed: false,
+      dodgePressed: true,
       interactPressed: true,
     });
     expect(mergeInputs(k, NO_MOUSE, EMPTY_TOUCH_SAMPLE)).toEqual({
@@ -134,6 +136,7 @@ describe('키보드만 있을 때는 이전 sample() 과 같다', () => {
       attackPressed: false,
       skillPressed: false,
       skillHeld: false,
+      dodgePressed: true,
       interactPressed: true,
     });
   });
@@ -146,6 +149,7 @@ describe('키보드만 있을 때는 이전 sample() 과 같다', () => {
       attackPressed: false,
       skillPressed: false,
       skillHeld: false,
+      dodgePressed: false,
       interactPressed: false,
     });
   });

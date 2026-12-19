@@ -1,6 +1,6 @@
 /**
  * 연출 이름(vfx) 목록 회귀 테스트 (R4-06).
- *  - 지금 데이터의 weapons[].vfx / characters[].skill.vfx / 대시 스킬 clearVfx 값을 고정하고, 모두 렌더러 목록에 있다
+ *  - 지금 데이터의 weapons[].vfx / characters[].skill.vfx / 참격 스킬 clearVfx 값을 고정하고, 모두 렌더러 목록에 있다
  *  - 오타 하나는 부팅 경고(findUnknownVfxNames) 한 줄로 드러나고, 그림은 기본 연출로 물러난다
  *  - 목록의 이름마다 전용 그림 분기가 있다 (아이콘·투사체는 픽셀로, Phaser 레이어는 원문으로 확인)
  */
@@ -100,11 +100,11 @@ describe('데이터 연출 이름 고정', () => {
     ]);
   });
 
-  it('스킬 vfx / 대시 스킬 clearVfx 값', () => {
+  it('스킬 vfx / 참격 스킬 clearVfx 값', () => {
     expect(
-      data.characters.map((c) => [c.id, c.skill.type, c.skill.vfx, c.skill.type === 'dash' ? c.skill.clearVfx : null]),
+      data.characters.map((c) => [c.id, c.skill.type, c.skill.vfx, c.skill.type === 'slash' ? c.skill.clearVfx : null]),
     ).toEqual([
-      ['soha', 'dash', SkillVfx.cherryPetalTrail, SkillClearVfx.cherryPetalBurst],
+      ['soha', 'slash', SkillVfx.foxFireSlash, SkillClearVfx.cherryPetalBurst],
       ['yeonha', 'targetPulse', SkillVfx.hydrangeaRipple, null],
     ]);
   });
@@ -113,7 +113,7 @@ describe('데이터 연출 이름 고정', () => {
     for (const w of data.weapons) expect(KNOWN_WEAPON_VFX).toContain(w.vfx);
     for (const c of data.characters) {
       expect(KNOWN_SKILL_VFX).toContain(c.skill.vfx);
-      if (c.skill.type === 'dash') expect(KNOWN_SKILL_CLEAR_VFX).toContain(c.skill.clearVfx);
+      if (c.skill.type === 'slash') expect(KNOWN_SKILL_CLEAR_VFX).toContain(c.skill.clearVfx);
     }
     expect(findUnknownVfxNames(data)).toEqual([]);
   });
@@ -139,12 +139,12 @@ describe('모르는 이름 경고 (findUnknownVfxNames)', () => {
     expect(warnings[0]).toContain('characters[1].skill.vfx');
   });
 
-  it('대시 스킬 clearVfx 오타 → 경고 한 줄', () => {
+  it('참격 스킬 clearVfx 오타 → 경고 한 줄', () => {
     const d = cloneData();
-    const index = d.characters.findIndex((c) => c.skill.type === 'dash');
+    const index = d.characters.findIndex((c) => c.skill.type === 'slash');
     expect(index).toBeGreaterThanOrEqual(0);
     const skill = d.characters[index].skill;
-    if (skill.type !== 'dash') return;
+    if (skill.type !== 'slash') return;
     skill.clearVfx = 'cherryPetalBust';
     const warnings = findUnknownVfxNames(d);
     expect(warnings).toHaveLength(1);

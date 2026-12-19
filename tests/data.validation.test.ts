@@ -88,6 +88,83 @@ describe('validateGameData — 규칙(meta.rules)', () => {
   });
 });
 
+describe('validateGameData — 회피·제자리 참격·근접 조준', () => {
+  it('회피는 공용 규칙이고 전투 방마다 쿨타임이 초기화된다', () => {
+    const { dodge, run } = raw.meta.rules;
+    expect(dodge).toEqual({ distancePx: 72, durationMs: 180, invulnerableMs: 160, cooldownMs: 1800 });
+    expect(run.resetEachCombat).toContain('dodgeCooldown');
+    const data = cloneRaw();
+    data.meta.rules.dodge.invulnerableMs = dodge.durationMs;
+    expect(validateGameData(data)).toEqual([]);
+  });
+
+  it.each(['distancePx', 'durationMs', 'invulnerableMs', 'cooldownMs'] as const)('회피의 %s 는 양수여야 한다', (key) => {
+    const data = cloneRaw();
+    data.meta.rules.dodge[key] = 0;
+    expectProblem(validateGameData(data), `meta.rules.dodge.${key}`);
+  });
+
+  it('지속 시간을 넘는 무적과 끝나자마자 다시 쓰는 회피를 거부한다', () => {
+    const data = cloneRaw();
+    const { dodge } = data.meta.rules;
+    dodge.invulnerableMs = dodge.durationMs + 1;
+    dodge.cooldownMs = dodge.durationMs;
+    const problems = validateGameData(data);
+    expectProblem(problems, 'meta.rules.dodge.invulnerableMs', 'durationMs');
+    expectProblem(problems, 'meta.rules.dodge.cooldownMs', 'durationMs');
+  });
+
+  it('ms 값이 달라도 같은 틱에 끝나는 회피와 쿨타임은 거부한다', () => {
+    const data = cloneRaw();
+    data.meta.rules.dodge.cooldownMs = 181;
+    expectProblem(validateGameData(data), 'meta.rules.dodge.cooldownMs', '한 틱');
+    data.meta.rules.dodge.cooldownMs = 184;
+    expect(validateGameData(data)).toEqual([]);
+  });
+
+  it('소하 참격은 이동이나 무적 필드를 받지 않으며 기존 돌진 타입도 거부한다', () => {
+    const data = cloneRaw();
+    const skill = data.characters[0].skill;
+    expect(skill).toMatchObject({
+      id: 'petal_step', type: 'slash', hitShape: 'sector', locksMovement: true,
+      canClearBullets: true, maxHitsPerEnemy: 1,
+    });
+    setField(skill, 'speedPxS', 480);
+    setField(skill, 'invulnerableFromCastMs', 350);
+    const problems = validateGameData(data);
+    expectProblem(problems, 'characters[0:soha].skill.speedPxS', '알 수 없는 키');
+    expectProblem(problems, 'characters[0:soha].skill.invulnerableFromCastMs', '알 수 없는 키');
+    skill.type = 'dash';
+    expectProblem(validateGameData(data), 'characters[0:soha].skill.type', 'slash');
+  });
+
+  it.each([
+    ['range', 0], ['arcDeg', 0], ['arcDeg', 361], ['duration', 0], ['maxHitsPerEnemy', 2],
+  ] as const)('참격의 잘못된 %s 값 %i 을 거부한다', (key, value) => {
+    const data = cloneRaw();
+    setField(data.characters[0].skill, key, value);
+    expectProblem(validateGameData(data), `characters[0:soha].skill.${key}`);
+  });
+
+  it('근접 조준은 우산만 설정하고 0~10도 또는 생략만 허용한다', () => {
+    const data = cloneRaw();
+    expect(data.weapons.filter((weapon) => weapon.aimAssistDeg !== undefined).map((weapon) => weapon.id)).toEqual(['sunshower_parasol']);
+    const parasol = data.weapons[0];
+    for (const deg of [-1, 11]) {
+      setField(parasol, 'aimAssistDeg', deg);
+      expectProblem(validateGameData(data), 'weapons[0:sunshower_parasol].aimAssistDeg');
+    }
+    for (const deg of [0, 10]) {
+      setField(parasol, 'aimAssistDeg', deg);
+      expect(validateGameData(data)).toEqual([]);
+    }
+    removeField(parasol, 'aimAssistDeg');
+    expect(validateGameData(data)).toEqual([]);
+    setField(data.weapons[4], 'aimAssistDeg', 6);
+    expectProblem(validateGameData(data), 'weapons[4:crystal_brush].aimAssistDeg', '알 수 없는 키');
+  });
+});
+
 describe('validateGameData — 캐릭터·무기·적·보스', () => {
   it('캐릭터의 기본 무기는 존재해야 한다', () => {
     const data = cloneRaw();
@@ -749,13 +826,16 @@ describe('validateGameData — defaultKeys', () => {
   const bindings = buildBindings(new DataManager(raw).rules);
   const attackAux = bindings.codes.attack.filter((code) => code !== keys.attack);
   const skillAux = bindings.codes.skill.filter((code) => code !== keys.skill);
+  const dodgeAux = bindings.codes.dodge.filter((code) => code !== keys.dodge);
 
   it('동봉 JSON 의 기본 키는 서로 다르고 다른 동작의 보조 키와 겹치지 않는다', () => {
-    const all = [...keys.move, keys.attack, keys.skill, keys.interact];
+    const all = [...keys.move, keys.attack, keys.skill, keys.dodge, keys.interact];
     expect(new Set(all).size).toBe(all.length);
     expect(attackAux.length).toBeGreaterThan(0);
     expect(skillAux.length).toBeGreaterThan(0);
-    for (const aux of [...attackAux, ...skillAux]) expect(all).not.toContain(aux);
+    expect(keys.dodge).toBe('KeyL');
+    expect(dodgeAux).toContain('KeyC');
+    for (const aux of [...attackAux, ...skillAux, ...dodgeAux]) expect(all).not.toContain(aux);
   });
 
   it('KeyboardEvent.code 형식이 아니면 거부하고, 한 글자 키는 바꿔 쓸 코드를 알려 준다', () => {
@@ -794,9 +874,18 @@ describe('validateGameData — defaultKeys', () => {
     moveUp.meta.rules.defaultKeys.move[0] = skillAux[0];
     expectProblem(validateGameData(moveUp), 'meta.rules.defaultKeys.move[0]', 'skill');
 
+    const dodge = cloneRaw();
+    dodge.meta.rules.defaultKeys.dodge = attackAux[0];
+    expectProblem(validateGameData(dodge), 'meta.rules.defaultKeys.dodge', 'attack');
+
+    const skill = cloneRaw();
+    skill.meta.rules.defaultKeys.skill = dodgeAux[0];
+    expectProblem(validateGameData(skill), 'meta.rules.defaultKeys.skill', 'dodge');
+
     const sameAction = cloneRaw();
     sameAction.meta.rules.defaultKeys.attack = attackAux[0];
     sameAction.meta.rules.defaultKeys.skill = skillAux[0];
+    sameAction.meta.rules.defaultKeys.dodge = dodgeAux[0];
     expect(validateGameData(sameAction)).toEqual([]);
   });
 });

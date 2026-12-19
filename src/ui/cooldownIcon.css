@@ -1,0 +1,84 @@
+/* 12×12 도트 아이콘. PC는 3배, 화면 좌표로 그리는 터치 조작부는 2배다. */
+.ss-cd {
+  --cd-deg: 360deg;
+  --cd-ink: var(--ss-rose);
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  background: conic-gradient(var(--cd-ink) var(--cd-deg), var(--ss-border-dim) 0);
+  box-shadow: 0 0 0 2px var(--ss-dark-ink);
+}
+
+.ss-cd::before,
+.ss-cd__mask,
+.ss-cd__ring {
+  content: '';
+  position: absolute;
+  inset: 3px;
+  border-radius: inherit;
+}
+
+.ss-cd::before {
+  background: radial-gradient(circle at 50% 34%, #273665, #0b1126 85%);
+  box-shadow: inset 0 0 0 1px var(--ss-shadow);
+}
+
+.ss-cd__art {
+  position: relative;
+  width: 36px;
+  height: 36px;
+  image-rendering: pixelated;
+  background-size: 100% 100%;
+  /* 소하 · 여우불 꽃베기 */
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' shape-rendering='crispEdges'%3E%3Cpath fill='%23ed495d' d='M0 11V7h1V5h1v3h1V6h1V5h1V4h2V3h2V2h3v2h-2v1H9v1H8v1H7v1H6v1h2v1H6v1H4v1H1v-1z'/%3E%3Cpath fill='%23ffb65e' d='M1 11v-1h1V9h1V7h1V6h1V5h2V4h2V3h3v1h-2v1H8v1H7v1H6v1H5v1H4v1H3v1zM2 0h1v1h1v1H3v1H2V2H1V1h1zM9 8h1V7h1v1h1v1h-1v1h-1V9H9z'/%3E%3Cpath fill='%23fffce6' d='M1 11h1v-1h1V9h1V8h1V7h1V6h1V5h2V4h2V3h1v1h-1v1H9v1H8v1H7v1H6v1H5v1H4v1H2v1H1zM6 1h1v1H6z'/%3E%3C/svg%3E");
+}
+
+.ss-cd[data-theme='yeonha'] {
+  --cd-ink: #64e5ff;
+}
+
+.ss-cd[data-theme='yeonha'] .ss-cd__art {
+  /* 연하 · 수채화 속 정원 */
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' shape-rendering='crispEdges'%3E%3Cpath fill='%235e9cff' d='M5 0h2v2h1v2h1v3H8v1H4V7H3V4h1V2h1zM1 7h1v2h2v1h4V9h2V7h1v1h1v2h-2v1H8v1H4v-1H2v-1H0V8h1z'/%3E%3Cpath fill='%2364e5ff' d='M5 0h2v2h1v2h1v2H8v1H4V6H3V4h1V2h1zM0 8h2v1h2v1h4V9h2V8h2v1h-1v1H9v1H3v-1H1V9H0zM0 4h1v1H0zM10 1h1v1h1v1h-1v1h-1V3H9V2h1z'/%3E%3Cpath fill='%23efffff' d='M5 2h1v2H5v2H4V4h1zM2 9h1v1H2zM9 9h1v1H9zM10 2h1v1h-1z'/%3E%3C/svg%3E");
+}
+
+.ss-cd[data-action='dodge'] {
+  --cd-ink: #7fefbe;
+}
+
+.ss-cd[data-action='dodge'] .ss-cd__art {
+  /* 공용 회피 · 바람의 궤적 두 줄 */
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' shape-rendering='crispEdges'%3E%3Cpath fill='%233ab994' d='M0 2h3v1h1v1h1v1h1v2H5v1H4v1H3v1H0l4-4zM1 5h1v2H0V6h1zM6 2h2v1h1v1h1v1h1v2h-1v1H9v1H8v1H6l4-4z'/%3E%3Cpath fill='%237fefbe' d='M0 2h3v1h1v1h1v1h1v1H5v1H3V5H2V4H1V3H0zM5 1h3v1h1v1h1v1h1v1h1v2h-1v1h-1v1H9v1H8v1H5l5-5z'/%3E%3Cpath fill='%23eefff0' d='M5 1h2v1h1v1h1v1h1v1h1v2h-1v1H9v1H8v1H7v1H5l5-5zM1 9h1V8h1V7h1v1H3v1H2v1H1z'/%3E%3C/svg%3E");
+}
+
+/* 숫자는 마스크의 밝은 쪽에서도 읽히도록 남색 테두리를 두른다. */
+.ss-cd__mask {
+  background: conic-gradient(transparent var(--cd-deg), rgba(4, 7, 20, 0.76) 0);
+}
+
+.ss-cd__time {
+  position: absolute;
+  font: 700 24px/1 var(--ss-font);
+  color: white;
+  text-shadow: 1px 1px #040714, -1px 1px #040714, 1px -1px #040714, -1px -1px #040714, 0 2px 3px #040714;
+}
+
+.ss-cd[data-state='cooldown'] .ss-cd__art {
+  opacity: 0.48;
+}
+
+.ss-cd__ring {
+  inset: 0;
+  opacity: 0;
+  box-shadow: inset 0 0 0 4px white, 0 0 6px var(--cd-ink);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ss-cd__ring {
+    display: none;
+  }
+}

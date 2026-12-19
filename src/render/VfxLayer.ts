@@ -10,7 +10,9 @@
  * - 화면 플래시: 방 전체 사각형의 알파 감쇠.
  */
 import * as Phaser from 'phaser';
+import type { PlayerState } from '../sim/simTypes';
 import { TextureKeys } from '../systems/textureKeys';
+import { drawFoxFireSlash, type FoxFireSlash } from './foxFireSlash';
 import { DEPTH } from './depth';
 import { RENDER_COLORS, lightenColor } from './colors';
 import { textureOr } from './textures';
@@ -70,6 +72,8 @@ export class VfxLayer {
   private readonly shapeGfx: Phaser.GameObjects.Graphics;
   private readonly glowGfx: Phaser.GameObjects.Graphics;
   private shapes: ShapeFx[] = [];
+  private windColor = 0xffffff;
+  private slash: (FoxFireSlash & { startMs: number }) | null = null;
 
   private readonly sparkEmitter: Phaser.GameObjects.Particles.ParticleEmitter;
   private readonly petalEmitter: Phaser.GameObjects.Particles.ParticleEmitter;
@@ -212,7 +216,7 @@ export class VfxLayer {
     this.burst(this.sparkEmitter, x, y, color, count);
   }
 
-  /** 벚꽃잎 버스트 (탄 제거·대시) */
+  /** 벚꽃잎 버스트 (탄 제거·참격) */
   petals(x: number, y: number, color: number, count: number): void {
     this.burst(this.petalEmitter, x, y, color, count);
   }
@@ -241,9 +245,19 @@ export class VfxLayer {
     }
   }
 
-  /** 대시 꽃잎 자취: 한 지점에서 소량 방출 */
-  trailPetals(x: number, y: number, color: number, count: number): void {
-    this.burst(this.petalEmitter, x, y, color, count);
+  /** 참격은 발동 시점의 원점과 방향을 유지한다. */
+  foxFireSlash(fx: FoxFireSlash): void {
+    this.slash = { ...fx, startMs: this.timeMs };
+    if (!this.reducedMotion) this.petals(fx.x, fx.y, fx.color, 6);
+  }
+
+  /** 회피로 참격을 끊으면 판정이 사라진 영역을 더 그리지 않는다. */
+  dodge(x: number, y: number, color: number): void {
+    this.slash = null;
+    if (this.reducedMotion) return;
+    this.windColor = lightenColor(color, 0.55);
+    this.ring(x, y, 5, 18, this.windColor, 180, { width: 1, additive: true });
+    this.puff(x, y, color, 3);
   }
 
   setAmbientRain(enabled: boolean): void {
@@ -421,10 +435,10 @@ export class VfxLayer {
   // 수명
   // -------------------------------------------------------------------------
 
-  update(dtMs: number): void {
+  update(dtMs: number, player: Readonly<PlayerState>): void {
     if (this.destroyed) return;
     this.timeMs += dtMs;
-    this.drawShapes();
+    this.drawShapes(player);
     this.updateNumbers();
     if (this.flash.visible) {
       const k = (this.timeMs - this.flashStartMs) / this.flashDurationMs;
@@ -440,6 +454,7 @@ export class VfxLayer {
   /** 방 전환 시: 진행 중인 일회성 효과를 모두 지운다 (상시 여우비는 유지) */
   clearTransient(): void {
     if (this.destroyed) return;
+    this.slash = null;
     this.shapes = [];
     this.shapeGfx.clear();
     this.glowGfx.clear();
@@ -511,11 +526,37 @@ export class VfxLayer {
     });
   }
 
-  private drawShapes(): void {
+  /** 실제 이동 거리를 사용해 벽에 막힌 상태에서는 바람이 벽 너머로 뻗지 않게 한다. */
+  private drawWind(player: Readonly<PlayerState>): void {
+    const d = player.dodge;
+    if (!d || this.reducedMotion) return;
+    const dx = player.x - d.startX, dy = player.y - d.startY;
+    const length = Math.hypot(dx, dy);
+    if (length < 12) return;
+    const nx = -dy / length, ny = dx / length;
+    const g = this.glowGfx;
+    g.fillStyle(this.windColor, 0.72);
+    for (const side of [-1, 1]) {
+      const x = player.x + nx * side * 6, y = player.y + ny * side * 6;
+      const width = side * 2;
+      const stretch = side > 0 ? 0.72 : 1;
+      g.fillTriangle(x, y, x + nx * width, y + ny * width, x - dx * stretch, y - dy * stretch);
+    }
+  }
+
+  private drawShapes(player: Readonly<PlayerState>): void {
     const normal = this.shapeGfx;
     const glow = this.glowGfx;
     normal.clear();
     glow.clear();
+    this.drawWind(player);
+    if (this.slash !== null) {
+      // 히트스톱 중에도 불꽃은 흐르지만 실제 판정이 남아 있는 동안 호의 윤곽은 남긴다.
+      const elapsed = this.timeMs - this.slash.startMs;
+      const age = player.skill?.type === 'slash' ? Math.min(elapsed, this.slash.duration * 0.86) : elapsed;
+      if (age >= this.slash.duration) this.slash = null;
+      else drawFoxFireSlash(normal, glow, this.slash, age, this.reducedMotion);
+    }
     if (this.shapes.length === 0) return;
     const alive: ShapeFx[] = [];
     for (const s of this.shapes) {

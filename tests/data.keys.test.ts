@@ -22,8 +22,8 @@ const KEYS_PATH = 'meta.rules.defaultKeys';
 const rules: Rules = new DataManager(raw).rules;
 
 /** defaultKeys 의 칸: move = [위, 왼쪽, 아래, 오른쪽] */
-type KeySlot = 'move[0]' | 'move[1]' | 'move[2]' | 'move[3]' | 'attack' | 'skill' | 'interact';
-const KEY_SLOTS: readonly KeySlot[] = ['move[0]', 'move[1]', 'move[2]', 'move[3]', 'attack', 'skill', 'interact'];
+type KeySlot = 'move[0]' | 'move[1]' | 'move[2]' | 'move[3]' | 'attack' | 'skill' | 'dodge' | 'interact';
+const KEY_SLOTS: readonly KeySlot[] = ['move[0]', 'move[1]', 'move[2]', 'move[3]', 'attack', 'skill', 'dodge', 'interact'];
 
 function withKey(keys: DefaultKeys, slot: KeySlot, code: string): DefaultKeys {
   const move: DefaultKeys['move'] = [...keys.move];
@@ -56,7 +56,7 @@ function dataWithKey(slot: KeySlot, code: string): RawData {
 }
 
 function keyOf(keys: DefaultKeys, slot: KeySlot): string {
-  return [...keys.move, keys.attack, keys.skill, keys.interact][KEY_SLOTS.indexOf(slot)];
+  return [...keys.move, keys.attack, keys.skill, keys.dodge, keys.interact][KEY_SLOTS.indexOf(slot)];
 }
 
 function problemsAt(problems: readonly string[], path: string): string[] {
@@ -147,7 +147,7 @@ describe('defaultKeys — 허브 보조 키 가림 (hubKeys.findHubKeyGaps)', ()
     expect(problemsAt(problems, `${KEYS_PATH}.${slot}`)[0]).toContain(`이 키는 ${becomes} 키가 되어 상점 열기 키가 하나도 남지 않습니다`);
   });
 
-  it.each(['move[0]', 'move[2]', 'skill'] as const)('%s = Q 는 통과한다 (닫힌 서랍 배치에 쓰이지 않거나, 열린 서랍에서는 Esc 가 닫기로 남는다)', (slot) => {
+  it.each(['move[0]', 'move[2]', 'skill', 'dodge'] as const)('%s = Q 는 통과한다 (닫힌 서랍 배치에 쓰이지 않거나, 열린 서랍에서는 Esc 가 닫기로 남는다)', (slot) => {
     expect(validateGameData(dataWithKey(slot, SHOP_OPEN_KEY))).toEqual([]);
   });
 

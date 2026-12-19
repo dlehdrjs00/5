@@ -8,7 +8,7 @@
  *   2. PRE: 상호작용 → 플레이어 이동 → 일반 적 AI → 보스 AI → 투사체 이동
  *      (상호작용으로 방이 바뀌면 이번 step 은 즉시 종료)
  *   3. meta.rules.tickOrder 를 배열 순서대로 이름 디스패치
- *   4. POST: 종료된 투사체/swing/스킬 제거, 텔레그래프 재구성, tick++
+ *   4. POST: 종료된 투사체/swing/스킬/회피 제거, 텔레그래프 재구성, tick++
  */
 import { Rng } from '../core/Rng';
 import type { TickPhase } from '../types/gameData';
@@ -20,7 +20,6 @@ import { updateEnemies } from './enemyAI';
 import {
   buildDefTables,
   buildRuleFlags,
-  emit,
   pushEnemyDamage,
   requireWeapon,
   type PlayerInternal,
@@ -104,6 +103,8 @@ function createSimState(opts: RunSimulationOptions): SimState {
     skillReadyTick: 0,
     lastCastTick: null,
     skill: null,
+    dodgeReadyTick: 0,
+    dodge: null,
   };
 
   const firstPlan = plan.rooms[0];
@@ -214,17 +215,8 @@ function runPost(s: SimState): void {
   compactProjectiles(s);
   const p = s.player;
   if (p.swing !== null && s.tick + 1 >= p.swing.endTick) p.swing = null;
-  const sk = p.skill;
-  if (sk !== null) {
-    if (sk.type === 'dash') {
-      if (sk.finished) {
-        emit(s, { type: 'dashEnded', x: p.x, y: p.y, reason: sk.endReason });
-        p.skill = null;
-      }
-    } else if (s.tick + 1 >= sk.endTick) {
-      p.skill = null;
-    }
-  }
+  if (p.skill !== null && s.tick + 1 >= p.skill.endTick) p.skill = null;
+  if (p.dodge !== null && s.tick + 1 >= p.dodge.endTick) p.dodge = null;
   rebuildTelegraphs(s);
   s.tick += 1;
 }
@@ -295,6 +287,10 @@ export class RunSimulation implements RunSimView {
 
   getSkillCooldownRemainingMs(): number {
     return Math.max(0, ticksToMs(this.s.player.skillReadyTick - this.s.tick, this.s.hz));
+  }
+
+  getDodgeCooldownRemainingMs(): number {
+    return Math.max(0, ticksToMs(this.s.player.dodgeReadyTick - this.s.tick, this.s.hz));
   }
 
   getNextAttackWeaponId(): string {

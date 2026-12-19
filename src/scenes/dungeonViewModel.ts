@@ -74,6 +74,8 @@ export interface DungeonViewContext {
   readonly skillColor: string;
   readonly skillCooldownTotalMs: number;
   readonly skillKeyLabel: string;
+  readonly dodgeCooldownTotalMs: number;
+  readonly dodgeKeyLabel: string;
   readonly interactKeyLabel: string;
   readonly keyHints: string;
   readonly dungeonName: string;
@@ -113,6 +115,7 @@ export function buildKeyHints(rules: Rules): string {
     move: moveLabels.join(compact ? '' : UI_TEXT.keyAltJoin),
     attack: describeKeys(bindings.codes.attack, bindings.mouseAttack ? [UI_TEXT.keyMouse] : []),
     skill: describeKeys(bindings.codes.skill),
+    dodge: describeKeys(bindings.codes.dodge),
     interact: describeKeys(bindings.codes.interact),
   });
 }
@@ -149,6 +152,8 @@ export function createDungeonViewContext(view: RunSimView, assets: DungeonViewAs
     skillColor: character.skill.vfxColor,
     skillCooldownTotalMs: character.skill.cooldown,
     skillKeyLabel: keyLabel(rules.defaultKeys.skill),
+    dodgeCooldownTotalMs: rules.dodge.cooldownMs,
+    dodgeKeyLabel: keyLabel(rules.defaultKeys.dodge),
     interactKeyLabel: keyLabel(rules.defaultKeys.interact),
     keyHints: buildKeyHints(rules),
     dungeonName: data.dungeon.name,
@@ -298,6 +303,7 @@ export function buildHudState(view: RunSimView, ctx: DungeonViewContext, opts: H
   const plan = view.plan;
   const boss = buildBossInfo(view, ctx) ?? (opts.defeatedBoss ? { ...opts.defeatedBoss, hp: 0 } : null);
   return {
+    characterId: ctx.characterId,
     characterName: ctx.characterName,
     characterColor: ctx.characterColor,
     portraitUrl: ctx.portraitUrl,
@@ -315,6 +321,9 @@ export function buildHudState(view: RunSimView, ctx: DungeonViewContext, opts: H
     skillCooldownMs: view.getSkillCooldownRemainingMs(),
     skillCooldownTotalMs: ctx.skillCooldownTotalMs,
     skillActive: p.skill !== null,
+    dodgeKeyLabel: ctx.dodgeKeyLabel,
+    dodgeCooldownMs: view.getDodgeCooldownRemainingMs(),
+    dodgeCooldownTotalMs: ctx.dodgeCooldownTotalMs,
     dungeonName: ctx.dungeonName,
     roomName: view.room.plan.name,
     roomIndex: view.roomIndex,

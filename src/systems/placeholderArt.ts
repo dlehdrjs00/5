@@ -1295,7 +1295,7 @@ const PORTRAIT_H = 128;
 type PortraitMotif = 'petal' | 'ripple' | 'none';
 
 const SKILL_MOTIF: ReadonlyMap<string, PortraitMotif> = new Map<string, PortraitMotif>([
-  [SkillVfx.cherryPetalTrail, 'petal'],
+  [SkillVfx.foxFireSlash, 'petal'],
   [SkillVfx.hydrangeaRipple, 'ripple'],
 ]);
 

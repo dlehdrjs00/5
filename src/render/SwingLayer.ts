@@ -1,7 +1,7 @@
 /**
  * 근접 휘두르기(sector) 레이어 — player.swing 을 Graphics 부채꼴로 그린다.
  *
- * - 원점(x, y)·방향(dirDeg, 시작 시 고정)·호(arcDeg)·사거리(rangePx)·색(weapon color)은 SwingState 그대로.
+ * - 원점(x, y)·방향(dirDeg, 첫 접촉 보정 포함)·호(arcDeg)·사거리(rangePx)·색(weapon color)은 SwingState 그대로.
  * - 활성 시간(startTick ≤ tick < endTick) 동안 칼끝 빛이 호를 따라 쓸고 지나가며 옅어진다.
  * - 활성 시간이 아주 짧은 무기(100ms)도 보이도록 끝난 뒤 잠깐(잔상) 페이드한다.
  * - 무기 vfx 이름으로 모양 변형: crossingFans(양쪽에서 교차), jadeRing(360° 회전 고리),
@@ -132,6 +132,7 @@ export class SwingLayer {
     // swingFollowsPosition: 원점은 매 틱 플레이어 중심
     rec.x = swing.x;
     rec.y = swing.y;
+    rec.dirDeg = swing.dirDeg;
     const total = Math.max(1, swing.endTick - swing.startTick);
     rec.progress = Math.min(1, Math.max(0, (tick - swing.startTick) / total));
   }

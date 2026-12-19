@@ -7,7 +7,7 @@
  * - beginFrame(dt): 연출 시계를 갱신하고 히트스톱을 제외한 누산 시간을 반환한다.
  * - render(view, dt): 매 프레임 상태 동기화 (uid 기반 스프라이트 풀).
  * - handleEvents(events, view): 일회성 VFX (데미지 숫자·파티클·플래시·카메라 흔들림).
- *   대시 스킬이 적탄을 지우면(bulletErased, by 'dash') skill.clearVfx 이름(SkillClearVfx)으로 연출을 고른다.
+ *   참격 스킬이 적탄을 지우면(bulletErased, by 'slash') skill.clearVfx 이름(SkillClearVfx)으로 연출을 고른다.
  * - 상호작용 키 힌트는 플레이어 스프라이트와 겹치지 않는 자리(문틀 바깥 양옆 → 머리 위, 아이템 위 → 옆 → 머리 위)
  *   가운데 고르고 방 안전 영역 안으로 들인다. 고른 자리는 자리 이름(HintSlot)으로 기억해 비어 있는 동안 유지한다
  *   (renderMath.chooseHintAnchor).
@@ -210,7 +210,7 @@ export class DungeonRenderer {
     this.entities.render(view, t, dt);
     this.swings.render(view, t);
     this.projectiles.render(view);
-    this.vfx.update(dt);
+    this.vfx.update(dt, view.player);
     this.updateHint(view, t);
   }
 
@@ -273,19 +273,19 @@ export class DungeonRenderer {
           this.vfx.droplets(ev.x, ev.y, lightenColor(hexToNumber(ev.color), 0.35), 8);
           break;
         case 'bulletErased':
-          if (ev.by === 'dash') this.onSkillClearedBullet(ev, view);
+          if (ev.by === 'slash') this.onSkillClearedBullet(ev, view);
           else this.playBulletErased(ev.x, ev.y, hexToNumber(ev.color));
           break;
         case 'skillCast':
-          this.onSkillCast(ev);
+          this.onSkillCast(ev, view);
           break;
-        case 'dashEnded':
-          if (ev.reason !== 'canceled') {
-            const character = this.characterOf(view);
-            const c = character !== undefined ? hexToNumber(character.skill.vfxColor) : RENDER_COLORS.white;
-            this.vfx.petals(ev.x, ev.y, c, 6);
-          }
+        case 'dodgeStarted': {
+          this.swings.clear();
+          const skill = this.characterOf(view)?.skill;
+          this.vfx.dodge(ev.x, ev.y, skill ? hexToNumber(skill.vfxColor) : RENDER_COLORS.white);
+          this.audio.play('dodge');
           break;
+        }
         case 'pulse':
           this.onPulse(ev);
           break;
@@ -423,7 +423,7 @@ export class DungeonRenderer {
       angle = this.projectiles.incomingAngle('enemy', x, y, radius) ?? 90;
     } else if (ev.type === 'enemyDamaged') {
       if (ev.source === 'swing') angle = p.swing?.dirDeg;
-      if (ev.source === 'dash' && p.skill?.type === 'dash') angle = p.skill.dirDeg;
+      if (ev.source === 'slash' && p.skill?.type === 'slash') angle = p.skill.dirDeg;
       if (ev.source === 'projectile') angle = this.projectiles.incomingAngle('player', x, y, radius);
     }
     const rad = angle !== undefined ? angle * Math.PI / 180 :
@@ -450,7 +450,7 @@ export class DungeonRenderer {
   }
 
   private onEnemyDamaged(ev: Extract<SimEvent, { type: 'enemyDamaged' }>, view: RunSimView, stackIndex: number): void {
-    const skillSource = ev.source === 'dash' || ev.source === 'pulse';
+    const skillSource = ev.source === 'slash' || ev.source === 'pulse';
     const character = this.characterOf(view);
     let color: number = RENDER_COLORS.white;
     if (skillSource && character !== undefined) color = lightenColor(hexToNumber(character.skill.vfxColor), 0.35);
@@ -484,13 +484,13 @@ export class DungeonRenderer {
   }
 
   /**
-   * 대시 스킬이 지운 적탄: 현재 캐릭터 skill.clearVfx 이름으로 연출을 고른다.
+   * 참격 스킬이 지운 적탄: 현재 캐릭터 skill.clearVfx 이름으로 연출을 고른다.
    * 알 수 없는 이름은 기본 연출(부팅 때 AssetLoader 가 경고).
    */
   private onSkillClearedBullet(ev: Extract<SimEvent, { type: 'bulletErased' }>, view: RunSimView): void {
     const skill = this.characterOf(view)?.skill;
     const color = hexToNumber(ev.color);
-    const clearVfx = skill !== undefined && skill.type === 'dash' ? skill.clearVfx : '';
+    const clearVfx = skill !== undefined && skill.type === 'slash' ? skill.clearVfx : '';
     switch (clearVfx) {
       case SkillClearVfx.cherryPetalBurst:
         // 벚꽃잎 다발: 꽃잎을 더 많이 흩고 연한 꽃빛 고리가 퍼진다
@@ -504,11 +504,15 @@ export class DungeonRenderer {
     }
   }
 
-  private onSkillCast(ev: Extract<SimEvent, { type: 'skillCast' }>): void {
+  private onSkillCast(ev: Extract<SimEvent, { type: 'skillCast' }>, view: RunSimView): void {
     const c = this.skillColor.get(ev.skillId) ?? RENDER_COLORS.white;
-    if (ev.skillType === 'dash') {
-      this.vfx.petals(ev.x, ev.y, c, 10);
-      this.vfx.ring(ev.x, ev.y, 4, 22, lightenColor(c, 0.3), 260, { width: 2, additive: true });
+    if (ev.skillType === 'slash') {
+      const skill = this.characterOf(view)?.skill;
+      if (skill?.type === 'slash') {
+        if (skill.cancelActiveSwing) this.swings.clear();
+        this.vfx.foxFireSlash({ x: ev.x, y: ev.y, dirDeg: ev.dirDeg, color: c,
+          range: skill.range, arcDeg: skill.arcDeg, duration: skill.duration });
+      }
       return;
     }
     // targetPulse: 시전자 주위로 물빛이 번진다

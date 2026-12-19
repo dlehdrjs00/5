@@ -19,7 +19,7 @@ const next = (): number => {
 };
 
 function pressedOf(s: TouchSample): string {
-  return [s.attackPressed ? 'A' : '', s.skillPressed ? 'S' : '', s.interactPressed ? 'I' : ''].join('');
+  return [s.attackPressed ? 'A' : '', s.skillPressed ? 'S' : '', s.dodgePressed ? 'D' : '', s.interactPressed ? 'I' : ''].join('');
 }
 
 function heldOf(s: TouchSample): string {
@@ -120,6 +120,7 @@ describe('역할 고정', () => {
       attackPressed: false,
       skillHeld: false,
       skillPressed: false,
+      dodgePressed: false,
       interactPressed: false,
     });
     expect(t.has(9)).toBe(true);

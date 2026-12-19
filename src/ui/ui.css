@@ -1496,7 +1496,9 @@
   right: 8px;
   top: calc(var(--world-y, 72px) + var(--world-h, 576px) + 8px);
   height: calc(var(--ui-h, 720px) - var(--world-y, 72px) - var(--world-h, 576px) - 16px);
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(max-content, 1fr) minmax(0, max-content) minmax(0, 1fr);
+  gap: 16px;
   align-items: center;
   padding: 0 18px;
 }
@@ -1799,105 +1801,42 @@
   word-break: keep-all;
 }
 
-/* 우 패널: 스킬 */
-.ss-hud__section--skill {
+/* 우 패널: 스킬과 회피 */
+.ss-hud__section--abilities {
   margin-top: auto;
+  display: grid;
+  gap: 8px;
 }
 
-.ss-skill {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
+.ss-ability {
+  display: grid;
+  justify-items: center;
   gap: 8px;
-  padding: 8px 6px 10px;
+  padding: 7px 8px;
   background: rgba(255, 255, 255, 0.04);
   box-shadow: inset 0 0 0 2px var(--ss-well-line);
 }
 
-.ss-skill__head {
+.ss-ability__head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   width: 100%;
-  padding: 0 2px;
 }
 
-.ss-skill__head .ss-label {
+.ss-ability__head .ss-label {
   margin: 0;
   color: var(--ss-muted);
 }
 
-.ss-skill__key {
-  margin: 0;
-}
-
-.ss-skill__ring {
-  --cd-deg: 360deg;
-  position: relative;
-  width: 68px;
-  height: 68px;
-  border-radius: 50%;
-  background: conic-gradient(var(--accent) 0deg var(--cd-deg), #1b2550 var(--cd-deg) 360deg);
-  box-shadow:
-    0 0 0 2px var(--ss-dark-ink),
-    0 0 0 4px var(--ss-well-line);
-}
-
-.ss-skill__core {
-  position: absolute;
-  inset: 7px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: 50%;
-  background: radial-gradient(circle at 50% 35%, #1a2552 0%, #0a1028 70%);
-  box-shadow: 0 0 0 2px var(--ss-dark-ink);
-}
-
-.ss-skill__time {
-  font-size: 24px;
-  line-height: 24px;
-  font-weight: 700;
-  color: var(--ss-ink);
-}
-
-/* 준비 완료: 가운데 반짝임 (발동 중에는 쿨타임이 이미 흐르므로 숫자만 보이고, 링 맥동·상태 문구로 표시한다) */
-.ss-skill[data-state='ready'] .ss-skill__core::before {
-  content: '';
-  width: 14px;
-  height: 14px;
-  background: var(--accent);
-  transform: rotate(45deg);
-  box-shadow:
-    0 0 0 2px var(--ss-dark-ink),
-    0 0 0 4px color-mix(in srgb, var(--accent) 45%, transparent);
-}
-
-.ss-skill[data-state='ready'] .ss-skill__ring {
-  animation: ss-ready-glow 1600ms steps(8, end) infinite;
-}
-
-.ss-skill[data-state='active'] .ss-skill__ring {
-  animation: ss-active-pulse 360ms steps(3, end) infinite;
-}
-
-.ss-skill__name {
+.ss-ability__status {
   text-align: center;
-  font-weight: 700;
-  color: var(--accent);
+  color: var(--ss-ink);
   word-break: keep-all;
 }
 
-.ss-skill__status {
+.ss-cd[data-state='cooldown'] + .ss-ability__status {
   color: var(--ss-muted);
-}
-
-.ss-skill[data-state='ready'] .ss-skill__status {
-  color: var(--ss-good);
-}
-
-.ss-skill[data-state='active'] .ss-skill__status {
-  color: var(--ss-gold);
 }
 
 /* 상단 바 */
@@ -2194,17 +2133,13 @@
 
 /* 하단 바 */
 .ss-hud__hints {
-  color: var(--ss-dim);
+  color: var(--ss-muted);
   white-space: nowrap;
 }
 
 .ss-hud__prompt {
-  position: absolute;
-  left: 50%;
-  top: 50%;
   max-width: 560px;
   padding: 4px 18px 6px;
-  transform: translate(-50%, -50%);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2684,32 +2619,6 @@
   }
 }
 
-@keyframes ss-ready-glow {
-  0%,
-  100% {
-    box-shadow:
-      0 0 0 2px var(--ss-dark-ink),
-      0 0 0 4px var(--ss-well-line);
-  }
-  50% {
-    box-shadow:
-      0 0 0 2px var(--ss-dark-ink),
-      0 0 0 4px var(--accent);
-  }
-}
-
-@keyframes ss-active-pulse {
-  0% {
-    transform: scale(1);
-  }
-  50% {
-    transform: scale(1.06);
-  }
-  100% {
-    transform: scale(1);
-  }
-}
-
 @keyframes ss-pip-pulse {
   0%,
   100% {
@@ -2723,11 +2632,11 @@
 @keyframes ss-prompt-in {
   from {
     opacity: 0;
-    transform: translate(-50%, -30%);
+    transform: translateY(20%);
   }
   to {
     opacity: 1;
-    transform: translate(-50%, -50%);
+    transform: translateY(0);
   }
 }
 
@@ -2835,7 +2744,6 @@
 @media (prefers-reduced-motion: reduce) {
   .ss-result__weather,
   .ss-hub.is-depart-ready .ss-hub__depart-btn,
-  .ss-skill[data-state='ready'] .ss-skill__ring,
   .ss-pip[data-status='current'] i,
   .ss-dialogue.is-active:not(.is-typing) .ss-dialogue__next {
     animation: none;

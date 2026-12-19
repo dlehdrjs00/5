@@ -2,7 +2,7 @@
  * 엔티티 레이어 — 플레이어·마스코트·일반 적·보스 스프라이트를 uid 기준 풀로 동기화한다.
  *
  * 플레이어: SD 시트(idle/walk 애니), facingDeg 의 cos < 0 이면 flipX, 무적이면 깜박임, 그림자,
- *          피격 시 붉은 플래시, 대시 중 잔상(skill vfxColor). 사망 시 회색으로 쓰러짐.
+ *          피격 시 붉은 플래시, 회피 중 잔상(skill vfxColor). 사망 시 회색으로 쓰러짐.
  *          우선순위 = 피격 플래시 > 무적 깜박임 > 기본 (플래시 중엔 알파 1, renderMath.playerFlashState).
  * 마스코트: cosmeticOnly 팔로워 (MascotFollower) — 방 안전 영역 안으로 들인다.
  * 적:      적 시트 애니, 피격 이벤트 기반 플래시·압축·반동, windup 떨림, 피해 입은 적은 HP 바.
@@ -32,10 +32,10 @@ const DEATH_END_MS = 180;
 const PLAYER_HURT_FLASH_MS = 120;
 /** 등장 페이드(ms) */
 const SPAWN_FADE_MS = 280;
-/** 대시 잔상 간격/수명(ms) */
-const AFTERIMAGE_INTERVAL_MS = 26;
-const AFTERIMAGE_LIFE_MS = 220;
-const AFTERIMAGE_POOL_MAX = 18;
+/** 회피 잔상 간격/수명(ms) */
+const AFTERIMAGE_INTERVAL_MS = 75;
+const AFTERIMAGE_LIFE_MS = 155;
+const AFTERIMAGE_POOL_MAX = 2;
 /** windup 떨림 주기(ms) */
 const SHAKE_PERIOD_MS = 50;
 /** 좌우 반전 판단 임계값 (cos) */
@@ -147,10 +147,7 @@ export class EntityLayer {
     for (const v of this.combatants.values()) this.destroyCombatant(v);
     this.combatants.clear();
     this.clearDeaths();
-    for (const a of this.afterimages) {
-      a.active = false;
-      a.sprite.setVisible(false);
-    }
+    this.clearAfterimages();
     this.hpGfx.clear();
     const p = view.player;
     const pv = this.ensurePlayer(view);
@@ -176,6 +173,7 @@ export class EntityLayer {
       this.applyReaction(v, 0);
     }
     this.clearDeaths();
+    this.clearAfterimages();
     if (this.player !== null) {
       this.player.hurtUntilMs = 0;
       if (this.player.sprite.tintFill) this.player.sprite.clearTint();
@@ -307,7 +305,7 @@ export class EntityLayer {
     sprite.setPosition(p.x, p.y);
     faceSd(sprite, pv.facingLeft, pv.bodyAxis);
     sprite.setDepth(entityDepth(p.y));
-    const dashing = p.skill !== null && p.skill.type === 'dash';
+    const dodging = p.dodge != null;
     const pulsing = p.skill !== null && p.skill.type === 'targetPulse';
 
     if (!p.alive) {
@@ -323,14 +321,15 @@ export class EntityLayer {
       return;
     }
     sprite.setAngle(0);
-    playLoop(sprite, p.moving || dashing ? pv.walkKey : pv.idleKey, pv.textureKey);
-    setAnimSpeed(sprite, dashing ? 2 : 1);
+    const walking = dodging || (p.moving && p.skill?.type !== 'slash');
+    playLoop(sprite, walking ? pv.walkKey : pv.idleKey, pv.textureKey);
+    setAnimSpeed(sprite, dodging ? 2 : 1);
 
     // 피격 플래시 > 무적 깜박임 > 기본 (플래시 중에는 깜박임 알파를 적용하지 않는다)
     const invulnerable = view.isPlayerInvulnerable();
     const flash = this.reducedMotion
-      ? { hurtFlash: false, alpha: invulnerable && !dashing ? 0.75 : 1 }
-      : playerFlashState(timeMs, pv.hurtUntilMs, invulnerable, dashing);
+      ? { hurtFlash: false, alpha: invulnerable && !dodging ? 0.75 : 1 }
+      : playerFlashState(timeMs, pv.hurtUntilMs, invulnerable, dodging);
     if (flash.hurtFlash) sprite.setTintFill(RENDER_COLORS.playerHurt);
     else sprite.clearTint();
     sprite.setAlpha(flash.alpha);
@@ -353,15 +352,22 @@ export class EntityLayer {
       pv.aura.setVisible(false);
     }
 
-    // 대시 잔상 + 꽃잎 자취
-    if (dashing && timeMs - this.lastAfterimageMs >= AFTERIMAGE_INTERVAL_MS) {
+    // 두 장만 재사용하고 동작 줄이기에서는 자취를 남기지 않는다.
+    if (dodging && !this.reducedMotion && timeMs - this.lastAfterimageMs >= AFTERIMAGE_INTERVAL_MS) {
       this.lastAfterimageMs = timeMs;
       this.spawnAfterimage(pv, timeMs);
-      this.vfx.trailPetals(p.x, p.y, pv.skillColor, 2);
     }
 
     this.mascot?.setAlpha(1);
     this.mascot?.update(dtMs, timeMs, p.x, p.y, pv.facingLeft, sprite.depth);
+  }
+
+  private clearAfterimages(): void {
+    this.lastAfterimageMs = -Infinity;
+    for (const a of this.afterimages) {
+      a.active = false;
+      a.sprite.setVisible(false);
+    }
   }
 
   private spawnAfterimage(pv: PlayerVisual, timeMs: number): void {
@@ -383,7 +389,7 @@ export class EntityLayer {
     s.setPosition(src.x, src.y);
     s.setFlipX(src.flipX);
     s.setTintFill(pv.skillColor);
-    s.setDepth(src.depth - 0.002);
+    s.setDepth(DEPTH.ambient + 1);
     s.setAlpha(0.55);
     s.setVisible(true);
     slot.startMs = timeMs;

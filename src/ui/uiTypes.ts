@@ -136,6 +136,7 @@ export interface HudBossInfo {
 }
 
 export interface HudState {
+  characterId: string;
   characterName: string;
   characterColor: string;
   portraitUrl: string | null;
@@ -153,6 +154,9 @@ export interface HudState {
   skillCooldownMs: number;
   skillCooldownTotalMs: number;
   skillActive: boolean;
+  dodgeKeyLabel: string;
+  dodgeCooldownMs: number;
+  dodgeCooldownTotalMs: number;
   dungeonName: string;
   roomName: string;
   /** 현재 방 인덱스 (0 기반, RunSimView.roomIndex 와 같음) */

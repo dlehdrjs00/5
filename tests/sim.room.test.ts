@@ -43,7 +43,7 @@ function withoutCancels(...keys: ClearCancelKey[]): GameData {
   return data;
 }
 
-/** 1번(일반) 방 전투: 로스터를 비우고, 무기 사거리·대시 탐색 범위 밖 구석에 정리를 미루는 정지 적 하나만 둔다 */
+/** 1번(일반) 방 전투: 로스터를 비우고, 무기 사거리·참격 범위 밖 구석에 정리를 미루는 정지 적 하나만 둔다 */
 function holdSim(characterId: string, data: GameData = freshData()): RunSimulation {
   const sim = new RunSimulation({ data, characterId, seed: 2 });
   sim.step(makeInput());
@@ -188,25 +188,19 @@ describe('clearRoomCancels — 정리 틱에 데이터(run.clearRoomCancels)에 
     }
   });
 
-  it('skills: 진행 중인 대시를 canceled 로 끝낸다 (키를 뺀 사본에서는 대시가 이어진다)', () => {
+  it('skills: 진행 중인 참격을 끝낸다 (키를 뺀 사본에서는 참격이 이어진다)', () => {
     for (const [data, canceled] of [
       [freshData(), true],
       [withoutCancels('skills'), false],
     ] as const) {
       const sim = holdSim('soha', data);
       sim.step(makeInput({ skillPressed: true }));
-      expect(sim.player.skill?.type).toBe('dash');
+      expect(sim.player.skill?.type).toBe('slash');
       sim.queueDebug({ type: 'killAllEnemies' });
       const ev = sim.step(makeInput());
       expect(types(ev)).toContain('roomCleared');
-      const ended = ev.filter((e) => e.type === 'dashEnded');
-      if (canceled) {
-        expect(ended).toMatchObject([{ type: 'dashEnded', reason: 'canceled' }]);
-        expect(sim.player.skill).toBeNull();
-      } else {
-        expect(ended).toHaveLength(0);
-        expect(sim.player.skill?.type).toBe('dash');
-      }
+      if (canceled) expect(sim.player.skill).toBeNull();
+      else expect(sim.player.skill?.type).toBe('slash');
     }
   });
 

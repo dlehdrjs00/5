@@ -101,6 +101,7 @@ export interface Rules {
   initialFacingDeg: number;
   defaultKeys: DefaultKeys;
   moveNormalized: boolean;
+  dodge: DodgeRules;
   aim: AimRules;
   attacks: AttackRules;
   damage: DamageRules;
@@ -112,7 +113,16 @@ export interface DefaultKeys {
   move: [string, string, string, string];
   attack: string;
   skill: string;
+  dodge: string;
   interact: string;
+}
+
+export interface DodgeRules {
+  distancePx: number;
+  durationMs: number;
+  invulnerableMs: number;
+  /** 회피를 시작한 시점부터 센다. */
+  cooldownMs: number;
 }
 
 export type AimPriorityKey = 'edgeDistance' | 'spawnIndex';
@@ -141,7 +151,7 @@ export interface EdgeDistanceRule {
 
 export type ProjectileEndCause = 'wall' | 'range' | 'targetCap';
 
-/** 근접 휘두르기/대시가 지울 수 있는 적 공격 종류 */
+/** 평타가 지울 수 있는 적탄 종류. 참격은 부채꼴 안의 적탄을 종류와 무관하게 지운다. */
 export type ClearableAttackKind = 'line' | 'fan' | 'radial';
 
 export interface AttackRules {
@@ -165,7 +175,7 @@ export interface AttackRules {
 
 /** 스킬 type 별 range 필드의 의미 */
 export interface SkillRangeRule {
-  dash: 'travelDistance';
+  slash: 'sectorRadius';
   targetPulse: 'targetSearchRadius';
 }
 
@@ -192,6 +202,7 @@ export type ResourceKey = 'hp' | 'shield' | 'mp';
 export type CombatResetKey =
   | 'attackCooldown'
   | 'skillCooldown'
+  | 'dodgeCooldown'
   | 'facing'
   | 'invulnerability'
   | 'shieldDelayClock';
@@ -332,7 +343,7 @@ export interface CharacterStats {
   critRate: number;
 }
 
-export type SkillType = 'dash' | 'targetPulse';
+export type SkillType = 'slash' | 'targetPulse';
 
 interface SkillBase {
   id: string;
@@ -341,7 +352,7 @@ interface SkillBase {
   cooldown: number;
   duration: number;
   damage: number;
-  /** type 별 의미: rules.attacks.skillRange 참조 (dash=이동거리, targetPulse=대상 탐색 반경) */
+  /** type 별 의미: rules.attacks.skillRange 참조 (slash=부채꼴 반경, targetPulse=대상 탐색 반경) */
   range: number;
   vfxColor: HexColor;
   mpCost: number;
@@ -352,19 +363,12 @@ interface SkillBase {
   description: string;
 }
 
-export type DashAimSource = 'move' | 'nearest' | 'facing';
-
-export interface DashSkillDef extends SkillBase {
-  type: 'dash';
-  targetRangePx: number;
-  invulnerableFromCastMs: number;
-  aimOrder: DashAimSource[];
-  speedPxS: number;
-  stopAt: 'wallOrDuration';
-  hitRadiusPx: number;
+export interface SlashSkillDef extends SkillBase {
+  type: 'slash';
+  arcDeg: number;
   maxHitsPerEnemy: number;
   cancelActiveSwing: boolean;
-  hitShape: 'sweptCircle';
+  hitShape: 'sector';
   clearVfx: string;
 }
 
@@ -380,7 +384,7 @@ export interface TargetPulseSkillDef extends SkillBase {
   hitShape: 'targetCenteredCircle';
 }
 
-export type SkillDef = DashSkillDef | TargetPulseSkillDef;
+export type SkillDef = SlashSkillDef | TargetPulseSkillDef;
 
 export interface MascotDef {
   id: string;
@@ -428,6 +432,8 @@ export interface MeleeWeaponDef extends WeaponBase {
   category: 'melee';
   kind: 'sector';
   arcDeg: number;
+  /** 첫 접촉 전, 최초 조준각에서 허용하는 최대 보정각. 생략 시 보정 없음. */
+  aimAssistDeg?: number;
   activeMs: number;
   maxContactsPerEnemyPerSwing: number;
 }

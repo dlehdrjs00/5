@@ -30,6 +30,7 @@
  */
 import raw from '../data/sunshower_mvp.json';
 import { FLOOR_ITEM_SPREAD_PX, floorItemSlotPx } from '../sim/lootSlots';
+import { msToTicksCeil } from '../sim/time';
 import { DIALOGUE_CATEGORIES } from '../types/gameData';
 import type {
   AimPriorityKey,
@@ -50,14 +51,13 @@ import type {
   CombatResetKey,
   CurrencyDef,
   DamageRules,
-  DashAimSource,
-  DashSkillDef,
   DefaultKeys,
   DialogueCondition,
   DialogueEntry,
   DialogueLine,
   DialoguePolicy,
   Dialogues,
+  DodgeRules,
   DungeonDef,
   DungeonOrderToken,
   Economy,
@@ -97,6 +97,7 @@ import type {
   ShotDef,
   SkillDef,
   SkillRangeRule,
+  SlashSkillDef,
   TargetPulseSkillDef,
   TickPhase,
   UpgradeDef,
@@ -612,6 +613,7 @@ const RESOURCE_KEYS: Readonly<Record<ResourceKey, true>> = { hp: true, shield: t
 const COMBAT_RESET_KEYS: Readonly<Record<CombatResetKey, true>> = {
   attackCooldown: true,
   skillCooldown: true,
+  dodgeCooldown: true,
   facing: true,
   invulnerability: true,
   shieldDelayClock: true,
@@ -625,7 +627,6 @@ const CLEAR_CANCEL_KEYS: Readonly<Record<ClearCancelKey, true>> = {
 };
 const RETURN_OUTCOMES: Readonly<Record<ReturnOutcome, true>> = { clear: true, defeat: true };
 const CHARACTER_ROLES: Readonly<Record<CharacterRole, true>> = { melee: true, ranged: true };
-const DASH_AIM_SOURCES: Readonly<Record<DashAimSource, true>> = { move: true, nearest: true, facing: true };
 const RARITIES: Readonly<Record<Rarity, true>> = { common: true, rare: true, epic: true };
 const PROJECTILE_ATTACK_KINDS: Readonly<Record<ProjectileAttackDef['kind'], true>> = { line: true, fan: true };
 const DUNGEON_ORDER_TOKENS: Readonly<Record<DungeonOrderToken, true>> = {
@@ -678,13 +679,14 @@ const DEFAULT_KEY_PATHS: Readonly<Record<InputAction, string>> = {
   right: 'move[3]',
   attack: 'attack',
   skill: 'skill',
+  dodge: 'dodge',
   interact: 'interact',
 };
 
 /** defaultKeys 를 입력 동작별 기본 키로 펼친다 */
 function defaultKeyByAction(keys: DefaultKeys): Record<InputAction, string> {
   const [up, left, down, right] = keys.move;
-  return { up, left, down, right, attack: keys.attack, skill: keys.skill, interact: keys.interact };
+  return { up, left, down, right, attack: keys.attack, skill: keys.skill, dodge: keys.dodge, interact: keys.interact };
 }
 
 const defaultKeysSchema = obj<DefaultKeys>(
@@ -692,6 +694,7 @@ const defaultKeysSchema = obj<DefaultKeys>(
     move: tuple<DefaultKeys['move']>([keyCode(), keyCode(), keyCode(), keyCode()]),
     attack: keyCode(),
     skill: keyCode(),
+    dodge: keyCode(),
     interact: keyCode(),
   },
   {
@@ -717,7 +720,7 @@ const defaultKeysSchema = obj<DefaultKeys>(
 );
 
 /**
- * defaultKeys 가 InputManager 의 보조 키(Space = 공격, ShiftLeft/ShiftRight = 스킬)와 겹치는지 검사한다.
+ * defaultKeys 가 InputManager 의 보조 키(Space = 공격, ShiftLeft/ShiftRight = 스킬, KeyC = 회피)와 겹치는지 검사한다.
  * 보조 키는 buildBindings 가 기본 키 뒤에 덧붙이므로, 다른 동작의 기본 키로 쓰면 한 번 누를 때 두 동작이 함께 일어난다.
  * 같은 동작의 기본 키로 쓰는 것은 허용한다 (예: attack = "Space").
  */
@@ -828,6 +831,13 @@ function checkTickOrderFlags(rules: Rules, path: string, out: string[]): void {
   }
 }
 
+const dodgeSchema = obj<DodgeRules>({
+  distancePx: positive(),
+  durationMs: positive(),
+  invulnerableMs: positive(),
+  cooldownMs: positive(),
+});
+
 const edgeDistanceSchema = obj<EdgeDistanceRule>({
   from: lit('attackerCenter'),
   to: lit('targetCenter'),
@@ -860,7 +870,7 @@ const attacksSchema = obj<AttackRules>({
   contactDamage: nonNegative(),
   allowBodyOverlap: fixedBool(true, '몸체끼리 밀어내는 충돌은 구현되지 않아 플레이어와 적은 겹칠 수 있다'),
   weaponTiming: lit('intervalMs'),
-  skillRange: obj<SkillRangeRule>({ dash: lit('travelDistance'), targetPulse: lit('targetSearchRadius') }),
+  skillRange: obj<SkillRangeRule>({ slash: lit('sectorRadius'), targetPulse: lit('targetSearchRadius') }),
   meleeRepeat: lit('oncePerTargetPerSwing'),
   areaTest: lit('circleOverlap'),
   canClearAttackKinds: list(oneOf<ClearableAttackKind>(CLEARABLE_ATTACK_KINDS), { uniqueValues: true }),
@@ -923,6 +933,7 @@ const rulesSchema = obj<Rules>(
     initialFacingDeg: anyNumber(),
     defaultKeys: defaultKeysSchema,
     moveNormalized: bool(),
+    dodge: dodgeSchema,
     aim: aimSchema,
     attacks: attacksSchema,
     damage: damageSchema,
@@ -933,6 +944,14 @@ const rulesSchema = obj<Rules>(
       const [width, height] = rules.roomSizePx;
       if (rules.playerRadiusPx * 2 > Math.min(width, height)) {
         report(out, joinPath(path, 'playerRadiusPx'), `플레이어 지름이 방 크기(${width}×${height})보다 큽니다 (받은 값: ${rules.playerRadiusPx})`);
+      }
+      const { dodge, tickHz } = rules;
+      if (dodge.invulnerableMs > dodge.durationMs) {
+        report(out, joinPath(path, 'dodge.invulnerableMs'), '무적 시간은 회피 지속 시간(durationMs) 이하여야 합니다');
+      }
+      // 60Hz에서 180ms와 181ms는 둘 다 11틱이다. 틱 올림 뒤에도 재사용 전 틈을 남긴다.
+      if (msToTicksCeil(dodge.cooldownMs, tickHz) <= msToTicksCeil(dodge.durationMs, tickHz)) {
+        report(out, joinPath(path, 'dodge.cooldownMs'), '쿨타임은 회피 지속 시간(durationMs)보다 한 틱 이상 길어야 합니다');
       }
       checkTickOrderFlags(rules, path, out);
       checkAuxKeyConflicts(rules, path, out);
@@ -1056,7 +1075,7 @@ const statsSchema = obj<CharacterStats>({
   critRate: fixedNum(0, '치명타는 구현되지 않았다 (meta.rules.damage.critEnabled 도 false 고정)'),
 });
 
-/** SkillBase 공통 필드 (dash / targetPulse 변형에 펼쳐 넣는다) */
+/** SkillBase 공통 필드 (slash / targetPulse 변형에 펼쳐 넣는다) */
 function skillBaseShape() {
   return {
     id: idText(),
@@ -1075,25 +1094,22 @@ function skillBaseShape() {
   };
 }
 
-const dashSkillSchema = obj<DashSkillDef>({
+const slashSkillSchema = obj<SlashSkillDef>({
   ...skillBaseShape(),
-  type: lit('dash'),
-  targetRangePx: nonNegative(),
-  invulnerableFromCastMs: nonNegative(),
-  aimOrder: list(oneOf<DashAimSource>(DASH_AIM_SOURCES), { min: 1, uniqueValues: true }),
-  speedPxS: positive(),
-  stopAt: lit('wallOrDuration'),
-  hitRadiusPx: nonNegative(),
-  maxHitsPerEnemy: nonNegativeInt(),
+  type: lit('slash'),
+  duration: positive(),
+  range: positive(),
+  arcDeg: num({ gt: 0, max: 360 }),
+  maxHitsPerEnemy: fixedNum(1, '참격 한 번에 각 적을 한 번씩만 맞힌다'),
   cancelActiveSwing: bool(),
-  hitShape: lit('sweptCircle'),
+  hitShape: lit('sector'),
   clearVfx: text(),
 });
 
 const pulseSkillSchema = obj<TargetPulseSkillDef>(
   {
     ...skillBaseShape(),
-    canClearBullets: fixedBool(false, '탄 제거는 근접 부채꼴 휘두르기와 dash 스킬만 구현되어 있다'),
+    canClearBullets: fixedBool(false, '탄 제거는 근접 부채꼴 휘두르기와 참격 스킬만 구현되어 있다'),
     type: lit('targetPulse'),
     requiresTargetOnCast: bool(),
     pulseTimesMs: list(nonNegative(), { min: 1, refine: nonDecreasing }),
@@ -1119,7 +1135,7 @@ const pulseSkillSchema = obj<TargetPulseSkillDef>(
   },
 );
 
-const skillSchema = tagged<SkillDef, 'type'>('type', { dash: dashSkillSchema, targetPulse: pulseSkillSchema });
+const skillSchema = tagged<SkillDef, 'type'>('type', { slash: slashSkillSchema, targetPulse: pulseSkillSchema });
 
 /** 마스코트 고정 값 네 개(cosmeticOnly/hasCollision/targetable/canAttack)의 공통 이유 */
 const MASCOT_COSMETIC_REASON = '마스코트는 캐릭터를 따라다니는 장식(cosmeticOnly)만 구현되어 있다';
@@ -1185,6 +1201,7 @@ const meleeWeaponSchema = obj<MeleeWeaponDef>({
   category: lit('melee'),
   kind: lit('sector', 'category "melee" 무기는 kind 가 "sector" 여야 합니다'),
   arcDeg: num({ gt: 0, max: 360 }),
+  aimAssistDeg: optional(num({ min: 0, max: 10 })),
   activeMs: positive(),
   maxContactsPerEnemyPerSwing: positiveInt(),
 });
@@ -1192,7 +1209,7 @@ const meleeWeaponSchema = obj<MeleeWeaponDef>({
 const rangedWeaponSchema = obj<RangedWeaponDef>(
   {
     ...weaponBaseShape(),
-    canClearBullets: fixedBool(false, '탄 제거는 근접 부채꼴 휘두르기와 dash 스킬만 구현되어 있다'),
+    canClearBullets: fixedBool(false, '탄 제거는 근접 부채꼴 휘두르기와 참격 스킬만 구현되어 있다'),
     category: lit('ranged'),
     kind: lit('projectile', 'category "ranged" 무기는 kind 가 "projectile" 이어야 합니다'),
     shots: list(obj<ShotDef>({ angleDeg: anyNumber(), lateralPx: anyNumber() }), { min: 1 }),

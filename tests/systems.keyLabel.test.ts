@@ -35,8 +35,15 @@ const KEYS_PATH = 'meta.rules.defaultKeys';
 const rules: Rules = new DataManager(raw).rules;
 
 /** defaultKeys 의 칸: move = [위, 왼쪽, 아래, 오른쪽] */
-type KeySlot = 'move[0]' | 'move[1]' | 'move[2]' | 'move[3]' | 'attack' | 'skill' | 'interact';
-const KEY_SLOTS: readonly KeySlot[] = ['move[0]', 'move[1]', 'move[2]', 'move[3]', 'attack', 'skill', 'interact'];
+type KeySlot = 'move[0]' | 'move[1]' | 'move[2]' | 'move[3]' | 'attack' | 'skill' | 'dodge' | 'interact';
+const KEY_SLOTS: readonly KeySlot[] = ['move[0]', 'move[1]', 'move[2]', 'move[3]', 'attack', 'skill', 'dodge', 'interact'];
+const BUNDLED_KEYS = [
+  ...rules.defaultKeys.move,
+  rules.defaultKeys.attack,
+  rules.defaultKeys.skill,
+  rules.defaultKeys.dodge,
+  rules.defaultKeys.interact,
+];
 
 function withKey(keys: DefaultKeys, slot: KeySlot, code: string): DefaultKeys {
   const move: DefaultKeys['move'] = [...keys.move];
@@ -154,10 +161,7 @@ describe('defaultKeys 로 쓸 수 있는 키 찾기 (validateGameData 로 판정
   it('후보에 중복이 없고, 동봉 JSON 의 기본 키와 허브·입력 보조 키를 모두 담고 있다', () => {
     expect(new Set(CANDIDATE_CODES).size).toBe(CANDIDATE_CODES.length);
     const known = [
-      ...rules.defaultKeys.move,
-      rules.defaultKeys.attack,
-      rules.defaultKeys.skill,
-      rules.defaultKeys.interact,
+      ...BUNDLED_KEYS,
       ...Object.values(HUB_AUX_KEYS).flat(),
       ...Object.values(buildBindings(rules).codes).flat(),
     ];
@@ -165,7 +169,7 @@ describe('defaultKeys 로 쓸 수 있는 키 찾기 (validateGameData 로 판정
   });
 
   it('동봉 JSON 의 기본 키는 모두 허용 키이고, 허용 목록 밖의 후보(Escape·Tab·F1 등)는 걸러진다', () => {
-    for (const code of [...rules.defaultKeys.move, rules.defaultKeys.attack, rules.defaultKeys.skill, rules.defaultKeys.interact]) {
+    for (const code of BUNDLED_KEYS) {
       expect(ALLOWED_CODES, code).toContain(code);
     }
     expect(ALLOWED_CODES.length).toBeGreaterThan(KEY_SLOTS.length);
@@ -181,9 +185,8 @@ describe('defaultKeys 로 쓸 수 있는 키 찾기 (validateGameData 로 판정
       expect(hasFormatProblem('skill', code), code).toBe(true);
     }
     // 동봉 JSON 그대로인 조합(그 칸의 원래 키)도 칸마다 들어 있다
-    const bundled = [...rules.defaultKeys.move, rules.defaultKeys.attack, rules.defaultKeys.skill, rules.defaultKeys.interact];
     KEY_SLOTS.forEach((slot, index) => {
-      expect(VALID_VARIANTS.some((variant) => variant.slot === slot && variant.code === bundled[index]), slot).toBe(true);
+      expect(VALID_VARIANTS.some((variant) => variant.slot === slot && variant.code === BUNDLED_KEYS[index]), slot).toBe(true);
     });
   });
 });
@@ -423,6 +426,7 @@ describe('던전 키 표시 — 같은 라벨로 보이는 키는 모두 그 동
         move: variantRules.defaultKeys.move.map(keyLabel).join(''),
         attack: describeKeys(bindings.codes.attack, [UI_TEXT.keyMouse]),
         skill: describeKeys(bindings.codes.skill),
+        dodge: describeKeys(bindings.codes.dodge),
         interact: label,
       }),
     );

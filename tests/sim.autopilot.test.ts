@@ -122,6 +122,24 @@ function runAutopilot(data: GameData, characterId: string, seed: number): Autopi
   };
 }
 
+describe('2.1-A 시드 4242 회피 포함 기준선', () => {
+  it.each([
+    ['soha', true, 3241], ['yeonha', true, 2660],
+    ['soha', false, 3241], ['yeonha', false, 2660],
+  ] as const)('%s 무적 %s 에서 %i틱에 28개를 들고 귀환한다', (characterId, on, ticks) => {
+    const sim = new RunSimulation({ data: freshData(), characterId, seed: 4242 });
+    if (on) sim.queueDebug({ type: 'setGodMode', on: true });
+    let dodges = 0;
+    while (!sim.outcome && sim.tick < TICK_LIMIT) {
+      for (const event of sim.step(autopilotInput(sim))) {
+        if (event.type === 'dodgeStarted') dodges++;
+      }
+    }
+    expect(dodges).toBeGreaterThan(0);
+    expect([sim.outcome, sim.tick, sim.shardsEarned]).toEqual(['clear', ticks, 28]);
+  });
+});
+
 /** 두 캐릭터 × 여러 시드 */
 function runAll(make: () => GameData): AutopilotRun[] {
   return CHARACTER_IDS.flatMap((characterId) => SEEDS.map((seed) => runAutopilot(make(), characterId, seed)));

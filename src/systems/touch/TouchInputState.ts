@@ -2,13 +2,13 @@
  * 터치 포인터 상태 — 순수 로직(DOM·Phaser 없음, node 테스트가 그대로 싣는다).
  *
  * 규칙
- * - 역할 고정: 손가락이 닿은 순간(down)의 역할(stick|attack|skill|interact|없음)을 그 손가락이 떨어질 때까지 바꾸지 않는다.
+ * - 역할 고정: 손가락이 닿은 순간(down)의 역할(stick|attack|skill|dodge|interact|없음)을 그 손가락이 떨어질 때까지 바꾸지 않는다.
  *   다른 버튼 위로 흘러가거나 영역 밖으로 나가도 추가 발동·역할 변경이 없다.
  * - 스틱은 한 번에 손가락 하나만. 이미 스틱 손가락이 있으면 새 손가락은 역할이 없다(떨어질 때까지 계속 없음).
  *   버튼은 손가락마다 독립이다(두 손가락이 같은 버튼을 누르면 누름 두 번, 홀드는 하나라도 남아 있는 동안).
  * - 홀드: 그 역할을 가진 활성 손가락이 하나라도 있으면 held.
  * - 누름 래치: 역할별로 "아직 소비되지 않은 누름을 가진 손가락 id 집합"을 둔다. sample() 이 집합을 비우며 소비한다.
- *   짧은 탭(다운·업이 sample 사이에 끝남)도 다음 sample 에서 pressed + held 한 번이 된다.
+ *   짧은 탭(다운·업이 sample 사이에 끝남)도 다음 sample 에서 pressed 한 번이 된다. 공격·스킬은 held 에도 한 번 반영한다.
  * - 정상 해제(up): 홀드만 푼다. 미소비 누름은 남긴다(짧은 탭 보장).
  *   비정상 해제(cancel — pointercancel, 잃어버린 포인터 캡처): 그 손가락의 미소비 누름까지 버린다.
  * - 이미 떨어진 손가락에 대한 up·cancel 은 아무 일도 하지 않는다(pointerup 뒤에 오는 lostpointercapture 등).
@@ -21,7 +21,7 @@ import { stickMove, stickStart, stickVector, type StickState } from './stick';
 export type TouchRole = TouchZone;
 
 /** 누름(엣지)을 래치하는 역할 */
-export type TouchPressRole = 'attack' | 'skill' | 'interact';
+export type TouchPressRole = Exclude<TouchRole, 'stick'>;
 
 export interface TouchSample {
   moveX: number;
@@ -33,6 +33,7 @@ export interface TouchSample {
   attackPressed: boolean;
   skillHeld: boolean;
   skillPressed: boolean;
+  dodgePressed: boolean;
   interactPressed: boolean;
 }
 
@@ -45,10 +46,11 @@ export const EMPTY_TOUCH_SAMPLE: Readonly<TouchSample> = Object.freeze({
   attackPressed: false,
   skillHeld: false,
   skillPressed: false,
+  dodgePressed: false,
   interactPressed: false,
 });
 
-const PRESS_ROLES: readonly TouchPressRole[] = ['attack', 'skill', 'interact'];
+const PRESS_ROLES: readonly TouchPressRole[] = ['attack', 'skill', 'dodge', 'interact'];
 
 export class TouchInputState {
   /** 활성 손가락 id → 역할(null = 역할 없음) */
@@ -60,6 +62,7 @@ export class TouchInputState {
   private readonly pending: Record<TouchPressRole, Set<number>> = {
     attack: new Set<number>(),
     skill: new Set<number>(),
+    dodge: new Set<number>(),
     interact: new Set<number>(),
   };
 
@@ -134,6 +137,7 @@ export class TouchInputState {
       attackPressed,
       skillHeld: this.isHeld('skill') || skillPressed,
       skillPressed,
+      dodgePressed: this.pending.dodge.size > 0,
       interactPressed,
     };
     for (const role of PRESS_ROLES) this.pending[role].clear();

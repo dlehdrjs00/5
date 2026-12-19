@@ -75,13 +75,19 @@ const TIMBRE = {
       [2480, 2420, 12, 46, 0.34, 7], [3400, 3310, 21, 29, 0.14, 18]],
     noise: [['lp', 2450, 360, 72, 56, 2.6, 12]],
   },
-  // 소하 돌진. 바람을 가르는 상승음과 불꽃이 끊어지는 짧은 잡음
+  // 여우불 꽃베기. 무거운 중심 타격을 두고 칼날을 따라 바람이 넓게 퍼진 뒤 불씨가 두 번 튄다.
   petal_step: {
-    ms: 158, gap: 55, peak: 0.25,
-    punch: [340, 95, 21, 27, 30, 1.16, 2],
-    tones: [[560, 1510, 29, 33, 0.48], [1520, 510, 21, 29, 0.48, 36]],
-    noise: [['hp', 3800, 1200, 45, 18, 0.62], ['bp', 3040, 1780, 9, 4, 1.3, 28],
-      ['hp', 2300, 4800, 6, 3, 0.61, 53], ['bp', 3000, 1500, 7, 4, 1, 75]],
+    ms: 174, gap: 55, peak: 0.25,
+    punch: [340, 95, 21, 30, 32, 1.2, 2],
+    tones: [[1250, 430, 28, 33, 0.54], [730, 1840, 27, 34, 0.34, 27]],
+    noise: [['bp', 3390, 690, 64, 31, 1.16], ['bp', 1120, 3700, 41, 29, 0.85, 20],
+      ['hp', 2550, 4800, 7, 3, 0.51, 58], ['bp', 2970, 1530, 9, 6, 1.12, 86]],
+  },
+  // 공용 회피는 충격음 없이 가볍게 스쳐 가는 바람. 타격음과 같은 믹서·음성 상한을 공유한다.
+  dodge: {
+    ms: 136, gap: 80, peak: 0.115,
+    tones: [[310, 670, 25, 21, 0.11]],
+    noise: [['bp', 620, 2040, 43, 43, 1], ['bp', 2270, 610, 63, 35, 0.64, 33]],
   },
   // 연하 파문. 낮은 파동 위에 두 번 맺히는 물방울
   watercolor_garden: {
@@ -224,7 +230,7 @@ export class HitSourceTracker {
       id = focus.shieldLost > 0 && focus.hpLost === 0 ? 'shield' : 'hurt';
     } else if (focus?.type === 'enemyDamaged') {
       switch (focus.source) {
-        case 'dash': id = 'petal_step'; break;
+        case 'slash': id = 'petal_step'; break;
         case 'pulse': id = 'watercolor_garden'; break;
         case 'impact': id = events.find(e => e.type === 'impact')?.weaponId; break;
         case 'swing':
@@ -327,7 +333,7 @@ export class HitAudio {
     }
   }
 
-  play(kind: HitSound, profileId?: string): void {
+  play(kind: HitSound | 'dodge', profileId?: string): void {
     if (this.destroyed || (typeof document !== 'undefined' && document.hidden)) return;
     const manager = this.sound;
     if (manager?.context !== this.context) this.prepare();

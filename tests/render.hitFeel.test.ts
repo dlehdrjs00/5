@@ -10,7 +10,7 @@ const damaged = {
 
 describe('화면 타격 시계', () => {
   it('스킬은 실제 적중으로 구분하고 HP 0은 이어지는 처치 이벤트만 강조한다', () => {
-    expect(kindOfHit({ ...damaged, source: 'dash' })).toBe('skill');
+    expect(kindOfHit({ ...damaged, source: 'slash' })).toBe('skill');
     expect(kindOfHit({ ...damaged, source: 'pulse' })).toBe('skill');
     expect(kindOfHit({ ...damaged, source: 'swing' })).toBe('normal');
     expect(kindOfHit({ ...damaged, source: 'projectile', hpAfter: 0 })).toBeNull();

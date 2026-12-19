@@ -2,14 +2,14 @@
  * 플레이어: 이동(PRE b) · 스킬(skill 단계) · 기본 공격(basic 단계).
  * 명세: IMPLEMENTATION_SPEC §2.4 ~ §2.7
  */
-import type { DashSkillDef, SkillDef, TargetPulseSkillDef, WeaponDef } from '../types/gameData';
+import type { SkillDef, SlashSkillDef, TargetPulseSkillDef, WeaponDef } from '../types/gameData';
 import {
   angleDegOf,
+  angleDiffDeg,
   circleIntersectsSector,
   clampCircleToRoom,
   dist,
   normalizeDeg,
-  pointSegmentDistance,
 } from './geometry';
 import {
   countOf,
@@ -20,12 +20,11 @@ import {
   requireWeapon,
   resourcesFrozen,
   SIM_EPS,
-  type DashInternal,
   type PulseInternal,
   type SimState,
 } from './internalTypes';
 import { resolvePlayerProjectileHits, spawnPlayerShots } from './projectiles';
-import type { Combatant, InputSnapshot, SwingState } from './simTypes';
+import type { Combatant, InputSnapshot, SlashActiveState, SwingState } from './simTypes';
 import { aimAt, aimFromVector, facingDir, findTarget, type AimDir } from './targeting';
 import { hasReached, msToTicksCeil } from './time';
 
@@ -54,11 +53,46 @@ export function updateMoveIntent(s: SimState, input: InputSnapshot): void {
   p.moveDirY = my;
 }
 
-/** PRE b: 위치 += dir × speed / tickHz → 클램프. 활성 스킬이 locksMovement 면 생략 */
+/** 회피 입력은 스킬·평타보다 먼저 소비한다. 이미 발사한 탄/예약된 파문은 유지한다. */
+function startDodge(s: SimState): void {
+  const p = s.player;
+  const rule = s.rules.dodge;
+  const dir = aimFromVector(p.moveDirX, p.moveDirY) ?? facingDir(s);
+  p.dodge = {
+    startX: p.x,
+    startY: p.y,
+    startTick: s.tick,
+    endTick: s.tick + Math.max(1, msToTicksCeil(rule.durationMs, s.hz)),
+    dirX: dir.x,
+    dirY: dir.y,
+    dirDeg: dir.deg,
+  };
+  p.dodgeReadyTick = s.tick + msToTicksCeil(rule.cooldownMs, s.hz);
+  p.invulnEndTick = Math.max(p.invulnEndTick, s.tick + msToTicksCeil(rule.invulnerableMs, s.hz));
+  p.facingDeg = dir.deg;
+  p.swing = null;
+  if (p.skill?.type === 'slash') p.skill = null;
+  emit(s, { type: 'dodgeStarted', x: p.x, y: p.y, dirDeg: dir.deg });
+}
+
+/** PRE b: 회피 또는 일반 이동 중 하나만 진행한다. 고정 참격은 시전 첫 틱부터 정지한다. */
 export function movePlayer(s: SimState): void {
   const p = s.player;
-  if (!p.alive || !p.moving) return;
-  if (p.skill !== null && s.character.skill.locksMovement) return;
+  if (!p.alive) return;
+  if (s.input.dodgePressed && p.dodge === null && s.tick >= p.dodgeReadyTick) startDodge(s);
+  const d = p.dodge;
+  if (d !== null) {
+    // 올림한 틱 수로 전체 거리를 나눠 마지막 틱까지 정확히 이동, 벽에서는 막힌 축만 제한.
+    const travel = s.rules.dodge.distancePx * (s.tick + 1 - d.startTick) / (d.endTick - d.startTick);
+    const c = clampCircleToRoom(d.startX + d.dirX * travel, d.startY + d.dirY * travel, p.radius, s.roomW, s.roomH);
+    p.x = c.x;
+    p.y = c.y;
+    return;
+  }
+  if (!p.moving) return;
+  const def = s.character.skill;
+  const startingSlash = s.input.skillPressed && def.type === 'slash' && castBlock(s, def) === null;
+  if (def.locksMovement && (p.skill !== null || startingSlash)) return;
   const stepPx = p.speedPxS / s.hz;
   const c = clampCircleToRoom(p.x + p.moveDirX * stepPx, p.y + p.moveDirY * stepPx, p.radius, s.roomW, s.roomH);
   p.x = c.x;
@@ -110,17 +144,21 @@ export function skillPhase(s: SimState): void {
   const p = s.player;
   if (!p.alive) return;
   const def = s.character.skill;
-  if (s.input.skillPressed) tryCast(s, def);
+  if (s.input.skillPressed && p.dodge === null) tryCast(s, def);
   advanceSkill(s, def);
+}
+
+/** PRE 에서 제자리 참격이 실제 시전될지 확인할 때도 같은 조건을 쓴다. */
+function castBlock(s: SimState, def: SkillDef): 'cooldown' | 'insufficientMp' | null {
+  const p = s.player;
+  if (s.tick < p.skillReadyTick) return 'cooldown';
+  if (p.mp < def.mpCost) return 'insufficientMp';
+  return p.skill !== null ? 'cooldown' : null;
 }
 
 function tryCast(s: SimState, def: SkillDef): void {
   const p = s.player;
-  let reason: 'cooldown' | 'insufficientMp' | 'noTarget' | null = null;
-  if (s.tick < p.skillReadyTick) reason = 'cooldown';
-  else if (p.mp < def.mpCost) reason = 'insufficientMp';
-  else if (p.skill !== null) reason = 'cooldown';
-
+  let reason: 'cooldown' | 'insufficientMp' | 'noTarget' | null = castBlock(s, def);
   let castTarget: Combatant | null = null;
   if (reason === null && def.type === 'targetPulse') {
     // skillRange.targetPulse = targetSearchRadius → range 는 대상 탐색 반경
@@ -135,60 +173,34 @@ function tryCast(s: SimState, def: SkillDef): void {
   if (!resourcesFrozen(s)) p.mp = Math.max(0, p.mp - def.mpCost); // 전투 밖에서는 자원 동결
   p.skillReadyTick = s.tick + msToTicksCeil(def.cooldown, s.hz); // skillCooldownOrigin: cast
   p.lastCastTick = s.tick;
-  if (def.type === 'dash') castDash(s, def);
+  if (def.type === 'slash') castSlash(s, def);
   else castPulse(s, def, castTarget);
 }
 
-/** 대시 방향: aimOrder 순서 (move → nearest → facing) */
-function dashDirection(s: SimState, def: DashSkillDef): AimDir {
+/** 기본 근접 조준과 같은 우선순위: 범위 내 적 → 이동 입력 → 마지막 시선. */
+function castSlash(s: SimState, def: SlashSkillDef): void {
   const p = s.player;
-  for (const src of def.aimOrder) {
-    let d: AimDir | null = null;
-    if (src === 'move') {
-      if (p.moving) d = aimFromVector(p.moveDirX, p.moveDirY);
-    } else if (src === 'nearest') {
-      const t = findTarget(s, p.x, p.y, def.targetRangePx);
-      if (t !== null) d = aimFromVector(t.x - p.x, t.y - p.y); // 영벡터면 건너뜀
-    } else if (src === 'facing') {
-      d = facingDir(s);
-    }
-    if (d !== null) return d;
-  }
-  return facingDir(s);
-}
-
-function castDash(s: SimState, def: DashSkillDef): void {
-  const p = s.player;
-  const dir = dashDirection(s, def);
+  const target = findTarget(s, p.x, p.y, def.range);
+  const dir = target === null ? meleeFallbackDir(s) : aimAt(s, p.x, p.y, target);
   if (def.cancelActiveSwing) p.swing = null;
-  p.invulnEndTick = Math.max(p.invulnEndTick, s.tick + msToTicksCeil(def.invulnerableFromCastMs, s.hz));
   p.facingDeg = dir.deg;
-  const dash: DashInternal = {
-    type: 'dash',
+  p.skill = {
+    type: 'slash',
     skillId: def.id,
     startTick: s.tick,
     endTick: s.tick + Math.max(1, msToTicksCeil(def.duration, s.hz)),
-    dirX: dir.x,
-    dirY: dir.y,
+    x: p.x,
+    y: p.y,
     dirDeg: dir.deg,
-    traveledPx: 0,
-    // skillRange.dash = travelDistance → range 는 최대 이동 거리
-    maxTravelPx: def.range,
-    segFromX: p.x,
-    segFromY: p.y,
-    segToX: p.x,
-    segToY: p.y,
-    hitRadiusPx: def.hitRadiusPx,
+    rangePx: def.range,
+    arcDeg: def.arcDeg,
     hitUids: [],
-    finished: false,
-    endReason: 'duration',
   };
-  p.skill = dash;
   emit(s, {
     type: 'skillCast',
     skillId: def.id,
     characterId: p.characterId,
-    skillType: 'dash',
+    skillType: 'slash',
     x: p.x,
     y: p.y,
     dirDeg: dir.deg,
@@ -222,46 +234,20 @@ function castPulse(s: SimState, def: TargetPulseSkillDef, castTarget: Combatant 
 function advanceSkill(s: SimState, def: SkillDef): void {
   const sk = s.player.skill;
   if (sk === null) return;
-  if (sk.type === 'dash') {
-    if (def.type === 'dash') advanceDash(s, sk, def);
+  if (sk.type === 'slash') {
+    if (def.type === 'slash') advanceSlash(s, sk, def);
   } else if (def.type === 'targetPulse') {
     advancePulse(s, sk, def);
   }
 }
 
-/** 대시 1틱: 이동 → 클램프 → 이번 틱 구간 스윕 판정 → 종료 판정 (stopAt: wallOrDuration) */
-function advanceDash(s: SimState, d: DashInternal, def: DashSkillDef): void {
-  if (d.finished) return;
-  const p = s.player;
-  const fromX = p.x;
-  const fromY = p.y;
-  const stepPx = Math.max(0, Math.min(def.speedPxS / s.hz, d.maxTravelPx - d.traveledPx));
-  const c = clampCircleToRoom(fromX + d.dirX * stepPx, fromY + d.dirY * stepPx, p.radius, s.roomW, s.roomH);
-  p.x = c.x;
-  p.y = c.y;
-  d.traveledPx += dist(fromX, fromY, c.x, c.y);
-  d.segFromX = fromX;
-  d.segFromY = fromY;
-  d.segToX = c.x;
-  d.segToY = c.y;
-
+/** 고정 부채꼴 안으로 늦게 들어온 적도 맞지만 동일 대상은 한 번만 적중한다. */
+function advanceSlash(s: SimState, slash: SlashActiveState, def: SlashSkillDef): void {
   for (const e of gatherCombatants(s)) {
-    if (countOf(d.hitUids, e.uid) >= def.maxHitsPerEnemy) continue;
-    if (pointSegmentDistance(e.x, e.y, fromX, fromY, c.x, c.y) <= d.hitRadiusPx + e.radius + SIM_EPS) {
-      d.hitUids.push(e.uid);
-      pushEnemyDamage(s, e.uid, def.damage, 'dash');
-    }
-  }
-
-  if (c.clamped) {
-    d.finished = true;
-    d.endReason = 'wall';
-  } else if (d.traveledPx >= d.maxTravelPx - SIM_EPS) {
-    d.finished = true;
-    d.endReason = 'range';
-  } else if (s.tick + 1 >= d.endTick) {
-    d.finished = true;
-    d.endReason = 'duration';
+    if (countOf(slash.hitUids, e.uid) >= def.maxHitsPerEnemy) continue;
+    if (!circleIntersectsSector(e.x, e.y, e.radius, slash.x, slash.y, slash.rangePx, slash.dirDeg, slash.arcDeg)) continue;
+    slash.hitUids.push(e.uid);
+    pushEnemyDamage(s, e.uid, def.damage, 'slash');
   }
 }
 
@@ -318,13 +304,13 @@ function firePulse(s: SimState, pl: PulseInternal, def: TargetPulseSkillDef, ind
 /** basic 단계: 활성 swing 갱신 → 새 공격 시작 → swing 적중 → 플레이어 탄 적중 */
 export function basicPhase(s: SimState): void {
   const p = s.player;
-  if (p.alive) {
+  if (p.alive && p.dodge === null) {
     if (p.swing !== null) {
       if (s.rules.attacks.swingFollowsPosition) {
         p.swing.x = p.x;
         p.swing.y = p.y;
       }
-      // swingTurns = false → 방향은 시작 시 고정. true 면 현재 facing 을 따라 돈다
+      // 명시적인 최초 접촉 보정 외에 swingTurns=true 일 때만 현재 facing 을 따라 돈다.
       if (s.rules.attacks.swingTurns) p.swing.dirDeg = normalizeDeg(p.facingDeg);
     }
     const wantAttack = s.rules.aim.holdToRepeat
@@ -411,11 +397,34 @@ function startAttack(s: SimState): void {
 /** 활성 휘두르기 판정: 적당 maxContactsPerEnemyPerSwing 회 접촉, 접촉마다 hitsPerContact × damage */
 function applySwingHits(s: SimState, sw: SwingState): void {
   const w = s.defs.weapons.get(sw.weaponId);
-  const maxContacts = w !== undefined && w.kind === 'sector' ? w.maxContactsPerEnemyPerSwing : 1;
-  for (const e of gatherCombatants(s)) {
+  if (w?.kind !== 'sector') return;
+  const maxContacts = w.maxContactsPerEnemyPerSwing;
+  const foes = gatherCombatants(s);
+  if (w.aimAssistDeg && sw.hitUids.length === 0 && sw.startTick < s.tick) {
+    adjustFirstContact(s, sw, foes, w.aimAssistDeg);
+  }
+  for (const e of foes) {
     if (countOf(sw.hitUids, e.uid) >= maxContacts) continue;
     if (!circleIntersectsSector(e.x, e.y, e.radius, sw.x, sw.y, sw.rangePx, sw.dirDeg, sw.arcDeg)) continue;
     sw.hitUids.push(e.uid);
     for (let h = 0; h < sw.hitsPerContact; h++) pushEnemyDamage(s, e.uid, sw.damage, 'swing');
+  }
+}
+
+/**
+ * 시작 후 사거리 안으로 진입한 적이 원래 부채꼴에 아슬아슬하게 빗나갈 때만 보정한다.
+ * 원래 맞을 적이 있으면 방향 유지. 보정이 적중하는 틱에만 방향을 갱신하므로 누적되지 않는다.
+ */
+function adjustFirstContact(s: SimState, sw: SwingState, foes: readonly Combatant[], limitDeg: number): void {
+  const target = findTarget(s, sw.x, sw.y, sw.rangePx);
+  if (target === null) return;
+  for (const e of foes) {
+    if (circleIntersectsSector(e.x, e.y, e.radius, sw.x, sw.y, sw.rangePx, sw.dirDeg, sw.arcDeg)) return;
+  }
+  const delta = angleDiffDeg(sw.dirDeg, aimAt(s, sw.x, sw.y, target).deg);
+  if (Math.abs(delta) >= 90) return;
+  const corrected = normalizeDeg(sw.dirDeg + Math.sign(delta) * Math.min(Math.abs(delta), limitDeg));
+  if (circleIntersectsSector(target.x, target.y, target.radius, sw.x, sw.y, sw.rangePx, corrected, sw.arcDeg)) {
+    sw.dirDeg = corrected;
   }
 }

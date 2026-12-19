@@ -9,12 +9,19 @@ vi.mock('phaser', () => ({}));
 describe('던전 터치 HUD', () => {
   it('표시 모드는 HUD 루트에서만 켜고 끈다. 파괴 후의 늦은 알림은 무시한다', () => {
     const toggle = vi.fn();
-    const view = { root: { classList: { toggle } }, destroyed: false };
+    const skillReset = vi.fn();
+    const dodgeReset = vi.fn();
+    const view = {
+      root: { classList: { toggle } }, destroyed: false,
+      skillBox: { icon: { reset: skillReset } }, dodgeBox: { icon: { reset: dodgeReset } },
+    };
     const setMode = HudView.prototype.setTouchMode.bind(view as unknown as HudView);
     setMode(true);
     setMode(false);
     view.destroyed = true;
     setMode(true);
+    expect(skillReset).toHaveBeenCalledOnce();
+    expect(dodgeReset).toHaveBeenCalledOnce();
     expect(toggle.mock.calls).toEqual([['is-touch', true], ['is-touch', false]]);
   });
 
@@ -51,10 +58,9 @@ describe('hudTouch.css', () => {
     for (const { selector } of rules) expect(selector).toMatch(/^\.ss-hud\.is-touch /);
   });
 
-  it('하단 키·안내 바와 스킬 키캡만 감추고 양손 조작부 위에 좌우 패널을 모은다', () => {
+  it('하단 바와 터치 버튼에 표시할 스킬·회피 패널만 감추고 양손 조작부 위에 좌우 패널을 모은다', () => {
     const hidden = rules.filter(({ body }) => /display:\s*none/.test(body)).map(({ selector }) => selector);
-    expect(hidden.sort()).toEqual(['.ss-hud.is-touch .ss-hud__bottom', '.ss-hud.is-touch .ss-skill__key']);
+    expect(hidden.sort()).toEqual(['.ss-hud.is-touch .ss-hud__bottom', '.ss-hud.is-touch .ss-hud__section--abilities']);
     for (const side of ['left', 'right']) expect(styleOf('ss-hud__' + side)).toMatch(/height:\s*auto/);
-    expect(styleOf('ss-skill')).toMatch(/grid-template-areas/);
   });
 });

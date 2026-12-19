@@ -101,7 +101,7 @@ export class DungeonScene extends Phaser.Scene {
   private paused = false;
   private discardNextDelta = false;
   private hud: HudView | null = null;
-  /** 실제 피격 직후의 무적 종료 틱만 기억한다. 돌진·방 입장의 무적은 피격이 아니다. */
+  /** 실제 피격 직후의 무적 종료 틱만 기억한다. 회피·방 입장의 무적은 피격이 아니다. */
   private hudHitEndTick = 0;
   private toasts: Toasts | null = null;
   private cutIn: SkillCutIn | null = null;
@@ -361,6 +361,7 @@ export class DungeonScene extends Phaser.Scene {
       layout,
       stick: touchStickDisplay(touch.stick, layout),
       held: touch.held,
+      cooldowns: state,
       interactLabel: touchInteractLabel(interaction, sim.player.lootWeaponId),
       prompt: state.prompt,
     });

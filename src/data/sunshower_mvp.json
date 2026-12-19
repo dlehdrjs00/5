@@ -61,9 +61,16 @@
         ],
         "attack": "KeyJ",
         "skill": "KeyK",
+        "dodge": "KeyL",
         "interact": "KeyE"
       },
       "moveNormalized": true,
+      "dodge": {
+        "distancePx": 72,
+        "durationMs": 180,
+        "invulnerableMs": 160,
+        "cooldownMs": 1800
+      },
       "aim": {
         "metric": "edgeDistance",
         "includeBoundary": true,
@@ -107,7 +114,7 @@
         "allowBodyOverlap": true,
         "weaponTiming": "intervalMs",
         "skillRange": {
-          "dash": "travelDistance",
+          "slash": "sectorRadius",
           "targetPulse": "targetSearchRadius"
         },
         "meleeRepeat": "oncePerTargetPerSwing",
@@ -150,6 +157,7 @@
         "resetEachCombat": [
           "attackCooldown",
           "skillCooldown",
+          "dodgeCooldown",
           "facing",
           "invulnerability",
           "shieldDelayClock"
@@ -268,33 +276,24 @@
       "startingWeaponId": "sunshower_parasol",
       "skill": {
         "id": "petal_step",
-        "name": "꽃비 한 걸음",
-        "type": "dash",
+        "name": "여우불 꽃베기",
+        "type": "slash",
         "cooldown": 7000,
-        "duration": 200,
-        "damage": 24,
-        "range": 96,
+        "duration": 150,
+        "damage": 30,
+        "range": 120,
         "vfxColor": "#EF485C",
         "mpCost": 0,
         "canClearBullets": true,
-        "targetRangePx": 160,
-        "invulnerableFromCastMs": 350,
-        "aimOrder": [
-          "move",
-          "nearest",
-          "facing"
-        ],
-        "speedPxS": 480,
-        "stopAt": "wallOrDuration",
-        "hitRadiusPx": 22,
+        "arcDeg": 144,
         "maxHitsPerEnemy": 1,
         "locksMovement": true,
         "locksBasic": true,
         "cancelActiveSwing": true,
-        "hitShape": "sweptCircle",
-        "vfx": "cherryPetalTrail",
+        "hitShape": "sector",
+        "vfx": "foxFireSlash",
         "clearVfx": "cherryPetalBurst",
-        "description": "우산을 돌리며 한 걸음에 파고든다. 경로에 닿은 적은 한 번씩 맞고, 지울 수 있는 적탄은 벚꽃잎이 되어 흩어진다."
+        "description": "제자리에서 여우불을 두른 우산으로 전방을 넓게 벤다. 부채꼴 안의 적을 한 번씩 맞히고 적탄을 벚꽃잎으로 흩어 버린다."
       },
       "mascot": {
         "id": "boseul",
@@ -341,7 +340,7 @@
       },
       "stats": {
         "hp": 8,
-        "shield": 4,
+        "shield": 5,
         "mp": 90,
         "speed": 180,
         "critRate": 0
@@ -407,7 +406,7 @@
       "damage": 12,
       "fireRate": 2,
       "intervalMs": 500,
-      "range": 52,
+      "range": 62,
       "projectileSpeed": 0,
       "canClearBullets": true,
       "color": "#EF485C",
@@ -416,7 +415,8 @@
       "vfx": "parasolSweep",
       "kind": "sector",
       "hitsPerContact": 1,
-      "arcDeg": 120,
+      "arcDeg": 136,
+      "aimAssistDeg": 6,
       "activeMs": 150,
       "maxContactsPerEnemyPerSwing": 1
     },

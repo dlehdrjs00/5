@@ -169,6 +169,9 @@ function applyCombatResets(s: SimState): void {
       case 'skillCooldown':
         p.skillReadyTick = s.tick;
         break;
+      case 'dodgeCooldown':
+        p.dodgeReadyTick = s.tick;
+        break;
       case 'facing':
         p.facingDeg = s.rules.initialFacingDeg;
         break;
@@ -192,7 +195,7 @@ function spawnNormalEnemies(s: SimState, plan: RoomPlan): void {
   });
 }
 
-/** 이전 방의 일시 상태를 모두 초기화 (투사체·swing·스킬·텔레그래프·대기 피격·바닥 아이템) */
+/** 이전 방의 일시 상태를 모두 초기화 (투사체·swing·스킬·회피·텔레그래프·대기 피격·바닥 아이템) */
 function resetRoomTransients(s: SimState): void {
   const p = s.player;
   // discardFloorItemsOnRoomExit — returnAllowed = false 이므로 남겨 두어도 다시 주울 수 없어 항상 비운다
@@ -200,10 +203,8 @@ function resetRoomTransients(s: SimState): void {
   if (!s.data.dungeon.loot.keepEquippedAcrossRooms) p.lootWeaponId = null;
   s.projectiles.length = 0;
   p.swing = null;
-  if (p.skill !== null) {
-    if (p.skill.type === 'dash') emit(s, { type: 'dashEnded', x: p.x, y: p.y, reason: 'canceled' });
-    p.skill = null;
-  }
+  p.skill = null;
+  p.dodge = null;
   s.telegraphs.length = 0;
   s.pendingPlayerHits.length = 0;
   s.pendingEnemyDamage.length = 0;
@@ -342,10 +343,7 @@ function applyClearCancels(s: SimState): void {
         p.swing = null;
         break;
       case 'skills':
-        if (p.skill !== null) {
-          if (p.skill.type === 'dash') emit(s, { type: 'dashEnded', x: p.x, y: p.y, reason: 'canceled' });
-          p.skill = null;
-        }
+        p.skill = null;
         break;
       case 'projectiles':
         s.projectiles.length = 0;

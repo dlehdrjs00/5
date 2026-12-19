@@ -121,6 +121,7 @@ export const UI_TEXT = {
   mpShort: 'MP 부족',
   activeWeapon: '사용 중',
   skillTitle: '스킬',
+  dodgeTitle: '회피',
   skillReady: '준비',
   skillActive: '발동 중',
   cooldownLabel: '쿨타임',
@@ -148,7 +149,7 @@ export const UI_TEXT = {
   },
 
   // ── 던전: 통합 담당용 안내/토스트 문구(제안) ───────────────────────
-  keyHintsTemplate: '{move} 이동 · {attack} 공격 · {skill} 스킬 · {interact} 상호작용',
+  keyHintsTemplate: '{move} 이동 · {attack} 공격 · {skill} 스킬 · {dodge} 회피 · {interact} 상호작용',
   promptDoorOpen: '{key} 다음 방으로',
   promptDoorLocked: '적을 모두 쓰러뜨리면 문이 열려요',
   promptPickup: '{key} {weapon} 줍기',

@@ -19,7 +19,6 @@ import type {
 import type {
   BossState,
   Combatant,
-  DashActiveState,
   DungeonPlan,
   EnemyDamageSource,
   EnemyState,
@@ -31,6 +30,7 @@ import type {
   RoomRuntimeState,
   SimDebugCommand,
   SimEvent,
+  SlashActiveState,
   TelegraphState,
 } from './simTypes';
 
@@ -38,20 +38,12 @@ import type {
 // 내부 확장 상태
 // ---------------------------------------------------------------------------
 
-/** 대시 종료 사유 (취소는 즉시 제거되므로 여기에는 없다) */
-export type DashEndReason = 'duration' | 'wall' | 'range';
-
-export interface DashInternal extends DashActiveState {
-  /** finished 가 true 가 될 때 기록되는 종료 사유 (POST 의 dashEnded 이벤트에 사용) */
-  endReason: DashEndReason;
-}
-
 export interface PulseInternal extends PulseActiveState {
   /** 시전 시점의 대상 uid (retargetEachPulse = false 일 때만 사용) */
   castTargetUid: number;
 }
 
-export type ActiveSkillInternal = DashInternal | PulseInternal;
+export type ActiveSkillInternal = SlashActiveState | PulseInternal;
 
 export interface PlayerInternal extends PlayerState {
   skill: ActiveSkillInternal | null;

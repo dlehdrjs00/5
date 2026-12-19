@@ -28,7 +28,7 @@ beforeAll(() => {
     },
   });
   const audio = new HitAudio({ context, destination: {}, volume: 1 } as unknown as Phaser.Sound.BaseSoundManager);
-  function record(kind: HitSound, id?: string) {
+  function record(kind: HitSound | 'dodge', id?: string) {
     context.currentTime += 1;
     audio.play(kind, id);
     expect(started, id ?? kind).toHaveLength(1);
@@ -39,6 +39,7 @@ beforeAll(() => {
     for (const id of skills) record('skill', id);
     for (const kind of ['normal', 'skill', 'kill', 'hurt'] as const) record(kind);
     record('hurt', 'shield');
+    record('dodge');
   } finally {
     audio.destroy();
   }
@@ -85,8 +86,8 @@ function bandPower(samples: Float32Array, firstBin: number, lastBin: number) {
 }
 
 describe('타격음 합성 PCM', () => {
-  it('모든 무기와 스킬, 피격·방어막, 처치와 폴백은 서로 다른 버퍼를 재생한다', () => {
-    expect(new Set(pcm.values()).size).toBe(weapons.length + skills.length + 5);
+  it('모든 무기와 스킬, 회피, 피격·방어막, 처치와 폴백은 서로 다른 버퍼를 재생한다', () => {
+    expect(new Set(pcm.values()).size).toBe(weapons.length + skills.length + 6);
   });
 
   it('음색별 피크·길이가 체급의 범위 안에 있고 네 음을 합친 출력에는 여유가 남는다', () => {
@@ -95,7 +96,7 @@ describe('타격음 합성 PCM', () => {
       petal_step: [0.24, 0.26], watercolor_garden: [0.23, 0.25],
       full_moon_jade: [0.26, 0.28], rain_chime: [0.26, 0.28],
       kill: [0.23, 0.25], hurt: [0.25, 0.27],
-      normal: [0.18, 0.20], skill: [0.18, 0.20],
+      dodge: [0.10, 0.13], normal: [0.18, 0.20], skill: [0.18, 0.20],
     };
     const durations: Record<string, readonly [number, number]> = {
       full_moon_jade: [200, 220], rain_chime: [210, 230],
@@ -152,7 +153,7 @@ describe('타격음 합성 PCM', () => {
   });
 
   it('무기 및 스킬의 모든 쌍은 감쇠와 대역별 에너지 분포가 구분된다', () => {
-    const ids = [...weapons, ...skills];
+    const ids = [...weapons, ...skills, 'dodge'];
     const shapes = ids.map(id => signature(pcm.get(id)!));
     for (let i = 0; i < ids.length; i++) {
       // 같은 버퍼의 재생 속도만 ±6% 바꾼 대조군은 다른 음색으로 판정되지 않아야 한다.

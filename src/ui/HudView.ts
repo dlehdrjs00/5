@@ -2,7 +2,7 @@
  * 던전 HUD — 1280×720 디자인 좌표 기준, 월드 영역(layout.world)은 CSS 변수(--world-*)로 비워 둔다.
  *
  * - 좌 패널 (x 0 ~ world.x): 작은 포트레이트(96×128, 192×256 원본을 부드럽게 축소) + 이름 + HP/방어막/MP 바, 무적 표시.
- * - 우 패널 (x world.x+world.w ~ width): 기본·루팅 무기 슬롯, 스킬(쿨타임 원형) 박스.
+ * - 우 패널 (x world.x+world.w ~ width): 기본·루팅 무기 슬롯, 스킬·회피 아이콘과 쿨타임.
  * - 상단 바 (y 0 ~ world.y): 던전명 · 방 이름 · 진행 핍, 이번 런 획득 통화.
  * - 보스 HP 바: 보스가 있으면 상단 바 가운데, 진행 핍 오른쪽 (이름 + 페이즈 + HP + 바 + 2페이즈 임계선).
  *   월드 영역을 덮지 않아 위쪽 벽 근처의 탄·보스·플레이어가 가려지지 않는다. 보스가 있는 동안(.has-boss)은
@@ -15,6 +15,7 @@
  */
 import './hudTouch.css';
 import type { HudBossInfo, HudRoomPip, HudState, HudWeaponSlot } from './uiTypes';
+import { CooldownIcon } from './CooldownIcon';
 import { PortraitFrame } from './PortraitFrame';
 import {
   Memo,
@@ -180,60 +181,40 @@ class WeaponSlotView {
   }
 }
 
-/** 스킬 박스 (쿨타임 원형 표시) */
-class SkillBoxView {
+/** PC 우측의 단축키와 아이콘. 초 숫자와 마스크는 터치와 동일한 컴포넌트에서 그린다. */
+class AbilityBox {
   readonly el: HTMLElement;
-  private readonly name: Memo<string>;
+  readonly icon: CooldownIcon;
+  private readonly label: Memo<string>;
   private readonly key: Memo<string>;
-  private readonly time: Memo<string>;
   private readonly status: Memo<string>;
-  private readonly sweep: Memo<string>;
-  private readonly stateAttr: Memo<string>;
-  private wasReady = true;
 
-  constructor() {
-    const nameEl = h('div', { className: 'ss-skill__name' });
-    const keyEl = keyCap('', 'ss-skill__key');
-    const timeEl = h('span', { className: 'ss-skill__time' });
-    const statusEl = h('div', { className: 'ss-skill__status' });
-    const ring = h('div', { className: 'ss-skill__ring' }, [h('div', { className: 'ss-skill__core' }, [timeEl])]);
-    this.el = h('div', { className: 'ss-skill', dataset: { state: 'ready' } }, [
-      h('div', { className: 'ss-skill__head' }, [h('span', { className: 'ss-label', text: UI_TEXT.skillTitle }), keyEl]),
-      ring,
-      nameEl,
-      statusEl,
+  constructor(private readonly action: 'skill' | 'dodge') {
+    const label = h('span', { className: 'ss-label' });
+    const key = keyCap('');
+    const status = h('div', { className: 'ss-ability__status' });
+    this.icon = new CooldownIcon(action);
+    this.el = h('div', { className: 'ss-ability' }, [
+      h('div', { className: 'ss-ability__head' }, [label, key]),
+      this.icon.el,
+      status,
     ]);
-    this.name = memoText(nameEl);
-    this.key = memoText(keyEl);
-    this.time = memoText(timeEl);
-    this.status = memoText(statusEl);
-    this.sweep = memoStyle(ring, '--cd-deg');
-    this.stateAttr = memoData(this.el, 'state');
+    this.label = memoText(label);
+    this.key = memoText(key);
+    this.status = memoText(status);
   }
 
   update(state: HudState): void {
-    this.name.set(state.skillName);
-    this.key.set(state.skillKeyLabel);
-    const total = Math.max(0, state.skillCooldownTotalMs);
-    const remaining = Math.max(0, state.skillCooldownMs);
-    const ready = remaining <= 0;
-    // 채워진(회복된) 각도: 0deg = 막 시전, 360deg = 준비 완료. 2도 단위로 양자화해 DOM 갱신 빈도를 줄인다
-    const recovered = ready || total <= 0 ? 1 : clamp01(1 - remaining / total);
-    this.sweep.set(`${Math.round(recovered * 180) * 2}deg`);
-
-    if (state.skillActive) {
-      this.stateAttr.set('active');
-      this.status.set(UI_TEXT.skillActive);
-    } else if (ready) {
-      this.stateAttr.set('ready');
-      this.status.set(UI_TEXT.skillReady);
+    this.icon.update(state);
+    if (this.action === 'skill') {
+      this.key.set(state.skillKeyLabel);
+      this.label.set(state.skillActive ? UI_TEXT.skillActive : UI_TEXT.skillTitle);
+      this.status.set(state.skillName);
     } else {
-      this.stateAttr.set('cooldown');
-      this.status.set(UI_TEXT.cooldownLabel);
+      this.key.set(state.dodgeKeyLabel);
+      this.label.set(UI_TEXT.dodgeTitle);
+      this.status.set(state.dodgeCooldownMs > 0 ? UI_TEXT.cooldownLabel : UI_TEXT.skillReady);
     }
-    this.time.set(ready ? '' : `${(Math.ceil(remaining / 100) / 10).toFixed(1)}`);
-    if (ready && !this.wasReady) flash(this.el);
-    this.wasReady = ready;
   }
 }
 
@@ -346,7 +327,9 @@ export class HudView {
   private readonly mpBar: ResourceBar;
   private readonly starterSlot: WeaponSlotView;
   private readonly lootSlot: WeaponSlotView;
-  private readonly skillBox: SkillBoxView;
+  private readonly skillBox = new AbilityBox('skill');
+  private readonly dodgeBox = new AbilityBox('dodge');
+  private touchMode = false;
   private readonly pipsView: RoomPipsView;
   private readonly bossBar: BossBarView;
 
@@ -393,14 +376,13 @@ export class HudView {
     // ── 우 패널 ──
     this.starterSlot = new WeaponSlotView('starter');
     this.lootSlot = new WeaponSlotView('loot');
-    this.skillBox = new SkillBoxView();
     const right = h('div', { className: 'ss-panel ss-hud__right' }, [
       h('div', { className: 'ss-hud__section' }, [
         h('div', { className: 'ss-hud__section-title', text: UI_TEXT.weaponsTitle }),
         this.starterSlot.el,
         this.lootSlot.el,
       ]),
-      h('div', { className: 'ss-hud__section ss-hud__section--skill' }, [this.skillBox.el]),
+      h('div', { className: 'ss-hud__section ss-hud__section--abilities' }, [this.skillBox.el, this.dodgeBox.el]),
     ]);
 
     // ── 상단 바 (보스 바는 진행 핍 오른쪽 — 월드 영역 밖) ──
@@ -458,7 +440,13 @@ export class HudView {
 
   /** 키 라벨과 DOM 은 유지해 두고 표시 모드만 전환한다. */
   setTouchMode(touch: boolean): void {
-    if (!this.destroyed) this.root.classList.toggle('is-touch', touch);
+    if (this.destroyed || this.touchMode === touch) return;
+    this.touchMode = touch;
+    this.root.classList.toggle('is-touch', touch);
+    if (touch) {
+      this.skillBox.icon.reset();
+      this.dodgeBox.icon.reset();
+    }
   }
 
   update(state: HudState): void {
@@ -475,7 +463,10 @@ export class HudView {
     // 우 패널
     this.starterSlot.update(state.starter);
     this.lootSlot.update(state.loot);
-    this.skillBox.update(state);
+    if (!this.touchMode) {
+      this.skillBox.update(state);
+      this.dodgeBox.update(state);
+    }
 
     // 상단 바
     this.dungeonName.set(state.dungeonName);
@@ -509,6 +500,8 @@ export class HudView {
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
+    this.skillBox.icon.reset();
+    this.dodgeBox.icon.reset();
     this.portrait.destroy();
     this.root.remove();
   }

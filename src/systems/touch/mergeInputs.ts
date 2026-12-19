@@ -1,6 +1,6 @@
 /**
  * 입력 병합 — 키보드·실제 마우스·터치를 시뮬레이션 1틱용 InputSnapshot 하나로 합치는 순수 함수
- * (DOM·Phaser 없음, node 테스트가 그대로 싣는다). InputSnapshot 형식은 바꾸지 않는다.
+ * (DOM·Phaser 없음, node 테스트가 그대로 싣는다). 회피는 한 번 누를 때 한 번만 전달한다.
  *
  * 규칙
  * - 홀드는 논리합: attackHeld = 키 || 실제 마우스 || 터치. 이번 sample 에 새 누름이 있으면 held 도 참이다
@@ -24,6 +24,7 @@ export interface KeyInputSample {
   attackPressed: boolean;
   skillHeld: boolean;
   skillPressed: boolean;
+  dodgePressed: boolean;
   interactPressed: boolean;
 }
 
@@ -64,6 +65,7 @@ export function mergeInputs(keys: KeyInputSample, mouse: MouseInputSample, touch
     attackPressed,
     skillPressed,
     skillHeld: keys.skillHeld || touch.skillHeld || skillPressed,
+    dodgePressed: keys.dodgePressed || touch.dodgePressed,
     interactPressed: keys.interactPressed || touch.interactPressed,
   };
 }

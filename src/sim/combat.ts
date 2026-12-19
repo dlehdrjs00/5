@@ -2,7 +2,7 @@
  * 전투 판정 단계: eraseProjectiles · damageEnemies · damagePlayer · recoverIfAlive.
  * 명세: IMPLEMENTATION_SPEC §2.8, §2.9, §2.11, §2.12
  */
-import { circleIntersectsSector, pointSegmentDistance, segmentCircleFirstContact } from './geometry';
+import { circleIntersectsSector, segmentCircleFirstContact } from './geometry';
 import { emit, findLiveCombatant, SIM_EPS, type SimState } from './internalTypes';
 import type { Combatant } from './simTypes';
 import { hasReached, msToTicksCeil } from './time';
@@ -12,37 +12,36 @@ import { hasReached, msToTicksCeil } from './time';
 // ---------------------------------------------------------------------------
 
 /**
- * 탄 제거: 적 탄 중 erasable && attackKind ∈ canClearAttackKinds 를
- * canClearBullets 휘두르기(부채꼴 겹침) 또는 대시(이번 틱 구간 스윕)가 반사 없이 즉시 제거.
+ * 참격은 부채꼴 안의 모든 적 탄을, 평타는 지울 수 있는 종류의 적 탄만 제거한다.
+ * 지면 폭발·돌진은 투사체가 아니므로 둘 다 막을 수 없다.
  */
 export function eraseProjectilesPhase(s: SimState): void {
   const p = s.player;
-  const swing = p.swing !== null && p.swing.canClearBullets ? p.swing : null;
+  const swing = p.swing?.canClearBullets ? p.swing : null;
   const skillDef = s.character.skill;
-  const dash = p.skill !== null && p.skill.type === 'dash' && skillDef.canClearBullets ? p.skill : null;
-  if (swing === null && dash === null) return;
+  const slash = p.skill?.type === 'slash' && skillDef.canClearBullets ? p.skill : null;
+  if (swing === null && slash === null) return;
   const kinds = s.rules.attacks.canClearAttackKinds;
   for (const pr of s.projectiles) {
-    if (pr.dead || pr.owner !== 'enemy' || !pr.erasable) continue;
+    if (pr.dead || pr.owner !== 'enemy') continue;
     const kind = pr.attackKind;
-    if (kind === 'projectile' || !kinds.includes(kind)) continue;
-    let by: 'swing' | 'dash' | null = null;
-    let color = '';
+    let by: 'swing' | 'slash';
+    let color: string;
     if (
-      swing !== null &&
+      slash !== null &&
+      circleIntersectsSector(pr.x, pr.y, pr.radius, slash.x, slash.y, slash.rangePx, slash.dirDeg, slash.arcDeg)
+    ) {
+      by = 'slash';
+      color = skillDef.vfxColor;
+    } else if (
+      swing !== null && pr.erasable && kind !== 'projectile' && kinds.includes(kind) &&
       circleIntersectsSector(pr.x, pr.y, pr.radius, swing.x, swing.y, swing.rangePx, swing.dirDeg, swing.arcDeg)
     ) {
       by = 'swing';
       color = swing.color;
-    } else if (
-      dash !== null &&
-      pointSegmentDistance(pr.x, pr.y, dash.segFromX, dash.segFromY, dash.segToX, dash.segToY) <=
-        dash.hitRadiusPx + pr.radius + SIM_EPS
-    ) {
-      by = 'dash';
-      color = skillDef.vfxColor;
+    } else {
+      continue;
     }
-    if (by === null) continue;
     // clearMode: destroyWithoutReflection
     pr.dead = true;
     emit(s, { type: 'bulletErased', x: pr.x, y: pr.y, by, color });

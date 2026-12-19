@@ -40,7 +40,7 @@ describe('dungeonViewModel: 맥락/키 안내', () => {
     const data = freshData();
     const keys = data.meta.rules.defaultKeys;
     const hints = buildKeyHints(data.meta.rules);
-    expect(hints).toBe('WASD 이동 · J/Space/클릭 공격 · K/Shift 스킬 · E 상호작용');
+    expect(hints).toBe('WASD 이동 · J/Space/클릭 공격 · K/Shift 스킬 · L/C 회피 · E 상호작용');
     expect(hints).toContain(keys.move.map(keyLabel).join(''));
     expect(hints).toContain(keyLabel(keys.interact));
   });
@@ -88,6 +88,9 @@ describe('dungeonViewModel: HUD 상태', () => {
     expect(hud.skillCooldownMs).toBe(0);
     expect(hud.skillCooldownTotalMs).toBe(soha?.skill.cooldown);
     expect(hud.skillKeyLabel).toBe(keyLabel(data.meta.rules.defaultKeys.skill));
+    expect(hud.dodgeKeyLabel).toBe(keyLabel(data.meta.rules.defaultKeys.dodge));
+    expect(hud.dodgeCooldownMs).toBe(0);
+    expect(hud.dodgeCooldownTotalMs).toBe(data.meta.rules.dodge.cooldownMs);
     expect(hud.currencyName).toBe(data.hub.economy.currency.name);
     expect(hud.shardsEarned).toBe(data.hub.economy.reward.start);
   });

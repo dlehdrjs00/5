@@ -63,6 +63,19 @@ describe('HitAudio', () => {
     expect(manager.volume).toBe(0.6);
   });
 
+  it('회피 바람은 같은 틱의 참격을 가리지 않고 같은 믹서를 쓰며 잠금 중에는 밀리지 않는다', () => {
+    const { audio, voices, manager, context } = setup();
+    manager.locked = true;
+    audio.play('dodge');
+    manager.locked = false;
+    audio.play('skill', 'petal_step');
+    audio.play('dodge');
+    audio.play('dodge');
+    expect(voices().map(v => v.buffer?.duration)).toEqual([0.174, 0.136]);
+    for (const v of voices()) expect(v.connect).toHaveBeenCalledWith(context.shaper);
+    audio.destroy();
+  });
+
   it('4음이 리미터 하나를 공유하며 평상시 음량과 양·음 대칭을 보존한다', () => {
     const { audio, context, voices } = setup();
     audio.play('normal', 'full_moon_jade');
@@ -118,7 +131,7 @@ describe('HitAudio', () => {
     random.mockReturnValue(1 - Number.EPSILON);
     context.currentTime = 0.05;
     audio.play('skill');
-    expect(context.createBuffer).toHaveBeenCalledTimes(15);
+    expect(context.createBuffer).toHaveBeenCalledTimes(16);
     expect(voices()[0].buffer).toBe(voices()[1].buffer);
     expect(voices()[0].playbackRate.value).toBeCloseTo(0.94, 10);
     expect(voices()[1].playbackRate.value).toBeCloseTo(1.06, 10);
@@ -184,7 +197,7 @@ describe('HitAudio', () => {
 
   it('출격 시 전 음색을 준비하고 붓 42ms와 옥고리 60ms의 재생 제한을 따로 적용한다', () => {
     const { audio, context, voices } = setup();
-    expect(context.createBuffer).toHaveBeenCalledTimes(15);
+    expect(context.createBuffer).toHaveBeenCalledTimes(16);
     for (const ms of [0, 41, 42, 59, 60]) {
       context.currentTime = ms / 1000;
       audio.play('normal', 'crystal_brush');
@@ -195,7 +208,7 @@ describe('HitAudio', () => {
     expect(secondBrush.buffer).toBe(brush.buffer);
     expect(secondJade.buffer).toBe(jade.buffer);
     expect(brush.buffer).not.toBe(jade.buffer);
-    expect(context.createBuffer).toHaveBeenCalledTimes(15);
+    expect(context.createBuffer).toHaveBeenCalledTimes(16);
   });
 
   it('막타 소리와 피니시는 독립적으로 제한하고 공격 출처 없는 처치는 한 번만 재생한다', () => {
@@ -207,7 +220,7 @@ describe('HitAudio', () => {
     audio.play('kill', 'petal_step');
     context.currentTime = 0.2;
     audio.play('kill');
-    expect(voices().map(v => v.buffer?.duration)).toEqual([0.063, 0.18, 0.158, 0.18, 0.18]);
+    expect(voices().map(v => v.buffer?.duration)).toEqual([0.063, 0.18, 0.174, 0.18, 0.18]);
     expect(voices()[0].stop).toHaveBeenCalledOnce();
   });
 
@@ -249,7 +262,7 @@ describe('HitAudio', () => {
     expect(remove).toHaveBeenCalledOnce();
     expect(context.shaper.disconnect).toHaveBeenCalledOnce();
     expect(voices()[0].stop).toHaveBeenCalledOnce();
-    expect(next.createBuffer).toHaveBeenCalledTimes(15);
+    expect(next.createBuffer).toHaveBeenCalledTimes(16);
     expect(next.createBuffer).toHaveBeenCalledWith(1, Math.round(0.103 * 44100), 44100);
     expect(next.createBufferSource).toHaveBeenCalledOnce();
     audio.destroy();

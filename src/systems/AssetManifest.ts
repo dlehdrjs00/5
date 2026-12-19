@@ -194,7 +194,7 @@ export function projectileTextureSize(vfx: string): [number, number] {
 }
 
 /**
- * 데이터의 연출 이름(weapons[].vfx, characters[].skill.vfx, 대시 스킬 clearVfx) 가운데
+ * 데이터의 연출 이름(weapons[].vfx, characters[].skill.vfx, 참격 스킬 clearVfx) 가운데
  * 렌더러가 모르는 이름을 찾아 경고 문장 목록으로 돌려준다 (없으면 빈 배열).
  * 모르는 이름도 실행은 되지만 기본 연출로 그려지므로, 오타를 부팅 때 알아차리게 하려는 것이다.
  */
@@ -207,7 +207,7 @@ export function findUnknownVfxNames(data: Readonly<GameData>): string[] {
   data.weapons.forEach((w, i) => check(`weapons[${i}].vfx`, w.vfx, KNOWN_WEAPON_VFX, '무기 분류 기본 연출'));
   data.characters.forEach((c, i) => {
     check(`characters[${i}].skill.vfx`, c.skill.vfx, KNOWN_SKILL_VFX, '기본 포트레이트 모티프');
-    if (c.skill.type === 'dash') {
+    if (c.skill.type === 'slash') {
       check(`characters[${i}].skill.clearVfx`, c.skill.clearVfx, KNOWN_SKILL_CLEAR_VFX, '기본 적탄 지우기 연출');
     }
   });

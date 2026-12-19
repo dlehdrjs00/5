@@ -5,12 +5,10 @@
  *
  * 규칙
  * - 안전 틀(frame): 뷰포트에서 각 변을 max(safe-area-inset, 8) 만큼 들인 사각형. 그 너비가 W.
- * - W ≥ 600 이면 양 끝 하단 패드 128×128, 미만이면 116×116.
- * - 오른쪽 패드: 공격(지름 64/60)은 패드 오른쪽 아래 모서리에 붙이고,
- *   스킬(52/48)은 공격 왼쪽 8px(세로 중심 맞춤), 상호작용(52/48)은 공격 위쪽 8px(가로 중심 맞춤).
- *   버튼 히트 영역 = 원의 외접 정사각형(서로 겹치지 않는다).
- * - 왼쪽 패드 = 플로팅 스틱 영역.
- * - 가운데 안내: 너비 min(480, W − 2 × (패드 + 8)), 안전 틀 가로 중앙, 아래 변 = 안전 틀 아래 변,
+ * - W ≥ 600 이면 일반 배치, 미만이면 좁은 배치. 왼쪽 패드 = 플로팅 스틱 영역(128/116).
+ * - 오른쪽 패드: 모서리의 공격(지름 64/60)을 중심으로 회피·궁극기 자리·스킬(52/48)을
+ *   0°·45°·90°에 배치한다. 접근이 잦은 회피는 엄지를 짧게 뻗어 닿고, 상호작용은 그 왼쪽에 둔다. 히트 영역은 서로 겹치지 않는 외접 정사각형.
+ * - 가운데 안내: 양 패드에서 8px씩 띄운 빈자리 안에 최대 너비 480px, 아래 변 = 안전 틀 아래 변,
  *   줄높이 18 · 상하 여백 6 · 최대 3줄.
  * - 비정상 값(NaN·무한대·음수)은 0 으로 다루고 예외를 던지지 않는다.
  */
@@ -54,7 +52,13 @@ export const TOUCH_LAYOUT = {
   attackDCompact: 60,
   smallD: 52,
   smallDCompact: 48,
-  /** 버튼 사이·안내와 패드 사이 간격 */
+  /** 공격 중심에서 궁극기 자리·스킬 중심까지의 거리 */
+  arcR: 90,
+  arcRCompact: 82,
+  /** 하단 버튼 사이의 간격. 양옆 버튼이 붙지 않도록 외접 사각형 기준으로 잰다. */
+  buttonGap: 7,
+  buttonGapCompact: 6,
+  /** 안내와 양 패드 사이 간격 */
   gap: 8,
   promptMaxW: 480,
   promptLineH: 18,
@@ -72,19 +76,22 @@ export interface TouchLayout {
   frame: Rect;
   W: number;
   compact: boolean;
-  /** 패드 한 변 */
+  /** 왼쪽 스틱 패드 한 변 */
   pad: number;
   /** 플로팅 스틱 영역 */
   leftPad: Rect;
   rightPad: Rect;
   attack: CircleButton;
+  dodge: CircleButton;
+  /** 2.1-B의 예약 좌표만 제공한다. 2.1-A에서는 렌더링·히트 테스트에 참여하지 않는다. */
+  ultimate: CircleButton;
   skill: CircleButton;
   interact: CircleButton;
   /** 가운데 안내 상자: 아래 변 기준으로 놓이고 높이는 내용에 따라 maxHeight(3줄)까지 */
   prompt: { x: number; width: number; bottom: number; maxHeight: number };
 }
 
-export type TouchZone = 'stick' | 'attack' | 'skill' | 'interact';
+export type TouchZone = 'stick' | 'attack' | 'dodge' | 'skill' | 'interact';
 
 /** 유한한 양수만 그대로, 나머지(NaN·무한대·음수)는 0 */
 function nonNegative(value: unknown): number {
@@ -118,17 +125,29 @@ export function computeTouchLayout(m: ViewportMetrics): TouchLayout {
   const frameBottom = frame.y + frame.height;
 
   const leftPad: Rect = { x: frame.x, y: frameBottom - pad, width: pad, height: pad };
-  const rightPad: Rect = { x: frameRight - pad, y: frameBottom - pad, width: pad, height: pad };
 
   const attackR = (compact ? L.attackDCompact : L.attackD) / 2;
   const smallR = (compact ? L.smallDCompact : L.smallD) / 2;
+  const arcR = compact ? L.arcRCompact : L.arcR;
+  const diagonal = Math.round(arcR * Math.SQRT1_2);
   const attack = circle(frameRight - attackR, frameBottom - attackR, attackR);
-  const skill = circle(attack.cx - attackR - L.gap - smallR, attack.cy, smallR);
-  const interact = circle(attack.cx, attack.cy - attackR - L.gap - smallR, smallR);
-
-  const promptWidth = Math.max(0, Math.min(L.promptMaxW, W - 2 * (pad + L.gap)));
+  const buttonGap = compact ? L.buttonGapCompact : L.buttonGap;
+  const dodge = circle(attack.hit.x - buttonGap - smallR, attack.cy, smallR);
+  const ultimate = circle(attack.cx - diagonal, attack.cy - diagonal, smallR);
+  const skill = circle(attack.cx, attack.cy - arcR, smallR);
+  const interact = circle(dodge.hit.x - buttonGap - smallR, attack.cy, smallR);
+  // 상호작용이 사라져도 안내·조작부의 위치를 고정한다.
+  const rightPad: Rect = {
+    x: interact.hit.x,
+    y: skill.hit.y,
+    width: frameRight - interact.hit.x,
+    height: frameBottom - skill.hit.y,
+  };
+  const promptLeft = leftPad.x + leftPad.width + L.gap;
+  const promptRight = rightPad.x - L.gap;
+  const promptWidth = Math.max(0, Math.min(L.promptMaxW, promptRight - promptLeft));
   const prompt = {
-    x: frame.x + (W - promptWidth) / 2,
+    x: Math.max(promptLeft, Math.min(frame.x + (W - promptWidth) / 2, promptRight - promptWidth)),
     width: promptWidth,
     bottom: frameBottom,
     maxHeight: L.promptLineH * L.promptMaxLines + L.promptPadY * 2,
@@ -143,6 +162,8 @@ export function computeTouchLayout(m: ViewportMetrics): TouchLayout {
     leftPad,
     rightPad,
     attack,
+    dodge,
+    ultimate,
     skill,
     interact,
     prompt,
@@ -157,6 +178,7 @@ function inside(rect: Rect, x: number, y: number): boolean {
 export function hitTestZone(layout: TouchLayout, x: number, y: number): TouchZone | null {
   if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
   if (inside(layout.attack.hit, x, y)) return 'attack';
+  if (inside(layout.dodge.hit, x, y)) return 'dodge';
   if (inside(layout.skill.hit, x, y)) return 'skill';
   if (inside(layout.interact.hit, x, y)) return 'interact';
   if (inside(layout.leftPad, x, y)) return 'stick';

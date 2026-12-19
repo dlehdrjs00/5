@@ -3,13 +3,13 @@
  *
  * - Phaser 키보드 플러그인을 쓰지 않고 window 의 keydown/keyup 을 **버블 단계**에서 듣는다.
  *   대화창/결과창(ui/)은 capture 단계에서 키를 가로채(stopImmediatePropagation) 씬 입력과 겹치지 않게 한다.
- * - 기본 바인딩은 meta.rules.defaultKeys (move = [위, 왼쪽, 아래, 오른쪽], attack, skill, interact).
- *   웹 테스트 편의용 보조 입력: Space·마우스 좌클릭 = 공격, ShiftLeft/ShiftRight = 스킬.
+ * - 기본 바인딩은 meta.rules.defaultKeys (move = [위, 왼쪽, 아래, 오른쪽], attack, skill, dodge, interact).
+ *   웹 테스트 편의용 보조 입력: Space·마우스 좌클릭 = 공격, ShiftLeft/ShiftRight = 스킬, KeyC = 회피.
  * - event.repeat(자동 반복)는 엣지(새로 눌림)로 치지 않고, 이미 눌린 것으로 기록된 키의 유지에만 쓴다.
  *   reset 뒤(blur·숨김·비활성화·씬 시작)에는 새 keydown 이 올 때까지 그 키를 눌린 것으로 보지 않는다
  *   (누르던 키의 자동 반복이 다음 화면이나 재개 뒤로 넘어가지 않게). 바인딩된 코드만 preventDefault 한다.
  * - 창 blur / 문서 숨김(visibilitychange) 시 모든 입력을 해제한다(키가 눌린 채 남는 현상 방지).
- * - 엣지 입력(attack/skill/interact 등)은 "직전 소비 이후 한 번이라도 눌렸는가"를 래치한다.
+ * - 엣지 입력(attack/skill/dodge/interact 등)은 "직전 소비 이후 한 번이라도 눌렸는가"를 래치한다.
  *   sample() 과 consumePress() 는 같은 래치를 공유한다 — 한 번의 누름은 한 소비자에게만 전달된다.
  * - 마우스 공격은 pointerTarget(캔버스)의 pointerType 'mouse' · 왼쪽 단추 pointerdown 만 받는다. 홀드 해제도 마우스
  *   포인터의 pointerup(왼쪽 단추)·pointercancel 만 본다 — 다른 손가락을 떼도 마우스 홀드는 유지되고,
@@ -29,7 +29,7 @@ import { TouchInputState, type TouchPressRole, type TouchRole } from './touch/To
 import { mergeInputs, type KeyInputSample, type MouseInputSample } from './touch/mergeInputs';
 import type { StickState } from './touch/stick';
 
-export type InputAction = 'up' | 'left' | 'down' | 'right' | 'attack' | 'skill' | 'interact';
+export type InputAction = 'up' | 'left' | 'down' | 'right' | 'attack' | 'skill' | 'dodge' | 'interact';
 
 export interface InputBindings {
   /** 동작별 KeyboardEvent.code 목록 (첫 항목이 기본 키) */
@@ -74,12 +74,14 @@ export const INPUT_ACTIONS: readonly InputAction[] = Object.freeze([
   'right',
   'attack',
   'skill',
+  'dodge',
   'interact',
 ]);
 
 /** 웹 테스트 편의용 보조 키 (기본 바인딩 뒤에 추가된다) */
 const AUX_ATTACK_CODES: readonly string[] = ['Space'];
 const AUX_SKILL_CODES: readonly string[] = ['ShiftLeft', 'ShiftRight'];
+const AUX_DODGE_CODES: readonly string[] = ['KeyC'];
 
 /** 마우스 좌클릭 버튼 번호 (PointerEvent.button) */
 const MOUSE_PRIMARY_BUTTON = 0;
@@ -93,7 +95,7 @@ function isTouchPointer(event: PointerEvent): boolean {
 }
 
 function isPressRole(action: InputAction): action is TouchPressRole {
-  return action === 'attack' || action === 'skill' || action === 'interact';
+  return action === 'attack' || action === 'skill' || action === 'dodge' || action === 'interact';
 }
 
 /**
@@ -132,6 +134,7 @@ export function buildBindings(rules: Rules): InputBindings {
       right: uniqueCodes([right]),
       attack: uniqueCodes([keys.attack, ...AUX_ATTACK_CODES]),
       skill: uniqueCodes([keys.skill, ...AUX_SKILL_CODES]),
+      dodge: uniqueCodes([keys.dodge, ...AUX_DODGE_CODES]),
       interact: uniqueCodes([keys.interact]),
     },
     mouseAttack: true,
@@ -207,7 +210,7 @@ export function isEditableTarget(target: EventTarget | null): boolean {
 }
 
 function emptyLatch(): Record<InputAction, boolean> {
-  return { up: false, left: false, down: false, right: false, attack: false, skill: false, interact: false };
+  return { up: false, left: false, down: false, right: false, attack: false, skill: false, dodge: false, interact: false };
 }
 
 export class InputManager {
@@ -385,7 +388,7 @@ export class InputManager {
   }
 
   /**
-   * 시뮬레이션 1틱용 입력 스냅샷. 엣지(attackPressed/skillPressed/interactPressed)는 소비된다.
+   * 시뮬레이션 1틱용 입력 스냅샷. 엣지(attackPressed/skillPressed/dodgePressed/interactPressed)는 소비된다.
    * 짧게 눌렀다 뗀 입력도 래치되어 다음 sample 에서 한 번 true 가 되며,
    * 그 sample 에서는 held/이동 축에도 반영된다(holdToRepeat 공격이 짧은 탭에서도 1회 나가도록).
    * 키·실제 마우스·터치는 mergeInputs 로 합친다(이동은 더하지 않고 최근 유효 입력원 하나).
@@ -405,6 +408,7 @@ export class InputManager {
       attackPressed: latch.attack,
       skillHeld: this.keyDown('skill'),
       skillPressed: latch.skill,
+      dodgePressed: latch.dodge,
       interactPressed: latch.interact,
     };
     const mouse: MouseInputSample = {
@@ -482,6 +486,7 @@ export class InputManager {
         stick: this.touch.isHeld('stick'),
         attack: this.touch.isHeld('attack'),
         skill: this.touch.isHeld('skill'),
+        dodge: this.touch.isHeld('dodge'),
         interact: this.touch.isHeld('interact'),
       },
       active: this.touch.activeCount,

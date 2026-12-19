@@ -72,7 +72,7 @@ describe('근접 기본 공격', () => {
     expect(sim.player.mp).toBe(60 - 4);
   });
 
-  it('만월 옥고리는 360° — 앞·뒤·위 모두 적중, 기본 우산(120°)은 뒤를 못 친다', () => {
+  it('만월 옥고리는 360° — 앞·뒤·위 모두 적중, 기본 우산(136°)은 뒤를 못 친다', () => {
     const jade = combatSim('soha');
     simState(jade).player.lootWeaponId = 'full_moon_jade';
     const front = spawnEnemyForTest(jade, 'rain_haechi', 280, 144, { frozen: true });
@@ -92,7 +92,7 @@ describe('근접 기본 공격', () => {
 
   it('휘두르기 원점은 플레이어 위치를 따라가고 방향은 고정된다', () => {
     const sim = combatSim('soha');
-    const e = spawnEnemyForTest(sim, 'rain_haechi', 330, 144, { frozen: true }); // 사거리 밖 (90 > 52+12)
+    const e = spawnEnemyForTest(sim, 'rain_haechi', 330, 144, { frozen: true }); // 사거리 밖 (90 > 62+12)
     const first = stepN(sim, 1, makeInput({ attackHeld: true }));
     expect(ofType(first, 'basicAttack')[0]).toMatchObject({ targetUid: null, dirDeg: 0 });
     expect(damagedOf(first, e.uid)).toHaveLength(0);
@@ -103,6 +103,37 @@ describe('근접 기본 공격', () => {
     expect(sw?.x).toBe(290);
     expect(sw?.dirDeg).toBe(0);
     expect(damagedOf(second, e.uid)).toHaveLength(1);
+  });
+
+  it.each([1, -1])('우산 첫 접촉 시 최대 6°만 보정하고 누적 회전하지 않는다 (방향 %i)', (sign) => {
+    const sim = combatSim('soha');
+    const side = (angle: number, r: number) => {
+      const rad = angle * sign * Math.PI / 180;
+      return spawnEnemyForTest(sim, 'rain_haechi', 240 + r * Math.cos(rad), 144 + r * Math.sin(rad), { frozen: true });
+    };
+    side(180, 170); // 첫 틱 조준 범위 밖. +X 쪽으로 빈 스윙을 시작한다.
+    sim.step(makeInput({ attackPressed: true }));
+    const first = side(83, 60); // 중심각 83°, 반지름 12. 반각 68°로는 미스, 74°로는 적중.
+    expect(damagedOf(stepN(sim, 1), first.uid)).toHaveLength(1);
+    expect(sim.player.swing?.dirDeg).toBeCloseTo(sign * 6);
+    const second = side(89, 60);
+    expect(damagedOf(stepN(sim, 5), second.uid)).toHaveLength(0);
+    expect(sim.player.swing?.dirDeg).toBeCloseTo(sign * 6);
+  });
+
+  it('우산은 보정 전 적중을 버리지 않고, 반대 방향으로 돌아서지 않는다', () => {
+    const sim = combatSim('soha');
+    spawnEnemyForTest(sim, 'rain_haechi', 420, 50, { frozen: true });
+    sim.step(makeInput({ attackPressed: true }));
+    const behind = spawnEnemyForTest(sim, 'rain_haechi', 200, 144, { frozen: true });
+    expect(damagedOf(stepN(sim, 1), behind.uid)).toHaveLength(0);
+    behind.x = 30;
+    const edge = spawnEnemyForTest(sim, 'rain_haechi', 247, 203, { frozen: true });
+    const direct = spawnEnemyForTest(sim, 'rain_haechi', 257, 80, { frozen: true });
+    const hits = stepN(sim, 1);
+    expect(damagedOf(hits, direct.uid)).toHaveLength(1);
+    expect(damagedOf(hits, edge.uid)).toHaveLength(0);
+    expect(sim.player.swing?.dirDeg).toBe(0);
   });
 
   it('대상이 없으면 이동 방향, 이동도 없으면 facing 으로 휘두른다', () => {

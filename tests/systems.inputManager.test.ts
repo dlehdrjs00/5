@@ -2,9 +2,10 @@
  * InputManager 의 DOM 접착(키보드·실제 마우스·터치 → InputSnapshot)을 node 에서 가짜 이벤트 대상으로 시험한다.
  * - window·document 는 생성자 옵션(windowTarget·documentTarget)으로, 캔버스·#app 은 EventTarget 으로 흉내 낸다
  *   (node 에는 PointerEvent·KeyboardEvent 가 없어 Event 에 필요한 필드를 붙여 보낸다).
- * - PC 동작(키 매핑, 보조 키, 래치, 수정 키 무시, blur·숨김 reset)은 7afcc93 과 같고, 바뀐 것은 둘뿐이다:
+ * - PC 동작(키 매핑, 보조 키, 래치, 수정 키 무시, blur·숨김 reset)은 7afcc93 과 같고, 차이점은 다음과 같다.
  *   ① 자동 반복 keydown 은 이미 눌린 키의 유지에만 쓰인다(reset 뒤에는 새 keydown 이 와야 눌린다)
  *   ② 캔버스 공격은 pointerType 'mouse' · 왼쪽 단추만, 마우스 홀드 해제도 마우스 포인터의 up/cancel 만.
+ *   ③ 공용 회피 키는 L·C이며 홀드 중 반복하지 않는다.
  * - 터치: 역할 고정, 짧은 탭, 정상 up/취소 구별, 캡처, 상호작용 대상 없을 때 래치 없음, 입력 병합, reset·비활성화·파괴.
  */
 import { describe, expect, it } from 'vitest';
@@ -82,6 +83,7 @@ const LAYOUT: TouchLayout = computeTouchLayout({ width: 844, height: 390, insets
 const STICK = { x: LAYOUT.leftPad.x + 60, y: LAYOUT.leftPad.y + 60 };
 const ATTACK = { x: LAYOUT.attack.cx, y: LAYOUT.attack.cy };
 const SKILL = { x: LAYOUT.skill.cx, y: LAYOUT.skill.cy };
+const DODGE = { x: LAYOUT.dodge.cx, y: LAYOUT.dodge.cy };
 const INTERACT = { x: LAYOUT.interact.cx, y: LAYOUT.interact.cy };
 const CENTER = { x: 422, y: 195 };
 
@@ -179,6 +181,7 @@ describe('기존 호출 호환', () => {
       attackPressed: false,
       skillPressed: false,
       skillHeld: false,
+      dodgePressed: false,
       interactPressed: false,
     });
     im.destroy();
@@ -561,6 +564,30 @@ describe('멀티터치 시나리오', () => {
     expect(atk(s)).toBe('PH');
   }
 
+  it('이동·공격 도중 세 번째 손가락의 회피를 다음 샘플에 한 번만 보내고, 드래그해도 역할을 바꾸지 않는다', () => {
+    const r = rig();
+    startMoveAndAttack(r);
+    r.touchDown(4, DODGE);
+    expect(r.im.touchView().held.dodge).toBe(true);
+    expect(r.sample()).toMatchObject({ moveX: 1, attackHeld: true, dodgePressed: true });
+    r.touchMove(4, SKILL);
+    expect(r.sample()).toMatchObject({ moveX: 1, attackHeld: true, dodgePressed: false, skillPressed: false });
+    r.touchUp(4);
+    expect(r.im.touchView().held.dodge).toBe(false);
+    expect(r.sample()).toMatchObject({ moveX: 1, attackHeld: true, dodgePressed: false });
+  });
+
+  it('가상 궁극기 자리는 상호작용이 가능할 때에도 래치·캡처가 없다', () => {
+    const r = rig();
+    r.interact.available = true;
+    const before = r.sample();
+    r.touchDown(2, { x: LAYOUT.ultimate.cx, y: LAYOUT.ultimate.cy });
+    expect(r.surface.captures.size).toBe(0);
+    r.touchMove(2, DODGE);
+    r.touchUp(2);
+    expect(r.sample()).toEqual(before);
+  });
+
   it('스틱 드래그 + 공격 홀드 + 스킬 탭 → 스킬 한 번, 이동·공격 유지', () => {
     const r = rig();
     startMoveAndAttack(r);
@@ -620,6 +647,69 @@ describe('멀티터치 시나리오', () => {
   });
 });
 
+describe('공용 회피 입력', () => {
+  it.each(['KeyL', 'KeyC'])('%s 기본·보조 키가 겹치지 않고, 자동 반복은 회피하지 않는다', (code) => {
+    const r = rig();
+    const { codes } = r.im.bindings;
+    expect(codes.dodge).toEqual(['KeyL', 'KeyC']);
+    expect(Object.values(codes).flat().filter((key) => key === code)).toHaveLength(1);
+    r.key(code, { ctrlKey: true });
+    expect(r.sample().dodgePressed).toBe(false);
+    r.key(code);
+    expect(r.sample().dodgePressed).toBe(true);
+    r.key(code, { repeat: true });
+    expect(r.im.isDown('dodge')).toBe(true);
+    expect(r.sample().dodgePressed).toBe(false);
+    r.keyUp(code);
+    expect(r.im.isDown('dodge')).toBe(false);
+  });
+
+  it('짧은 키·터치가 겹쳐도 한 번만 전달하고 UI가 소비한 입력은 재사용하지 않는다', () => {
+    const r = rig();
+    r.touchDown(4, DODGE);
+    r.touchUp(4);
+    expect(r.sample().dodgePressed).toBe(true);
+    expect(r.sample().dodgePressed).toBe(false);
+    r.touchDown(5, DODGE);
+    r.key(KEYS.dodge);
+    expect(r.im.consumePress('dodge')).toBe(true);
+    expect(r.sample().dodgePressed).toBe(false);
+    expect(r.im.consumePress('dodge')).toBe(false);
+  });
+
+  it.each(['터치 취소', '포커스 해제', '문서 숨김', '배치 변경', '일시정지'])('%s 시 대기 중인 회피와 홀드가 남지 않는다', (reason) => {
+    const r = rig();
+    r.touchDown(4, DODGE);
+    switch (reason) {
+      case '터치 취소':
+        r.touchCancel(4);
+        break;
+      case '포커스 해제':
+        r.key(KEYS.dodge);
+        r.win.dispatchEvent(new Event('blur'));
+        break;
+      case '문서 숨김':
+        r.key('KeyC');
+        r.doc.visibilityState = 'hidden';
+        r.doc.dispatchEvent(new Event('visibilitychange'));
+        break;
+      case '배치 변경':
+        r.im.cancelTouches();
+        break;
+      case '일시정지':
+        r.im.setEnabled(false);
+        r.im.setEnabled(true);
+        break;
+    }
+    expect(r.im.touchView().active).toBe(0);
+    expect(r.surface.captures.size).toBe(0);
+    expect(r.im.isDown('dodge')).toBe(false);
+    expect(r.sample().dodgePressed).toBe(false);
+    r.touchUp(4);
+    expect(r.sample().dodgePressed).toBe(false);
+  });
+});
+
 describe('reset · 비활성화 · 파괴 · 배치 변경', () => {
   it('reset 은 터치 역할·홀드·미소비 누름·캡처를 비우고, 그 손가락의 이후 이벤트는 무시된다', () => {
     const r = rig();
@@ -632,7 +722,7 @@ describe('reset · 비활성화 · 파괴 · 배치 변경', () => {
     expect(r.surface.captures.size).toBe(0);
     expect(r.im.touchView()).toEqual({
       stick: null,
-      held: { stick: false, attack: false, skill: false, interact: false },
+      held: { stick: false, attack: false, skill: false, dodge: false, interact: false },
       active: 0,
     });
     r.touchMove(2, { x: STICK.x + 60, y: STICK.y });
@@ -708,7 +798,7 @@ describe('reset · 비활성화 · 파괴 · 배치 변경', () => {
     r.touchDown(2, STICK);
     r.touchMove(2, { x: STICK.x + 10, y: STICK.y });
     const v = r.im.touchView();
-    expect(v.held).toEqual({ stick: true, attack: true, skill: false, interact: false });
+    expect(v.held).toEqual({ stick: true, attack: true, skill: false, dodge: false, interact: false });
     expect(v.active).toBe(2);
     expect(v.stick).toMatchObject({ originX: STICK.x, originY: STICK.y, moving: true });
     expect(atk(r.sample())).toBe('PH');

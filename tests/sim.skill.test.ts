@@ -31,114 +31,130 @@ function ofType<T extends SimEvent['type']>(events: readonly TickedEvent[], type
   return out;
 }
 
-describe('소하 스킬 petal_step (dash)', () => {
-  it('벽이 없으면 정확히 96px 이동, 350ms 무적, 경로의 적에게 1회 24 피해', () => {
+describe('소하 스킬 petal_step (slash)', () => {
+  it('시전 틱부터 9틱 제자리 고정, 입력 반대쪽 최근접 조준, 전방 다수에게 적당 1회', () => {
     const sim = combatSim('soha');
-    const keeper = spawnEnemyForTest(sim, 'rain_haechi', 60, 260, { frozen: true });
-    const target = spawnEnemyForTest(sim, 'rain_haechi', 300, 144, { frozen: true });
+    const front = spawnEnemyForTest(sim, 'rain_haechi', 300, 144, { frozen: true });
+    const side = spawnEnemyForTest(sim, 'rain_haechi', 292, 232, { frozen: true });
+    const back = spawnEnemyForTest(sim, 'rain_haechi', 150, 144, { frozen: true });
+    const outside = spawnEnemyForTest(sim, 'rain_haechi', 373, 144, { frozen: true });
     const castTick = sim.tick;
-    const ev = stepN(sim, 1, makeInput({ skillPressed: true, moveX: 1 }));
-    // PRE 이동(150px/s → 2.5px) 후 skill 단계에서 시전된다
-    const cast = ofType(ev, 'skillCast')[0]?.ev;
-    expect(cast).toMatchObject({ skillId: 'petal_step', skillType: 'dash', dirDeg: 0, x: 242.5, y: 144 });
-    const castX = cast?.x ?? 0;
-    expect(sim.player.x).toBe(castX + 8);
-    expect(sim.player.invulnEndTick).toBe(castTick + 21);
-    ev.push(...stepN(sim, 11, makeInput({ moveX: -1, attackHeld: true }))); // 이동·기본공격 잠금
-    expect(sim.player.x - castX).toBe(96);
-    expect(sim.player.y).toBe(144);
+    const input = makeInput({ moveX: -1, attackHeld: true });
+    const ev = stepN(sim, 1, { ...input, skillPressed: true });
+    expect(ofType(ev, 'skillCast')[0]?.ev).toMatchObject({
+      skillId: 'petal_step', skillType: 'slash', dirDeg: 0, x: 240, y: 144,
+    });
+    expect(sim.player.skill).toMatchObject({ startTick: castTick, endTick: castTick + 9, rangePx: 120, arcDeg: 144 });
+    expect(sim.isPlayerInvulnerable()).toBe(false);
+    ev.push(...stepN(sim, 7, input));
+    expect(sim.player.skill?.type).toBe('slash');
+    ev.push(...stepN(sim, 1, input));
     expect(sim.player.skill).toBeNull();
-    const ended = ofType(ev, 'dashEnded');
-    expect(ended).toHaveLength(1);
-    expect(ended[0]?.tick).toBe(castTick + 11);
-    expect(ended[0]?.ev.reason).toBe('range');
-    const hits = ofType(ev, 'enemyDamaged').filter((x) => x.ev.uid === target.uid);
-    expect(hits.map((x) => [x.ev.amount, x.ev.source])).toEqual([[24, 'dash']]);
-    expect(ofType(ev, 'enemyDamaged').filter((x) => x.ev.uid === keeper.uid)).toHaveLength(0);
+    expect(sim.player).toMatchObject({ x: 240, y: 144 });
+    expect(ofType(ev, 'enemyDamaged').map(({ ev: e }) => [e.uid, e.amount, e.source]))
+      .toEqual([[front.uid, 30, 'slash'], [side.uid, 30, 'slash']]);
+    expect(back.hp).toBe(back.maxHp);
+    expect(outside.hp).toBe(outside.maxHp);
     expect(ofType(ev, 'basicAttack')).toHaveLength(0);
-    // 쿨타임 7000ms
     expect(sim.player.skillReadyTick).toBe(castTick + 420);
-    expect(sim.getSkillCooldownRemainingMs()).toBe(7000 - (sim.tick - castTick) * (1000 / 60));
+    expect(sim.getSkillCooldownRemainingMs()).toBe(6850);
+    // 쿨타임 중 거부된 스킬은 이동/공격을 막지 않는다.
+    expect(sim.step({ ...input, skillPressed: true })).toContainEqual(expect.objectContaining({ type: 'basicAttack' }));
+    expect(sim.player.x).toBeLessThan(240);
   });
 
-  it('지울 수 있는 적탄만 제거하고, 지울 수 없는 탄/지면 공격은 남는다(무적으로 무시)', () => {
+  it('사거리 안 적이 없으면 이동 방향, 정지 시 마지막 시선으로 참격한다', () => {
+    for (const moving of [true, false]) {
+      const sim = combatSim('soha');
+      spawnEnemyForTest(sim, 'rain_haechi', 470, 280, { frozen: true });
+      simState(sim).player.facingDeg = 180;
+      const ev = stepN(sim, 1, makeInput({ skillPressed: true, moveY: moving ? -1 : 0 }));
+      expect(ofType(ev, 'skillCast')[0]?.ev.dirDeg).toBeCloseTo(moving ? -90 : 180);
+      expect(sim.player).toMatchObject({ x: 240, y: 144 });
+    }
+  });
+
+  it('범위 안의 모든 적 탄을 소거하지만 후방 탄과 지면 공격은 남는다', () => {
     const sim = combatSim('soha');
     const s = simState(sim);
     const lantern = spawnEnemyForTest(sim, 'mist_lantern', 60, 260, { frozen: true });
-    const erasable = spawnEnemyBulletForTest(sim, { x: 290, y: 164, attackKind: 'radial', erasable: true, color: '#F36993' });
-    const fanShot = spawnEnemyBulletForTest(sim, { x: 320, y: 124, attackKind: 'fan', erasable: true });
-    const solid = spawnEnemyBulletForTest(sim, { x: 310, y: 164, attackKind: 'line', erasable: false });
-    const ev = stepN(sim, 1, makeInput({ skillPressed: true, moveX: 1 }));
+    spawnEnemyBulletForTest(sim, { x: 290, y: 164, attackKind: 'radial' });
+    spawnEnemyBulletForTest(sim, { x: 320, y: 124, attackKind: 'fan' });
+    spawnEnemyBulletForTest(sim, { x: 310, y: 164, attackKind: 'line', erasable: false });
+    const behind = spawnEnemyBulletForTest(sim, { x: 170, y: 144 });
     s.pendingPlayerHits.push({ ownerUid: lantern.uid, damage: 3, sourceKind: 'ground' });
-    ev.push(...stepN(sim, 11, makeInput()));
-    const erased = ofType(ev, 'bulletErased');
-    expect(erased).toHaveLength(2);
-    expect(erased.every((x) => x.ev.by === 'dash' && x.ev.color === '#EF485C')).toBe(true);
-    expect(sim.projectiles).toContain(solid);
-    expect(sim.projectiles).not.toContain(erasable);
-    expect(sim.projectiles).not.toContain(fanShot);
-    expect(ofType(ev, 'playerHitIgnored')).toHaveLength(1);
-    expect(ofType(ev, 'playerDamaged')).toHaveLength(0);
-  });
-
-  it('탄 제거 경계: 대시 이동 구간에서 hitRadiusPx + 탄 반지름 이내면 지우고(by dash, vfxColor) 0.5px 더 멀면 남긴다 (양쪽)', () => {
-    const data = freshData();
-    const skill = data.characters.find((c) => c.id === 'soha')?.skill;
-    if (skill === undefined || skill.type !== 'dash') throw new Error('소하 대시 스킬 정의가 없다');
-    expect(skill.canClearBullets).toBe(true);
-    const reach = skill.hitRadiusPx + data.meta.rules.attacks.projectileRadiusPx;
-    const sim = combatSim('soha');
-    spawnEnemyForTest(sim, 'rain_haechi', 60, 260, { frozen: true }); // 방 정리를 막는다 (경로 밖)
-    const p = sim.player;
-    const x = p.x + skill.range / 2; // 대시 경로 한가운데 (오른쪽으로 대시)
-    const near = [spawnEnemyBulletForTest(sim, { x, y: p.y + reach - 0.5 }), spawnEnemyBulletForTest(sim, { x, y: p.y - (reach - 0.5) })];
-    const far = [spawnEnemyBulletForTest(sim, { x, y: p.y + reach + 0.5 }), spawnEnemyBulletForTest(sim, { x, y: p.y - (reach + 0.5) })];
     const ev = stepN(sim, 1, makeInput({ skillPressed: true, moveX: 1 }));
-    ev.push(...stepN(sim, msToTicksCeil(skill.duration, data.meta.rules.tickHz)));
-    expect(ofType(ev, 'dashEnded')).toHaveLength(1);
-    expect(ofType(ev, 'bulletErased').map((x) => [x.ev.by, x.ev.color])).toEqual(near.map(() => ['dash', skill.vfxColor]));
-    for (const b of near) expect(sim.projectiles).not.toContain(b);
-    expect(sim.projectiles).toEqual(far);
+    const erased = ofType(ev, 'bulletErased');
+    expect(erased).toHaveLength(3);
+    expect(erased.every((x) => x.ev.by === 'slash' && x.ev.color === '#EF485C')).toBe(true);
+    expect(sim.projectiles).toEqual([behind]);
+    expect(ofType(ev, 'playerDamaged')[0]?.ev).toMatchObject({ amount: 3, sourceKind: 'ground' });
   });
 
-  it('벽에 막히면 그 자리에서 멈춘다 (wall)', () => {
+  it('부채꼴 양쪽·사거리 경계에서 탄 반지름까지 포함해 소거하고, 0.5px 밖은 보존한다', () => {
     const sim = combatSim('soha');
     spawnEnemyForTest(sim, 'rain_haechi', 60, 260, { frozen: true });
-    simState(sim).player.x = 440;
-    const ev = stepN(sim, 12, makeInput({ skillPressed: true, moveX: 1 }));
-    expect(sim.player.x).toBe(472);
-    expect(ofType(ev, 'dashEnded')[0]?.ev.reason).toBe('wall');
+    const r = sim.data.meta.rules.attacks.projectileRadiusPx;
+    const border = (extra: number) => {
+      const edge = (sign: number) => {
+        const t = 72 * Math.PI / 180;
+        const x = 240 + 90 * Math.cos(t) - (r + extra) * Math.sin(t);
+        const y = 144 + sign * (90 * Math.sin(t) + (r + extra) * Math.cos(t));
+        return spawnEnemyBulletForTest(sim, { x, y });
+      };
+      return [edge(1), edge(-1), spawnEnemyBulletForTest(sim, { x: 240 + 120 + r + extra, y: 144 })];
+    };
+    border(0);
+    const outside = border(0.5);
+    const ev = stepN(sim, 1, makeInput({ skillPressed: true, moveX: 1 }));
+    expect(ofType(ev, 'bulletErased')).toHaveLength(3);
+    expect(sim.projectiles).toEqual(outside);
   });
 
-  it('이동 입력이 없으면 가장 가까운 적(160px) 방향, 그것도 없으면 facing', () => {
+  it('마지막 활성 틱에 진입한 적·적탄까지 처리하며 다음 틱에는 판정이 없다', () => {
     const sim = combatSim('soha');
-    spawnEnemyForTest(sim, 'rain_haechi', 240, 60, { frozen: true }); // 위쪽 84px
-    const ev = stepN(sim, 1, makeInput({ skillPressed: true }));
-    expect(ofType(ev, 'skillCast')[0]?.ev.dirDeg).toBeCloseTo(-90, 9);
-
-    const sim2 = combatSim('soha');
-    spawnEnemyForTest(sim2, 'rain_haechi', 470, 280, { frozen: true }); // 160px 밖
-    simState(sim2).player.facingDeg = 180;
-    const ev2 = stepN(sim2, 1, makeInput({ skillPressed: true }));
-    expect(ofType(ev2, 'skillCast')[0]?.ev.dirDeg).toBe(180);
+    const late = spawnEnemyForTest(sim, 'rain_haechi', 60, 260, { frozen: true });
+    const def = simState(sim).character.skill;
+    sim.step(makeInput({ skillPressed: true }));
+    stepN(sim, msToTicksCeil(def.duration, sim.tickHz) - 2);
+    late.x = 300;
+    late.y = 144;
+    const spawn = () => spawnEnemyBulletForTest(sim, { x: 280, y: 144 });
+    spawn();
+    const last = stepN(sim, 1);
+    expect(ofType(last, 'enemyDamaged')[0]?.ev.uid).toBe(late.uid);
+    expect(ofType(last, 'bulletErased')).toHaveLength(1);
+    const after = spawn();
+    spawnEnemyForTest(sim, 'rain_haechi', 300, 144, { frozen: true });
+    expect(ofType(stepN(sim, 1), 'enemyDamaged')).toHaveLength(0);
+    expect(sim.projectiles).toEqual([after]);
   });
 
-  it('무적 대시로 돌진을 통과하면 그 돌진은 다시 맞히지 못한다 (접촉 = 1회 시도)', () => {
+  it('루팅한 각궁에서 이미 발사된 아군 탄은 참격과 회피 중에도 날아가 적중한다', () => {
     const sim = combatSim('soha');
-    const s = simState(sim);
-    // 첫 틱부터 플레이어(240)와 겹치는 위치에서 +X 로 돌진 — 약 8틱 동안 통과한다
-    const haechi = spawnEnemyForTest(sim, 'rain_haechi', 225, 144, { active: true });
-    haechi.ai = 'charge';
-    haechi.stateStartTick = s.tick;
-    haechi.lockedDirX = 1;
-    haechi.lockedDirY = 0;
-    haechi.lockedDirDeg = 0;
-    s.player.invulnEndTick = s.tick + 3;
-    const ev = stepN(sim, 20, makeInput());
-    expect(haechi.chargeHits).toBe(1);
-    expect(ofType(ev, 'playerHitIgnored')).toHaveLength(1);
-    expect(ofType(ev, 'playerDamaged')).toHaveLength(0);
-    expect(haechi.x).toBeGreaterThan(260); // 무적이 끝난 뒤에도 겹쳐 지나갔다
+    simState(sim).player.lootWeaponId = 'willow_bow';
+    const target = spawnEnemyForTest(sim, 'rain_haechi', 310, 144, { frozen: true });
+    sim.step(makeInput({ attackPressed: true }));
+    const slash = sim.step(makeInput({ skillPressed: true }));
+    expect(slash).toContainEqual(expect.objectContaining({ type: 'enemyDamaged', source: 'slash' }));
+    expect(slash.some(({ type }) => type === 'bulletErased')).toBe(false);
+    sim.step(makeInput({ dodgePressed: true, moveY: -1 }));
+    const hits = ofType(stepN(sim, 7), 'enemyDamaged');
+    expect(sim.player.dodge).not.toBeNull();
+    expect(hits.map(({ ev }) => [ev.uid, ev.source])).toEqual([[target.uid, 'projectile']]);
+  });
+
+  it('MP 부족으로 참격이 거부된 틱에는 정상 속도로 이동한다', () => {
+    const sim = combatSim('soha');
+    const { character, player } = simState(sim);
+    character.skill.mpCost = 1;
+    player.mp = 0;
+    spawnEnemyForTest(sim, 'rain_haechi', 440, 144, { frozen: true });
+    const { x } = player;
+    const ev = sim.step(makeInput({ skillPressed: true, moveX: 1 }));
+    expect(ev).toContainEqual({ type: 'skillRejected', skillId: 'petal_step', reason: 'insufficientMp' });
+    expect(player.x).toBeCloseTo(x + player.speedPxS / sim.tickHz);
+    expect(sim.getSkillCooldownRemainingMs()).toBe(0);
   });
 
   it('쿨타임 중 재시전은 거부된다', () => {

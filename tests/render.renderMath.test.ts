@@ -363,7 +363,7 @@ describe('플레이어 피격 플래시 > 무적 깜박임 (R5-07)', () => {
     }
   });
 
-  it('무적이 아니거나 대시 중이면 깜박이지 않는다', () => {
+  it('무적이 아니거나 회피 중이면 깜박이지 않는다', () => {
     for (let t = hurtUntil; t < hurtUntil + periodMs * 4; t += 7) {
       expect(playerFlashState(t, hurtUntil, false, false).alpha).toBe(1);
       expect(playerFlashState(t, hurtUntil, true, true).alpha).toBe(1);

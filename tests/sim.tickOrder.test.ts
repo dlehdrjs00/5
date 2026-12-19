@@ -45,7 +45,7 @@ function orderPair(first: TickPhase, second: TickPhase): [GameData, GameData] {
   return [base, swapped];
 }
 
-/** 1번(일반) 방 전투: 로스터를 비우고, 무기 사거리·대시 탐색 범위 밖 구석에 정리를 미루는 정지 적 하나만 둔다 */
+/** 1번(일반) 방 전투: 로스터를 비우고, 무기 사거리·참격 범위 밖 구석에 정리를 미루는 정지 적 하나만 둔다 */
 function holdSim(data: GameData): RunSimulation {
   const sim = new RunSimulation({ data, characterId: 'soha', seed: 2 });
   sim.step(makeInput());
@@ -64,9 +64,9 @@ function makeShieldRegenDueNow(sim: RunSimulation): void {
 }
 
 describe('tickOrder — 단계 순서를 바꾸면 결과가 바뀐다 (데이터 주도)', () => {
-  it('skill → basic: 같은 틱의 공격·스킬 입력은 대시만 시전(locksBasic) — basic 을 앞으로 옮기면 휘두른 뒤 대시가 휘두르기를 취소(cancelActiveSwing)', () => {
+  it('skill → basic: 같은 틱의 공격·스킬 입력은 참격만 시전(locksBasic) — basic 을 앞으로 옮기면 휘두른 뒤 참격이 휘두르기를 취소(cancelActiveSwing)', () => {
     const skill = raw.characters.find((c) => c.id === 'soha')?.skill;
-    if (skill === undefined || skill.type !== 'dash') throw new Error('소하 대시 스킬 정의가 없다');
+    if (skill === undefined || skill.type !== 'slash') throw new Error('소하 참격 스킬 정의가 없다');
     expect(skill.locksBasic).toBe(true);
     expect(skill.cancelActiveSwing).toBe(true);
     const [base, swapped] = orderPair('skill', 'basic');
@@ -77,11 +77,11 @@ describe('tickOrder — 단계 순서를 바꾸면 결과가 바뀐다 (데이�
     };
     const a = run(base);
     expect(a.t).toEqual(['skillCast']);
-    expect(a.sim.player.skill?.type).toBe('dash');
+    expect(a.sim.player.skill?.type).toBe('slash');
     expect(a.sim.player.swing).toBeNull();
     const b = run(swapped);
     expect(b.t).toEqual(['basicAttack', 'skillCast']);
-    expect(b.sim.player.skill?.type).toBe('dash');
+    expect(b.sim.player.skill?.type).toBe('slash');
     expect(b.sim.player.swing).toBeNull();
   });
 

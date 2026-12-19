@@ -4,7 +4,7 @@
  * 화면 좌표의 안내와 가상 버튼은 touchControls.css 에서 따로 배치한다.
  */
 .ss-hud.is-touch .ss-hud__bottom,
-.ss-hud.is-touch .ss-skill__key {
+.ss-hud.is-touch .ss-hud__section--abilities {
   display: none;
 }
 
@@ -32,40 +32,6 @@
   padding: 3px 6px;
   row-gap: 2px;
   margin-bottom: 4px;
-}
-
-/* 원형 쿨타임 옆에 상태를 놓고 긴 스킬명에는 한 행을 전부 쓴다. */
-.ss-hud.is-touch .ss-skill {
-  display: grid;
-  grid-template-columns: 60px 1fr;
-  grid-template-areas:
-    'ring title'
-    'ring state'
-    'name name';
-  gap: 4px 6px;
-  justify-items: center;
-  padding: 8px 6px 4px;
-}
-
-.ss-hud.is-touch .ss-skill__head {
-  grid-area: title;
-  align-self: end;
-  justify-content: center;
-}
-
-.ss-hud.is-touch .ss-skill__status {
-  grid-area: state;
-  align-self: start;
-}
-
-.ss-hud.is-touch .ss-skill__ring {
-  grid-area: ring;
-  width: 56px;
-  height: 56px;
-}
-
-.ss-hud.is-touch .ss-skill__name {
-  grid-area: name;
 }
 
 /* 가로 화면이 낮으면 초상화·여백을 줄이고 등급과 이름을 아이콘 옆에 모은다.
@@ -99,8 +65,12 @@
     margin-bottom: 2px;
     padding: 3px 4px;
   }
+}
 
-  .ss-hud.is-touch .ss-skill {
-    padding-bottom: 2px;
+/* 작은 화면 중앙은 참격이 지나므로 띠를 전장 위쪽에 고정한다.
+   하단의 회피·상호작용과 분리하고 기존 고정 페이드와 얼굴 크롭은 유지한다. */
+@media (max-width: 740px), (max-height: 335px) {
+  .ss-hud.is-touch ~ .ss-cutin-layer .ss-cutin {
+    top: 26%;
   }
 }

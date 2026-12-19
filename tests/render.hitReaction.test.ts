@@ -13,6 +13,8 @@ vi.mock('phaser', () => ({ CANVAS: 1, BlendModes: { ADD: 1, NORMAL: 0 } }));
 class Sprite {
   readonly anims = { isPlaying: false, timeScale: 1, stop: vi.fn() };
   readonly texture: { key: string };
+  readonly frame = { name: 0 };
+  visible = true;
   readonly displayWidth = 16;
   readonly displayHeight = 16;
   readonly destroy = vi.fn();
@@ -28,7 +30,8 @@ class Sprite {
   constructor(readonly scene: unknown, key: string) { this.texture = { key }; }
   setOrigin() { return this; }
   setFlipX() { return this; }
-  setVisible() { return this; }
+  setTexture() { return this; }
+  setVisible(value: boolean) { this.visible = value; return this; }
   setAngle() { return this; }
   setBlendMode(value: number) { this.blendMode = value; return this; }
   setPosition(x: number, y: number) { this.x = x; this.y = y; return this; }
@@ -42,9 +45,11 @@ class Sprite {
 
 function fixture(canvas = false) {
   const objects = new Map<string, Sprite>();
+  const shadows: Sprite[] = [];
   function add(_x: number, _y: number, key: string) {
     const sprite = new Sprite(scene, key);
-    objects.set(key, sprite);
+    if (key === 'sd.soha' && objects.has(key)) shadows.push(sprite);
+    else objects.set(key, sprite);
     return sprite;
   }
   const scene = {
@@ -59,7 +64,7 @@ function fixture(canvas = false) {
   const actor = Object.freeze({ x: 90, y: 100, alive: true, radius: 10, hp: 10, maxHp: 10, facingDeg: 0, lastHitTick: 100 });
   const state = {
     data, characterId: 'soha', tick: 100,
-    player: Object.freeze({ ...actor, skill: null }),
+    player: Object.freeze({ ...actor, skill: null, dodge: null }),
     isPlayerInvulnerable: () => true,
     enemies: [Object.freeze({ ...actor, defId: 'test', uid: 1 })],
     boss: Object.freeze({ ...actor, defId: 'boss', uid: 2, phase: 2 }),
@@ -71,7 +76,7 @@ function fixture(canvas = false) {
   function step(delta = 0) { layer.render(view, ms += delta, delta); }
   step();
   function kill() { state.enemies = []; layer.killCombatant(1, ms); }
-  return { layer, view, step, kill, enemy: objects.get('enemy.test')!, boss: objects.get('boss.boss')!, player: objects.get('sd.soha')! };
+  return { layer, view, step, kill, shadows, enemy: objects.get('enemy.test')!, boss: objects.get('boss.boss')!, player: objects.get('sd.soha')! };
 }
 
 describe('피격·소멸 표시', () => {
@@ -156,6 +161,25 @@ describe('피격·소멸 표시', () => {
     }
     layer.killCombatant(2, 320);
     expect(boss.destroy).toHaveBeenCalledOnce();
+  });
+
+  it('회피 잔상은 두 장까지만 재사용하고 동작 줄이기를 켜면 즉시 숨긴다', () => {
+    const { layer, view, shadows, player } = fixture();
+    const dodge = { startTick: 100, endTick: 111, startX: 90, startY: 100, dirX: 1, dirY: 0, dirDeg: 0 };
+    const moving = { ...view, player: { ...view.player, dodge } } as RunSimView;
+    for (const ms of [300, 375, 450]) layer.render(moving, ms, 1);
+    expect(shadows).toHaveLength(2);
+    for (const sprite of shadows) {
+      expect(sprite.visible).toBe(true);
+      expect(sprite.depth).toBeLessThan(player.depth);
+      expect(sprite.alpha).toBeLessThan(1);
+    }
+    expect(player).toMatchObject({ alpha: 1, tintFill: false });
+    layer.setReducedMotion(true);
+    layer.render(moving, 550, 100);
+    expect(shadows.every(a => !a.visible)).toBe(true);
+    layer.destroy();
+    for (const sprite of shadows) expect(sprite.destroy).toHaveBeenCalledOnce();
   });
 
   it('소멸 도중 방을 옮겨도 이전 잔상을 남기지 않는다', () => {

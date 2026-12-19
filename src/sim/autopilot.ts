@@ -22,6 +22,7 @@
  *   곧 46 을 넘을 때. 사람은 그 자리에서 눌러 지나갈 수 있다).
  */
 import { EMPTY_INPUT, type Combatant, type InputSnapshot, type RunSimView } from './simTypes';
+import { dirFromDeg, pointSegmentDistance } from './geometry';
 
 /**
  * 자동 조종 조작 상수 (게임 데이터가 아닌 디버그 조작 튜닝 값).
@@ -35,6 +36,9 @@ const AUTOPILOT_TUNING = Object.freeze({
   rangedKeepDistancePx: 150,
   /** 스킬 입력 주기(틱): tick 이 이 값의 배수인 틱에 스킬 키를 누른다 */
   skillPeriodTicks: 90,
+  /** 시연 중 적탄이 이 시간 안에 닿거나 지면·돌진 예고가 끝나갈 때 스텝 */
+  bulletLookaheadS: 0.08,
+  dodgeTelegraphProgress: 0.85,
   /** 바닥 무기 앞에서 멈추는 거리(px) */
   lootStopPx: 6,
   /** 문 앞에서 멈추는 거리(px) */
@@ -60,9 +64,40 @@ function wantsFloorItem(view: RunSimView): boolean {
   return loot.replaceDestroysOld || view.player.lootWeaponId === null;
 }
 
+/** 화면에 보이는 위협만 이용한다. 좌우 중 방 중앙에 가까운 쪽으로 피한다. */
+function evadeThreat(view: RunSimView, input: InputSnapshot): void {
+  const p = view.player;
+  if (view.isPlayerInvulnerable() || p.dodge || view.getDodgeCooldownRemainingMs() > 0) return;
+  const [w, h] = view.data.meta.rules.roomSizePx;
+  const sideStep = (dx: number, dy: number): void => {
+    const sign = (h / 2 - p.y) * dx - (w / 2 - p.x) * dy < 0 ? -1 : 1;
+    input.moveX = -dy * sign;
+    input.moveY = dx * sign;
+    input.dodgePressed = true;
+    input.skillPressed = false;
+  };
+  for (const t of view.telegraphs) {
+    if (t.progress < AUTOPILOT_TUNING.dodgeTelegraphProgress) continue;
+    if (t.kind === 'groundCircle' && Math.hypot(p.x - t.x, p.y - t.y) <= p.radius + t.radiusPx) {
+      return sideStep(1, 0);
+    }
+    if (t.kind === 'chargePath') {
+      const { x, y } = dirFromDeg(t.dirDeg);
+      const d = pointSegmentDistance(p.x, p.y, t.x, t.y, t.x + x * t.lengthPx, t.y + y * t.lengthPx);
+      if (d <= p.radius + t.widthPx / 2) return sideStep(x, y);
+    }
+  }
+  for (const b of view.projectiles) {
+    if (b.owner !== 'enemy') continue;
+    const ahead = b.speedPxS * AUTOPILOT_TUNING.bulletLookaheadS;
+    const d = pointSegmentDistance(p.x, p.y, b.x, b.y, b.x + b.dirX * ahead, b.y + b.dirY * ahead);
+    if (d <= p.radius + b.radius) return sideStep(b.dirX, b.dirY);
+  }
+}
+
 /**
  * 결정론적 자동 조종 입력 (뷰만 보고 결정).
- * 전투 중: 가장 가까운 적에게 접근(근접) / 거리 유지(원거리) + 공격 유지 + 주기적 스킬.
+ * 전투 중: 가장 가까운 적에게 접근(근접) / 거리 유지(원거리) + 공격 유지 + 주기적 스킬 + 위험 시 회피.
  * 비전투: 주울 바닥 무기가 있으면(wantsFloorItem) 첫 바닥 무기로, 없으면 문으로 이동해 상호작용.
  */
 export function autopilotInput(view: RunSimView): InputSnapshot {
@@ -100,6 +135,7 @@ export function autopilotInput(view: RunSimView): InputSnapshot {
     }
     inp.attackHeld = true;
     inp.skillPressed = view.tick % t.skillPeriodTicks === 0;
+    evadeThreat(view, inp);
     return inp;
   }
   const item = wantsFloorItem(view) ? view.floorItems[0] : undefined;
