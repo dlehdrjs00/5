@@ -172,6 +172,8 @@ class CharacterColumn {
       portraitUrl: card.portraitUrl,
       side,
       width: HUB_PORTRAIT_WIDTH,
+      // 하단까지 이어지는 LD를 3:4 프레임에 붙인다. 정수 배율로 내리면 다리 아래가 뜬다.
+      pixelScale: 'fill',
     });
     // 허브 화면의 click 캡처에서 탭 가드를 적용할 세 가지 확정 동작만 표시한다.
     this.portrait.el.dataset.hubConfirm = 'talk';

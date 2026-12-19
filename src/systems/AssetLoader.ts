@@ -11,7 +11,7 @@
  */
 import * as Phaser from 'phaser';
 import type { GameData } from '../types/gameData';
-import { ASSET_BASE_PATH, buildAssetManifest, findUnknownVfxNames } from './AssetManifest';
+import { ASSET_BASE_PATH, buildAssetManifest, findUnknownVfxNames, sdAnimations } from './AssetManifest';
 import type { AssetEntry } from './AssetManifest';
 import { PlaceholderTextureFactory, applyPixelFilter, registerSheetFrames } from './PlaceholderTextureFactory';
 
@@ -96,7 +96,7 @@ export class AssetLoader {
       if (textures.exists(entry.key)) report.placeholders.push(entry.key);
     }
 
-    this.registerAnims();
+    this.registerAnims(report);
     for (const message of findUnknownVfxNames(this.data)) console.warn(`[AssetLoader] ${message}`);
     console.info(
       `[AssetLoader] 텍스처 ${this.manifest.length}개 준비 — PNG ${report.loaded.length}개, ` +
@@ -163,13 +163,16 @@ export class AssetLoader {
   }
 
   /** 모든 AnimSpec 을 전역 애니메이션 매니저에 등록 (이미 있으면 건너뜀) */
-  private registerAnims(): void {
+  private registerAnims(report: AssetReport): void {
     const anims = this.scene.anims;
     const textures = this.scene.textures;
     for (const entry of this.manifest) {
       if (!entry.anims || !textures.exists(entry.key)) continue;
       const texture = textures.get(entry.key);
-      for (const spec of entry.anims) {
+      const specs = entry.placeholder.type === 'sd' && !report.loaded.includes(entry.key)
+        ? sdAnimations(entry.placeholder.characterId, false)
+        : entry.anims;
+      for (const spec of specs) {
         if (anims.exists(spec.key)) continue;
         let frames = spec.frames.filter((f) => texture.has(String(f)));
         if (frames.length === 0) {

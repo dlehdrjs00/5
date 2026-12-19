@@ -19,7 +19,7 @@ import { DEPTH, entityDepth } from './depth';
 import { FALLBACK_COLORS, RENDER_COLORS, darkenColor, hexToNumber, lightenColor, mixColor } from './colors';
 import { MascotFollower } from './MascotFollower';
 import { ENEMY_HP_BAR, SPRITE_ORIGIN_Y, placeEnemyHpBar, playerFlashState, type Box } from './renderMath';
-import { frameSize, playLoop, resolveTexture, setAnimSpeed, textureOr } from './textures';
+import { SD_FOOT_ROW, faceSd, frameSize, loadedSdAxis, playLoop, resolveTexture, setAnimSpeed, textureOr } from './textures';
 import type { VfxLayer } from './VfxLayer';
 
 /** 피격 플래시 지속(틱) — lastHitTick 기준 */
@@ -56,6 +56,7 @@ interface CombatantVisual {
 
 interface PlayerVisual {
   characterId: string;
+  bodyAxis: number | null;
   character: CharacterDef;
   sprite: Phaser.GameObjects.Sprite;
   shadow: Phaser.GameObjects.Image;
@@ -251,6 +252,7 @@ export class EntityLayer {
     aura.setDepth(DEPTH.shadow + 0.5);
     this.player = {
       characterId: id,
+      bodyAxis: loadedSdAxis(scene, resolved.key),
       character,
       sprite,
       shadow,
@@ -262,7 +264,7 @@ export class EntityLayer {
       facingLeft: false,
       hurtUntilMs: 0,
     };
-    this.mascot = new MascotFollower(scene, character);
+    this.mascot = new MascotFollower(scene, character, this.player.bodyAxis !== null);
     this.mascot.setBounds(this.safeArea);
     return this.player;
   }
@@ -274,7 +276,7 @@ export class EntityLayer {
     const sprite = pv.sprite;
     pv.facingLeft = facingLeftOf(p.facingDeg, pv.facingLeft);
     sprite.setPosition(p.x, p.y);
-    sprite.setFlipX(pv.facingLeft);
+    faceSd(sprite, pv.facingLeft, pv.bodyAxis);
     sprite.setDepth(entityDepth(p.y));
     const dashing = p.skill !== null && p.skill.type === 'dash';
     const pulsing = p.skill !== null && p.skill.type === 'targetPulse';
@@ -287,7 +289,7 @@ export class EntityLayer {
       sprite.setAlpha(0.85);
       pv.shadow.setPosition(p.x, p.y + p.radius * 0.6).setScale(1.4, 1).setAlpha(0.6);
       pv.aura.setVisible(false);
-      this.mascot?.update(dtMs, timeMs, p.x, p.y - 4, pv.facingLeft, entityDepth(p.y) + 0.005);
+      this.mascot?.update(dtMs, timeMs, p.x, p.y - 4, pv.facingLeft, sprite.depth);
       this.mascot?.setAlpha(0.6);
       return;
     }
@@ -304,7 +306,8 @@ export class EntityLayer {
     // 그림자 (발밑)
     const shadowW = frameSize(this.scene, this.shadowKey, 16, 6).w;
     const shadowScale = (p.radius * 2) / Math.max(1, shadowW);
-    pv.shadow.setPosition(p.x, p.y + p.radius * 0.7).setScale(shadowScale).setAlpha(1);
+    const footOffset = pv.bodyAxis === null ? p.radius * 0.7 : SD_FOOT_ROW - sprite.displayOriginY;
+    pv.shadow.setPosition(p.x, p.y + footOffset).setScale(shadowScale).setAlpha(1);
 
     // 수채화 정원(targetPulse) 지속 중: 발밑 물빛 고리
     if (pulsing) {
@@ -326,7 +329,7 @@ export class EntityLayer {
     }
 
     this.mascot?.setAlpha(1);
-    this.mascot?.update(dtMs, timeMs, p.x, p.y, pv.facingLeft, entityDepth(p.y) + 0.005);
+    this.mascot?.update(dtMs, timeMs, p.x, p.y, pv.facingLeft, sprite.depth);
   }
 
   private spawnAfterimage(pv: PlayerVisual, timeMs: number): void {

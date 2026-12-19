@@ -353,7 +353,7 @@
     linear-gradient(180deg, #17214a 0%, #0d1430 62%, #0a0f26 100%);
 }
 
-/* 기본은 프레임을 꽉 채운다. 확대 표시(허브 LD)는 PortraitFrame 이 기기 픽셀 정수 배율 상자를
+/* 기본은 프레임을 꽉 채운다. 정수 배율 모드에서는 PortraitFrame 이 기기 픽셀 정수 배율 상자를
    인라인 left/top/width/height 로 덮어써 가운데에 두고(data-pixel-scale='integer'), 남는 여백은 배경이 보인다 */
 .ss-portrait__img {
   position: absolute;
@@ -415,6 +415,12 @@
   box-shadow:
     0 0 0 2px var(--ss-dark-ink),
     2px 2px 0 2px rgba(3, 5, 13, 0.55);
+}
+
+/* 찻집에서는 우산과 머리 위 물고리 고리를 피해 왼쪽 위 여백을 쓴다. */
+.ss-hub__col .ss-portrait__status {
+  left: 10px;
+  transform: none;
 }
 
 .ss-portrait__status[data-status='selected'] {

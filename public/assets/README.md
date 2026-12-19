@@ -1,7 +1,7 @@
 # public/assets — 실제 아트 교체 가이드
 
-지금 게임의 모든 그림(SD 캐릭터, 마스코트, 적, 보스, 무기, 타일, 허브 소품, VFX, LD 포트레이트)은
-`PlaceholderTextureFactory`가 실행할 때 `src/data/sunshower_mvp.json`의 색을 읽어 만든 **플레이스홀더**입니다.
+Phase 2.0-A에서 소하·연하의 SD와 기본 LD는 정식 PNG 4장(§5-1)을 씁니다.
+그 밖의 그림 42개와 불러오지 못한 파일은 `PlaceholderTextureFactory`가 게임 데이터의 색을 읽어 그립니다.
 
 - 캐릭터·마스코트·적·보스·무기·투사체·VFX·포트레이트는 각 항목의 `palette` / `color` / `vfxColor`를 그대로 씁니다.
 - 던전 타일·문, 허브 바닥·벽·물·소품, 허브 배경(창틀·들보·툇마루·연못 반사)은 데이터에 환경 전용 색 필드가 없으므로
@@ -16,12 +16,13 @@
 
 ## 1. 교체 방법 (3단계)
 
-1. PNG를 아래 권장 폴더에 저장합니다. 예: `public/assets/portraits/soha.png`
+1. 예를 들어 보슬을 교체하려면 `public/assets/mascots/boseul.png`에 저장합니다.
 2. `src/systems/AssetManifest.ts`의 `ASSET_FILE_MAP`에 한 줄을 추가합니다.
 
    ```ts
    export const ASSET_FILE_MAP: Readonly<Record<string, string>> = Object.freeze({
-     'portrait.soha': 'portraits/soha.png',
+     // 기존 매핑을 유지하고 다음 줄을 추가
+     'mascot.boseul': 'mascots/boseul.png',
    });
    ```
 
@@ -30,7 +31,7 @@
 3. 게임을 실행하고 브라우저 콘솔에서 다음 줄을 확인합니다.
 
    ```
-   [AssetLoader] 텍스처 46개 준비 — PNG 1개, 플레이스홀더 45개
+   [AssetLoader] 텍스처 46개 준비 — PNG 5개, 플레이스홀더 41개
    ```
 
    같은 내용이 Phaser 레지스트리 `assetReport`에 `{ loaded, placeholders, failed }` 형태로 저장됩니다.
@@ -56,7 +57,7 @@
 - **화면 배율**: 던전은 카메라 줌 2(텍스처 1텍셀 = 캔버스 2px), 허브 소품은 캔버스 기준 정수배로 그립니다.
   캔버스(1280×720)는 `Scale.FIT`으로 창에 맞춰 연속 배율로 늘어나므로, **1280×720 과 그 정수배 창에서만 화면 픽셀까지 정수배**입니다.
   그 밖의 창 크기(예: 1366×768 = 1.067배)에서는 텍셀 폭이 1~3px로 섞여 보일 수 있습니다(색이 번지지는 않음).
-  허브 LD 포트레이트만 예외로 기기 픽셀 정수 배율에 맞춥니다(§5-1).
+  찻집 LD도 프레임 크기에 맞춰 표시됩니다(§5-1).
 - **스프라이트시트**: **가로 1줄**, 프레임 사이 여백(margin/spacing) 없음, 프레임 순서 고정(아래 표).
 - **방향 규약**
   - SD 캐릭터: 정면(살짝 오른쪽을 향한 3/4 정면)
@@ -134,19 +135,17 @@ public/assets/
 
 | 키 | 종류 | 전체 크기 | 프레임 | 애니메이션 | 권장 경로 |
 | --- | --- | --- | --- | --- | --- |
-| `sd.soha` (소하) | 스프라이트시트 | 128×32 | 32×32 × 4 — [0] idle A, [1] idle B, [2] walk A, [3] walk B | `anim.sd.soha.idle` [0,1] 3fps 반복 / `anim.sd.soha.walk` [2,3] 8fps 반복 | `sd/soha.png` |
-| `sd.yeonha` (연하) | 스프라이트시트 | 128×32 | 32×32 × 4 — 위와 같음 | `anim.sd.yeonha.idle` / `anim.sd.yeonha.walk` (위와 같음) | `sd/yeonha.png` |
-| `portrait.soha` | 이미지 | 192×256 (3:4) | — | — | `portraits/soha.png` |
-| `portrait.yeonha` | 이미지 | 192×256 (3:4) | — | — | `portraits/yeonha.png` |
+| `sd.soha` (소하) | 스프라이트시트 | 128×32 | 32×32 × 4 걷기 | `anim.sd.soha.idle` [0] 고정 / `anim.sd.soha.walk` [0,1,2,3] 8fps 반복 | `sd/soha_sd.png` |
+| `sd.yeonha` (연하) | 스프라이트시트 | 128×32 | 32×32 × 4 — 위와 같음 | `anim.sd.yeonha.idle` / `anim.sd.yeonha.walk` (위와 같음) | `sd/yeonha_sd.png` |
+| `portrait.soha` | 이미지 | 192×256 (3:4) | — | — | `portraits/soha_ld_default.png` |
+| `portrait.yeonha` | 이미지 | 192×256 (3:4) | — | — | `portraits/yeonha_ld_default.png` |
 | `mascot.boseul` (보슬) | 스프라이트시트 | 32×16 | 16×16 × 2 — [0] idle A, [1] idle B | `anim.mascot.boseul.idle` [0,1] 4fps 반복 | `mascots/boseul.png` |
 | `mascot.goldfish` (금붕어) | 스프라이트시트 | 32×16 | 16×16 × 2 — 위와 같음 | `anim.mascot.goldfish.idle` [0,1] 4fps 반복 | `mascots/goldfish.png` |
 
+- 두 정식 SD의 몸통 축은 소하 x=19, 연하 x=18이고 발끝은 모두 y=30입니다. 로드 실패 시 해당 임시 시트는 계속 대기 [0,1] 3fps와 걷기 [2,3] 8fps를 씁니다.
 - 포트레이트는 DOM UI 레이어(3:4 프레임)에 표시됩니다. `TextureBridge`가 Phaser 텍스처를 data URL로 바꿔 쓰므로 PNG로 교체하면 UI에도 그대로 반영됩니다.
   원본은 192×256 그대로 그리면 됩니다. 화면별 표시는 다음과 같습니다.
-  - 허브: 프레임 384×512(디자인 px, 원본의 2배). UI 레이어도 캔버스처럼 연속 배율이라, `PortraitFrame`이 원본 1텍셀 = 기기 픽셀
-    k개(k = floor(2 × UI 배율 × devicePixelRatio))로 다시 맞춰 프레임 가운데에 그립니다. 텍셀 폭이 고르게 나오는 대신
-    1280×720 · 2560×1440 처럼 딱 맞는 창이 아니면 그림이 프레임보다 조금 작아지고 남는 여백은 프레임 배경이 보입니다
-    (예: 1366×768 → 94%, 1920×960 → 75%).
+  - 찻집에서는 하단까지 이어지는 기본 LD를 384×512 디자인 프레임에 맞춥니다(`pixelScale: 'fill'`, `object-fit: contain`).
   - 결과 화면 192×256(1배)은 프레임을 꽉 채우고, HUD 96×128(0.5배)은 부드럽게 축소합니다(최근접 축소는 1px 선을 버리므로).
 - 마스코트는 연출 전용(`cosmeticOnly`)이며 판정이 없습니다.
 
@@ -231,8 +230,8 @@ public/assets/
 
 ```ts
 export const ASSET_FILE_MAP: Readonly<Record<string, string>> = Object.freeze({
-  'sd.soha': 'sd/soha.png',
-  'portrait.soha': 'portraits/soha.png',
+  'sd.soha': 'sd/soha_sd.png',
+  'portrait.soha': 'portraits/soha_ld_default.png',
   'mascot.boseul': 'mascots/boseul.png',
   'enemy.rain_haechi': 'enemies/rain_haechi.png',
   'boss.unseul': 'boss/unseul.png',

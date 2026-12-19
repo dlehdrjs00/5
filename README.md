@@ -254,16 +254,19 @@ Phase 1.2 C의 PC 회귀와 모바일 실기기 확인은 각각 22·23구역입
 
 ## 실제 아트로 교체하기
 
-모든 그림은 지금 JSON 의 `palette` / `color` / `vfxColor` 로 만든 플레이스홀더 픽셀아트입니다. 던전 타일·문·허브 구조물 색도
-캐릭터 `palette`(dark 평균, 가장 차가운/따뜻한 accent, outfit 평균)에서 파생합니다(`deriveEnvironmentPalette`,
-[`public/assets/README.md`](public/assets/README.md) §3-1).
-`public/assets/` 에 PNG 를 넣고 `src/systems/AssetManifest.ts` 의 `ASSET_FILE_MAP` 에 `'portrait.soha': 'portraits/soha.png'` 처럼 한 줄을 추가하면
-같은 키의 플레이스홀더가 즉시 대체됩니다. 키·크기·프레임 규격과 연출 이름(`vfx`) 목록은 [`public/assets/README.md`](public/assets/README.md) 를 보세요.
+Phase 2.0-A는 `public/assets/`의 네 파일을 `src/systems/AssetManifest.ts`의 `ASSET_FILE_MAP`에 등록합니다.
 
+| 캐릭터 | SD 시트 (128×32) | 기본 LD (192×256) |
+| --- | --- | --- |
+| 소하 | `sd/soha_sd.png` | `portraits/soha_ld_default.png` |
+| 연하 | `sd/yeonha_sd.png` | `portraits/yeonha_ld_default.png` |
+
+- 찻집과 던전에서 정식 SD는 0번에 멈추고 걸을 때 0→1→2→3을 8fps로 반복합니다. 몸통 축(소하 x=19, 연하 x=18)을 기준으로 반전하고 발끝 행(y=30)에 그림자를 맞춥니다.
+- 정식 시트를 읽지 못한 캐릭터만 기존 임시 시트의 대기 [0,1] 3fps, 걷기 [2,3] 8fps를 씁니다. 나머지 42개는 기존 방식으로 생성합니다. [그림 교체 규격](public/assets/README.md)
+- LD는 두 캐릭터 모두 기본 표정만 사용합니다. 캐릭터당 3표정과 대사별 전환은 Phase 2.0-B에 남겨 둡니다.
 - **화면 배율**: 캔버스(1280×720)는 기기 안전 영역 안에서 `Scale.FIT` 으로 비율을 유지하며 가운데에 맞춥니다.
   캔버스 표시 크기가 1280×720 또는 그 정수배일 때 설계 픽셀을 CSS 픽셀의 정수배로 표시합니다.
-  그 밖의 창 크기(예: 1366×768)에서는 텍셀 폭이 1~3px 로 섞여 보일 수 있습니다. 허브 LD 초상화만 예외로 기기 픽셀 정수 배율에 맞춰 그리므로,
-  창 크기에 따라 프레임보다 조금 작게 가운데에 놓일 수 있습니다(`public/assets/README.md` §3·§5-1).
+  다른 크기에서는 텍셀 폭이 달라질 수 있습니다. 찻집 LD는 하단이 뜨지 않도록 3:4 프레임에 비율을 유지해 맞춥니다.
 - **연출 이름**: `weapons[].vfx`·`skill.vfx`·대시 스킬 `clearVfx` 는 `src/systems/textureKeys.ts` 의 목록에 있는 이름만 전용 연출로 그리고,
   모르는 이름은 부팅 때 콘솔 경고를 남긴 뒤 기본 연출로 그립니다.
 - **빌드 산출물**: Vite 는 `public/` 을 그대로 복사하므로 교체 안내 문서 `public/assets/README.md` 도 `npm run build` 때

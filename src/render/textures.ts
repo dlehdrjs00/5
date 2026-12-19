@@ -6,6 +6,25 @@
  * - 애니메이션은 scene.anims.exists 로 확인한 뒤에만 재생한다.
  */
 import * as Phaser from 'phaser';
+import { ASSET_REPORT_REGISTRY_KEY, type AssetReport } from '../systems/AssetLoader';
+import { WALK_SHEET_AXIS_X } from '../systems/AssetManifest';
+
+/** 원본 SD 둘의 마지막 불투명 행. 하단 1px은 비어 있다. */
+export const SD_FOOT_ROW = 30;
+
+/** 부팅 때 실제 PNG가 채택된 경우에만 그 시트의 몸통 기준을 사용한다. */
+export function loadedSdAxis(scene: Phaser.Scene, key: string): number | null {
+  const report: AssetReport | undefined = scene.registry.get(ASSET_REPORT_REGISTRY_KEY);
+  return report?.loaded.includes(key) ? WALK_SHEET_AXIS_X[key] ?? null : null;
+}
+
+/** Phaser의 일반 시트는 프레임 가운데를 기준으로 반전하므로 원점도 함께 반전한다. */
+export function faceSd(sprite: Phaser.GameObjects.Sprite, left: boolean, axis: number | null): void {
+  sprite.setFlipX(left);
+  if (axis === null) return;
+  const x = left ? sprite.width - axis : axis;
+  if (sprite.displayOriginX !== x) sprite.setOrigin(x / sprite.width, sprite.originY);
+}
 
 export type FallbackShape = 'rect' | 'circle' | 'ellipse' | 'diamond' | 'ring';
 

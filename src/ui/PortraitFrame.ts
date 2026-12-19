@@ -4,7 +4,7 @@
  * - 이미지 영역(프레임)은 정확히 width × width·4/3 디자인 px 이다 (허브 기본 384×512 = 192×256 원본의 디자인 2배).
  *   픽셀 테두리는 영역 바깥으로 그려 프레임 안쪽 크기를 건드리지 않는다.
  * - 화면 배율: #ui-layer 는 캔버스(Scale.FIT)와 같은 연속 배율로 커지므로, 디자인 2배라도 화면에서는
- *   1280×720 과 그 정수배 창에서만 기기 픽셀 정수배다. 그래서 확대 표시(맞춤 배율 2 이상, 허브 LD)는
+ *   1280×720 과 그 정수배 창에서만 기기 픽셀 정수배다. 기본 auto 모드에서 맞춤 배율이 2 이상이면
  *   원본 1텍셀 = 기기 픽셀 k 개 (k = floor(맞춤 배율 × UI 배율 × devicePixelRatio))로 그려 텍셀 폭을 고르게 하고,
  *   프레임 가운데에 두되 왼쪽 위 모서리를 기기 픽셀 경계에 맞춘다(경계가 픽셀 중심에 걸려 한 줄씩 밀리는 것 방지).
  *   남는 여백은 프레임 배경(.ss-portrait__backdrop)이 채운다. 말하는 중 들어 올림(--portrait-lift)도 기기 픽셀
@@ -12,7 +12,7 @@
  *   UIRoot.onLayerChange(창 크기·레이어 위치·devicePixelRatio 변경)와 transitionend 때 다시 맞춘다.
  * - <img> 는 image-rendering: pixelated (CSS). 1배·축소 표시(결과 192, HUD 96)는 기본값('auto')에서 예전처럼
  *   프레임을 꽉 채운다(object-fit: contain). 정수로 내리면 1920×1080 등에서 1배로 떨어져 2/3 크기가 되는 손해가
- *   커서다. HUD 축소의 부드러운 보간은 HUD 블록 CSS 가 맡는다. pixelScale 옵션으로 방식을 정할 수 있다.
+ *   커서다. HUD 축소의 부드러운 보간은 HUD 블록 CSS 가 맡는다. 찻집은 하단 정렬을 위해 'fill' 을 직접 지정한다.
  * - 상태 배지(출격 준비/찻집 지킴이/선택 대기), 이름표, 말하는 중 강조(setSpeaking)를 제공한다.
  */
 import type { HubCharacterStatus } from './uiTypes';
@@ -29,7 +29,7 @@ export type PortraitPixelScale = 'auto' | 'integer' | 'fill';
 
 /** 포트레이트 배율 계산 상수 (UI 표시 보조값) */
 export const PORTRAIT_PIXEL_SCALE = {
-  /** 'auto' 에서 정수 배율을 쓰는 최소 맞춤 배율. 허브 LD(2배)는 정수, 결과(1배)·HUD(0.5배)는 꽉 채움 */
+  /** 'auto' 에서 정수 배율을 쓰는 최소 맞춤 배율. 결과(1배)·HUD(0.5배)는 꽉 채움 */
   autoIntegerMinFit: 2,
   /** floor 직전 부동소수 오차 허용치 (2.4 × 1.25 = 2.9999… 같은 경우) */
   epsilon: 1e-6,

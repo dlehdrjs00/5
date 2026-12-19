@@ -33,7 +33,7 @@ import {
 } from './colors';
 import { HUB_DEPTH, hubPropDepth } from './depth';
 import { MascotFollower } from './MascotFollower';
-import { frameSize, playLoop, resolveTexture, textureOr } from './textures';
+import { SD_FOOT_ROW, faceSd, frameSize, loadedSdAxis, playLoop, resolveTexture, textureOr } from './textures';
 
 type Emitter = Phaser.GameObjects.Particles.ParticleEmitter;
 type ZoneSource = Phaser.Types.GameObjects.Particles.RandomZoneSource;
@@ -93,6 +93,7 @@ interface HubGeometry {
 
 interface HubCharacter {
   def: CharacterDef;
+  bodyAxis: number | null;
   sprite: Phaser.GameObjects.Sprite;
   shadow: Phaser.GameObjects.Image;
   /** 선택 표시: 발밑 물빛 고리 */
@@ -380,8 +381,8 @@ export class HubBackdrop {
         { x: W - Math.round(T * 1.5), y: pondTop + 4 },
       ],
       mirrorSpot: { x: Math.round(mirrorX - halfW - 10), y: mirrorBase + 2, facingLeft: false },
-      // 찻상 바로 앞 (찻상 오른쪽은 포트레이트에 가리므로 앞쪽에 선다)
-      keeperSpot: { x: tableX + 12, y: tableBase + 16, facingLeft: true },
+      // 찻상 바로 앞. 왼쪽을 볼 때 보슬의 꼬리까지 오른쪽 LD 카드 안쪽에 들어오도록 여유를 둔다.
+      keeperSpot: { x: tableX + 8, y: tableBase + 16, facingLeft: true },
       sideSpots: [
         { x: tableX - 14, y: tableBase + 18, facingLeft: false },
         { x: tableX - 2, y: tableBase + 34, facingLeft: false },
@@ -985,7 +986,9 @@ export class HubBackdrop {
         SpriteFrames.sd.idle[0],
       );
       const sprite = this.track(scene.add.sprite(0, 0, resolved.key, resolved.frame));
-      sprite.setOrigin(0.5, resolved.isFallback ? 1 : SD_FEET_ORIGIN_Y);
+      const bodyAxis = loadedSdAxis(scene, resolved.key);
+      const feetOrigin = bodyAxis === null ? SD_FEET_ORIGIN_Y : SD_FOOT_ROW / sprite.height;
+      sprite.setOrigin(0.5, resolved.isFallback ? 1 : feetOrigin);
       const shadow = this.track(scene.add.image(0, 0, shadowKey));
       const ring = this.track(scene.add.image(0, 0, ringKey));
       ring.setBlendMode(Phaser.BlendModes.ADD);
@@ -994,10 +997,11 @@ export class HubBackdrop {
       ring.setAlpha(0);
       this.characters.set(id, {
         def,
+        bodyAxis,
         sprite,
         shadow,
         ring,
-        mascot: new MascotFollower(scene, def),
+        mascot: new MascotFollower(scene, def, bodyAxis !== null),
         textureKey,
         idleKey: AnimKeys.sdIdle(id),
         walkKey: AnimKeys.sdWalk(id),
@@ -1098,11 +1102,11 @@ export class HubBackdrop {
 
     const depth = hubPropDepth(c.y);
     c.sprite.setPosition(c.x, c.y);
-    c.sprite.setFlipX(c.facingLeft);
+    faceSd(c.sprite, c.facingLeft, c.bodyAxis);
     c.sprite.setDepth(depth);
     playLoop(c.sprite, moving ? c.walkKey : c.idleKey, c.textureKey);
 
-    c.shadow.setPosition(c.x, c.y + 1);
+    c.shadow.setPosition(c.x, c.bodyAxis === null ? c.y + 1 : c.y);
     c.shadow.setDepth(depth - 0.002);
 
     const pulse = Math.sin((t / SELECT_RING.periodMs) * Math.PI * 2);
@@ -1113,6 +1117,6 @@ export class HubBackdrop {
     c.ring.setVisible(c.ringAlpha > 0.01);
     c.ring.setDepth(depth - 0.001);
 
-    c.mascot.update(dt, t, c.x, c.y - BODY_ABOVE_FEET_PX, c.facingLeft, depth + 0.005);
+    c.mascot.update(dt, t, c.x, c.y - BODY_ABOVE_FEET_PX, c.facingLeft, depth);
   }
 }

@@ -71,11 +71,9 @@ export const ASSET_BASE_PATH = 'assets/';
 
 /**
  * 텍스처 키 → `public/assets/` 기준 PNG 경로.
- * 기본값은 비어 있다(= 모든 텍스처를 플레이스홀더로 생성).
+ * 소하·연하 SD와 기본 LD만 실제 파일을 사용한다.
  *
  * 실제 아트로 교체하려면 아래처럼 한 줄씩 추가한다. 크기/프레임 규격은 public/assets/README.md 참고.
- *   'portrait.soha': 'portraits/soha.png',      // 192×256 단일 이미지
- *   'sd.soha': 'sd/soha.png',                   // 32×32 × 4프레임 가로 (idleA, idleB, walkA, walkB)
  *   'mascot.boseul': 'mascots/boseul.png',      // 16×16 × 2프레임
  *   'enemy.rain_haechi': 'enemies/rain_haechi.png', // 32×32 × 2프레임
  *   'boss.unseul': 'boss/unseul.png',           // 64×64 × 2프레임
@@ -87,7 +85,16 @@ export const ASSET_BASE_PATH = 'assets/';
  * 로드에 실패하면 경고 후 같은 키의 플레이스홀더로 자동 대체된다.
  */
 export const ASSET_FILE_MAP: Readonly<Record<string, string>> = Object.freeze({
-  // 'portrait.soha': 'portraits/soha.png',
+  [TextureKeys.sd('soha')]: 'sd/soha_sd.png',
+  [TextureKeys.sd('yeonha')]: 'sd/yeonha_sd.png',
+  [TextureKeys.portrait('soha')]: 'portraits/soha_ld_default.png',
+  [TextureKeys.portrait('yeonha')]: 'portraits/yeonha_ld_default.png',
+});
+
+/** 네 칸 모두 걷기인 원본 시트의 몸통 축. 우산·붓을 포함한 bbox 대신 머리와 몸통 기준으로 실측했다. */
+export const WALK_SHEET_AXIS_X: Readonly<Partial<Record<string, number>>> = Object.freeze({
+  [TextureKeys.sd('soha')]: 19,
+  [TextureKeys.sd('yeonha')]: 18,
 });
 
 // ---------------------------------------------------------------------------
@@ -248,6 +255,17 @@ function loopAnim(key: string, frames: readonly number[], frameRate: number): An
   return { key, frames: [...frames], frameRate, repeat: -1 };
 }
 
+/** 같은 텍스처 키라도 파일 로드 실패 시 절차적으로 그린 시트의 자세 순서를 쓴다. */
+export function sdAnimations(id: string, loaded: boolean): AnimSpec[] {
+  const frames = loaded && WALK_SHEET_AXIS_X[TextureKeys.sd(id)] !== undefined
+    ? SpriteFrames.sdWalkSheet
+    : SpriteFrames.sd;
+  return [
+    loopAnim(AnimKeys.sdIdle(id), frames.idle, ANIM_FPS.sdIdle),
+    loopAnim(AnimKeys.sdWalk(id), frames.walk, ANIM_FPS.sdWalk),
+  ];
+}
+
 /**
  * 데이터의 모든 캐릭터·마스코트·적·보스·무기(아이콘 + 원거리 투사체)·공용 텍스처 엔트리를 만든다.
  * 순서: 캐릭터(sd, portrait, mascot) → 적 → 보스 → 무기(아이콘, 투사체) → 공용.
@@ -268,10 +286,7 @@ export function buildAssetManifest(data: Readonly<GameData>): AssetEntry[] {
         sdW,
         sdH,
         SpriteFrames.sd.count,
-        [
-          loopAnim(AnimKeys.sdIdle(character.id), SpriteFrames.sd.idle, ANIM_FPS.sdIdle),
-          loopAnim(AnimKeys.sdWalk(character.id), SpriteFrames.sd.walk, ANIM_FPS.sdWalk),
-        ],
+        sdAnimations(character.id, fileFor(TextureKeys.sd(character.id)) !== null),
         { type: 'sd', characterId: character.id },
       ),
     );

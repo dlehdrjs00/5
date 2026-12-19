@@ -6,7 +6,8 @@
  *
  * 스프라이트시트 프레임 배치 규약 (실제 PNG 도 동일한 배치를 따라야 한다):
  *  - SD 캐릭터 (sd.<characterId>): 프레임 = meta.art.sdFramePx (32×32), 가로 4프레임
- *      [0] idle A, [1] idle B, [2] walk A, [3] walk B
+ *      소하·연하 원본 PNG는 [0] 대기, [0,1,2,3] 걷기
+ *      그 밖의 시트와 플레이스홀더는 [0,1] 대기, [2,3] 걷기
  *  - 적 (enemy.<enemyId>): 프레임 = sdFramePx, 가로 2프레임 [0] idle A, [1] idle B
  *  - 보스 (boss.<bossId>): 프레임 = sdFramePx × 2 (64×64), 가로 2프레임 [0] idle A, [1] idle B
  *  - 마스코트 (mascot.<mascotId>): 프레임 = sdFramePx ÷ 2 (16×16), 가로 2프레임
@@ -69,6 +70,7 @@ export const AnimKeys = {
 /** 스프라이트시트 프레임 인덱스 규약 */
 export const SpriteFrames = {
   sd: { count: 4, idle: [0, 1], walk: [2, 3] },
+  sdWalkSheet: { idle: [0], walk: [0, 1, 2, 3] },
   enemy: { count: 2, idle: [0, 1] },
   boss: { count: 2, idle: [0, 1], scaleOfSd: 2 },
   mascot: { count: 2, idle: [0, 1], scaleOfSd: 0.5 },

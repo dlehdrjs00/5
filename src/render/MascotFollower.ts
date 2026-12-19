@@ -22,11 +22,14 @@ const FOLLOW_TAU_MS = 160;
 const BOB_PERIOD_MS = 1300;
 /** 순간이동(방 전환 등)으로 판단해 즉시 붙는 거리 */
 const SNAP_DISTANCE_PX = 160;
+/** 새 SD는 귀·우산·물고리 고리가 첫 행까지 닿는다. 장식만 마스코트 한 칸 위로 띄운다. */
+const WALK_SHEET_CLEARANCE = 16;
 
 export class MascotFollower {
   readonly sprite: Phaser.GameObjects.Sprite;
   private readonly offsetX: number;
   private readonly offsetY: number;
+  private readonly depthOffset: number;
   private readonly textureKey: string;
   private readonly animKey: string;
   /** 흔들림 위상 (마스코트마다 다르게) */
@@ -38,10 +41,12 @@ export class MascotFollower {
   /** 마스코트 "중심"이 있어도 되는 영역 (setBounds 영역에서 반폭·반높이·흔들림만큼 안쪽). null = 제한 없음 */
   private centerBounds: Box | null = null;
 
-  constructor(scene: Phaser.Scene, character: CharacterDef) {
+  constructor(scene: Phaser.Scene, character: CharacterDef, hasWalkSheet: boolean) {
     const mascot = character.mascot;
     this.offsetX = mascot.offsetPx[0];
-    this.offsetY = mascot.offsetPx[1];
+    this.offsetY = mascot.offsetPx[1] - (hasWalkSheet ? WALK_SHEET_CLEARANCE : 0);
+    // 방향 전환 중 따라오는 마스코트가 귀와 고리를 덮지 않도록 주인 바로 뒤에 그린다.
+    this.depthOffset = hasWalkSheet ? -0.0005 : 0.005;
     this.textureKey = TextureKeys.mascot(mascot.id);
     this.animKey = AnimKeys.mascotIdle(mascot.id);
     const resolved = resolveTexture(
@@ -86,9 +91,9 @@ export class MascotFollower {
 
   /**
    * 매 프레임 갱신.
-   * @param depth 마스코트 깊이 (보통 주인 바로 앞)
+   * @param ownerDepth 주인 스프라이트의 깊이
    */
-  update(dtMs: number, timeMs: number, ownerX: number, ownerY: number, facingLeft: boolean, depth: number): void {
+  update(dtMs: number, timeMs: number, ownerX: number, ownerY: number, facingLeft: boolean, ownerDepth: number): void {
     if (this.destroyed) return;
     const { x: tx, y: ty } = this.targetOf(ownerX, ownerY, facingLeft);
     if (!this.placed || Math.hypot(tx - this.x, ty - this.y) > SNAP_DISTANCE_PX) {
@@ -103,7 +108,7 @@ export class MascotFollower {
     const bob = Math.sin((timeMs / BOB_PERIOD_MS + this.phase) * Math.PI * 2) * MASCOT_PLACEMENT.bobPx;
     this.sprite.setPosition(this.x, this.y + bob);
     this.sprite.setFlipX(facingLeft);
-    this.sprite.setDepth(depth);
+    this.sprite.setDepth(ownerDepth + this.depthOffset);
     this.sprite.setVisible(true);
     playLoop(this.sprite, this.animKey, this.textureKey);
   }
