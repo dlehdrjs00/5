@@ -36,7 +36,7 @@ import {
   type HintCandidate,
   type HintSlot,
 } from './renderMath';
-import { HitAudio, type HitSound } from './HitAudio';
+import { HitAudio, HitSourceTracker, type HitSound } from './HitAudio';
 import { HitFeel, kindOfHit, takesFocus, type HitEvent } from './HitFeel';
 import { HitParticles } from './HitParticles';
 import { EntityLayer } from './EntityLayer';
@@ -86,6 +86,7 @@ export class DungeonRenderer {
   private readonly hitFeel = new HitFeel();
   private readonly hitParticles: HitParticles;
   private readonly audio: HitAudio;
+  private readonly hitSources = new HitSourceTracker();
   private readonly motion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
   private readonly baseScrollX: number;
   private readonly baseScrollY: number;
@@ -158,6 +159,7 @@ export class DungeonRenderer {
     if (this.destroyed) return;
     this.builtRoomKey = this.roomKeyOf(view);
     this.pauseFeedback();
+    this.hitSources.reset();
     this.vfx.clearTransient();
     this.swings.clear();
     this.telegraphs.clear();
@@ -217,6 +219,7 @@ export class DungeonRenderer {
     if (this.destroyed || events.length === 0) return;
     const numbersPerUid = new Map<number, number>();
     let focus: HitSound | null = null;
+    let soundEvent: HitEvent | null = null;
     let focusX = 0, focusY = 0;
     let lethal: Extract<SimEvent, { type: 'enemyDamaged' }> | undefined;
     for (const ev of events) {
@@ -227,6 +230,7 @@ export class DungeonRenderer {
           const { dx, dy } = this.react(source, kind, view);
           if (takesFocus(focus, kind)) {
             focus = kind;
+            soundEvent = source;
             focusX = dx;
             focusY = dy;
           }
@@ -372,9 +376,10 @@ export class DungeonRenderer {
           break;
       }
     }
+    const profile = this.hitSources.resolve(events, view, soundEvent);
     if (focus !== null) {
       this.hitFeel.trigger(focus, focusX, focusY);
-      this.audio.play(focus);
+      this.audio.play(focus, profile);
       // 마지막 위치의 기존 탄 소멸 불꽃이 타격 파편과 이중으로 보이지 않게 한다.
       this.projectiles.suppressNextPops();
     }
@@ -384,6 +389,7 @@ export class DungeonRenderer {
     if (this.destroyed) return;
     this.destroyed = true;
     this.scene.events.off(Phaser.Scenes.Events.SHUTDOWN, this.destroy, this);
+    this.hitSources.reset();
     this.audio.destroy();
     this.hitParticles.destroy();
     this.projectiles.destroy();

@@ -41,7 +41,7 @@ describe('HitAudio', () => {
   it('네 종류를 별도 버퍼로 합성하고 Phaser의 마스터 출력에 연결한다', () => {
     const { audio, voices, manager } = setup();
     for (const kind of ['normal', 'skill', 'kill', 'hurt'] as const) audio.play(kind);
-    expect(voices().map(v => v.buffer?.duration)).toEqual([0.09, 0.15, 0.18, 0.2]);
+    expect(voices().map(v => v.buffer?.duration)).toEqual([0.09, 0.15, 0.18, 0.178]);
     for (const v of voices()) {
       expect(v.connect.mock.calls[0][0]).toBe(manager.destination);
       expect(v.start).toHaveBeenCalledOnce();
@@ -67,7 +67,8 @@ describe('HitAudio', () => {
     random.mockReturnValue(1 - Number.EPSILON);
     context.currentTime = 0.05;
     audio.play('skill');
-    expect(context.createBuffer).toHaveBeenCalledOnce();
+    expect(context.createBuffer).toHaveBeenCalledTimes(15);
+    expect(voices()[0].buffer).toBe(voices()[1].buffer);
     expect(voices()[0].playbackRate.value).toBeCloseTo(0.94, 10);
     expect(voices()[1].playbackRate.value).toBeCloseTo(1.06, 10);
   });
@@ -128,5 +129,94 @@ describe('HitAudio', () => {
     expect(bad.disconnect).toHaveBeenCalledOnce();
     audio.play('normal');
     expect(voices()[1].start).toHaveBeenCalledOnce();
+  });
+
+  it('출격 시 전 음색을 준비하고 붓 42ms와 옥고리 60ms의 재생 제한을 따로 적용한다', () => {
+    const { audio, context, voices } = setup();
+    expect(context.createBuffer).toHaveBeenCalledTimes(15);
+    for (const ms of [0, 41, 42, 59, 60]) {
+      context.currentTime = ms / 1000;
+      audio.play('normal', 'crystal_brush');
+      audio.play('normal', 'full_moon_jade');
+    }
+    const [brush, jade, secondBrush, secondJade] = voices();
+    expect(voices()).toHaveLength(4);
+    expect(secondBrush.buffer).toBe(brush.buffer);
+    expect(secondJade.buffer).toBe(jade.buffer);
+    expect(brush.buffer).not.toBe(jade.buffer);
+    expect(context.createBuffer).toHaveBeenCalledTimes(15);
+  });
+
+  it('막타 소리와 피니시는 독립적으로 제한하고 공격 출처 없는 처치는 한 번만 재생한다', () => {
+    const { audio, context, voices } = setup();
+    audio.play('kill', 'crystal_brush');
+    context.currentTime = 0.025;
+    audio.play('kill', 'petal_step');
+    context.currentTime = 0.056;
+    audio.play('kill', 'petal_step');
+    context.currentTime = 0.2;
+    audio.play('kill');
+    expect(voices().map(v => v.buffer?.duration)).toEqual([0.063, 0.18, 0.158, 0.18, 0.18]);
+    expect(voices()[0].stop).toHaveBeenCalledOnce();
+  });
+
+  it('알 수 없는 ID는 해당 종류의 공통 버퍼로 돌아간다', () => {
+    const { audio, context, voices } = setup();
+    audio.play('normal', '__proto__');
+    audio.play('skill', 'unknown');
+    context.currentTime = 1;
+    audio.play('normal');
+    audio.play('skill');
+    expect(voices()[0].buffer).toBe(voices()[2].buffer);
+    expect(voices()[1].buffer).toBe(voices()[3].buffer);
+  });
+
+  it('중단 중 난 소리는 폐기하고 복귀 뒤 첫 새 입력은 같은 시각이라도 받는다', () => {
+    const { audio, context, voices } = setup();
+    audio.play('skill', 'watercolor_garden');
+    context.state = 'interrupted';
+    context.dispatchEvent(new Event('statechange'));
+    audio.play('kill', 'sunshower_parasol');
+    context.state = 'running';
+    context.dispatchEvent(new Event('statechange'));
+    expect(voices()).toHaveLength(1);
+    expect(voices()[0].disconnect).toHaveBeenCalledOnce();
+    audio.play('skill', 'watercolor_garden');
+    expect(voices()).toHaveLength(2);
+    expect(voices()[0].buffer).toBe(voices()[1].buffer);
+    expect(context.resume).not.toHaveBeenCalled();
+  });
+
+  it('컨텍스트 교체 시 이전 재생과 구독을 정리하고 새 표본율에 맞춰 한 번만 준비한다', () => {
+    const { audio, manager, context, voices } = setup();
+    const remove = vi.spyOn(context, 'removeEventListener');
+    audio.play('normal', 'willow_bow');
+    const next = manager.context = new TestContext();
+    next.sampleRate = 44100;
+    const detach = vi.spyOn(next, 'removeEventListener');
+    audio.play('normal', 'willow_bow');
+    expect(remove).toHaveBeenCalledOnce();
+    expect(voices()[0].stop).toHaveBeenCalledOnce();
+    expect(next.createBuffer).toHaveBeenCalledTimes(15);
+    expect(next.createBuffer).toHaveBeenCalledWith(1, Math.round(0.103 * 44100), 44100);
+    expect(next.createBufferSource).toHaveBeenCalledOnce();
+    audio.destroy();
+    expect(detach).toHaveBeenCalledOnce();
+  });
+
+  it('할당 실패 후 매번 재합성하지 않고 종료된 노드의 정리 예외도 흡수한다', () => {
+    const { audio, manager, voices } = setup();
+    audio.play('hurt', 'shield');
+    const fail = () => { throw new Error('unavailable'); };
+    voices()[0].stop.mockImplementation(fail);
+    voices()[0].disconnect.mockImplementation(fail);
+    manager.context = new TestContext();
+    manager.context.createBuffer.mockImplementation(fail);
+    audio.play('normal');
+    audio.play('hurt');
+    expect(manager.context.createBuffer).toHaveBeenCalledOnce();
+    expect(manager.context.createBufferSource).not.toHaveBeenCalled();
+    expect(voices()[0].onended).toBeNull();
+    audio.destroy();
   });
 });
