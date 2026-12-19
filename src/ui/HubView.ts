@@ -21,6 +21,8 @@ import { PortraitFrame } from './PortraitFrame';
 import type { DomChild } from './dom';
 import { Memo, button, h, keyCap, memoAttr, memoClass, memoHidden, memoText, setStyle, shardIcon } from './dom';
 import { UI_TEXT, formatText } from './strings';
+// 터치 표시 모드(#app[data-input="touch"])의 찻집·대화·결과 배치 — 키보드·마우스 표시는 ui.css 그대로
+import './hubTouch.css';
 
 /**
  * 화면에 키캡으로 보여 줄 허브 키 라벨 (씬이 데이터 키 + 허브 UI 보조 키로 만든다).
@@ -489,7 +491,8 @@ export class HubView {
     const walletNameEl = h('span', { className: 'ss-hub__wallet-name' });
     const walletAmountEl = h('b', { className: 'ss-hub__wallet-amount' });
     this.walletAmountEl = walletAmountEl;
-    this.upgradesHost = h('div', { className: 'ss-hub__upgrades' });
+    // data-touch-scroll: 터치 표시 모드에서 목록이 서랍보다 길어지면 이 목록만 세로로 끌어 스크롤한다 (구매는 버튼 click 뿐)
+    this.upgradesHost = h('div', { className: 'ss-hub__upgrades', dataset: { touchScroll: '' } });
     this.shopCloseBtn = button(
       [h('span', { text: UI_TEXT.shopClose }), keyCapGroup('closeShop', this.keyCaps.closeShop)],
       () => this.setShopOpen(false),

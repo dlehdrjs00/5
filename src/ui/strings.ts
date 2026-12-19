@@ -206,6 +206,24 @@ export const UI_TEXT = {
 
   // ── 스킬 컷인 ────────────────────────────────────────────────────
   cutInTag: 'SKILL',
+
+  // ── 터치 조작 (스마트폰 가로 양손 조작) ─────────────────────────────
+  // 안내 문구 속 입력 토큰: 터치 모드에서는 키 이름 대신 이 말을 키캡 자리({key})에 넣는다 (예: '[탭] 다음 방으로')
+  keyTap: '탭',
+  // 화면 좌표 조작부 버튼 이름 (상호작용 버튼은 getInteraction() 상태에 따라 줍기·교체·문)
+  touchAttack: '공격',
+  touchSkill: '스킬',
+  touchInteractPickup: '줍기',
+  touchInteractSwap: '교체',
+  touchInteractDoor: '문',
+
+  // ── 일시정지 / 회전 안내 ───────────────────────────────────────────
+  pauseTitle: '잠시 멈췄어요',
+  pauseResume: '계속하기',
+  // '계속하기' 버튼 키캡 (키보드·마우스 표시 모드에서만 보인다)
+  pauseResumeKey: 'Enter',
+  rotateTitle: '기기를 가로로 돌려 주세요',
+  rotateBody: '가로 화면에서 이어서 플레이할 수 있어요',
 } as const;
 
 export type UiText = typeof UI_TEXT;

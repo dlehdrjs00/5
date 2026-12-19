@@ -1,0 +1,151 @@
+/*
+ * 화면 좌표 레이어(#screen-layer) 스타일 — 크기 조정 없는 CSS px.
+ *
+ * - #ui-layer(설계 좌표, transform 으로 축소)와 달리 여기 길이는 화면 CSS px 그대로다. 손가락으로 누를 대상은 44 CSS px 이상.
+ * - 레이어와 화면 컨테이너는 포인터를 통과시키고(pointer-events: none), 받을 요소만 auto 로 켠다.
+ * - 안전 영역은 --ss-safe-* 변수(index.html)로만 읽는다.
+ * - 글꼴은 ui.css 의 토큰(--ss-font 등)을 쓴다. Galmuri11 은 12px 배수에서 선명하므로 12/24 만 쓴다.
+ */
+
+.ss-screen-layer {
+  font-family: var(--ss-font);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--ss-ink);
+  -webkit-font-smoothing: none;
+  font-synthesis: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.ss-screen-layer,
+.ss-screen-layer *,
+.ss-screen-layer *::before,
+.ss-screen-layer *::after {
+  box-sizing: border-box;
+}
+
+.ss-screen-layer__probe {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 0;
+  height: 0;
+  visibility: hidden;
+  pointer-events: none;
+  box-sizing: content-box;
+}
+
+.ss-screen-layer__screen {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+/* 일시정지·회전 안내는 이 레이어의 다른 화면(조작부 등)보다 항상 위 */
+.ss-screen-layer__screen[data-layer-screen='pause'] {
+  z-index: 100;
+}
+
+/* ───────────────────────── 일시정지 / 회전 안내 ───────────────────────── */
+.ss-pause {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: max(16px, var(--ss-safe-top)) max(16px, var(--ss-safe-right)) max(16px, var(--ss-safe-bottom))
+    max(16px, var(--ss-safe-left));
+  background: rgba(4, 7, 18, 0.84);
+  pointer-events: auto;
+  touch-action: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.ss-pause__panel {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  max-width: 100%;
+  padding: 18px 24px 20px;
+  background: var(--ss-panel-bg-strong);
+  border: 2px solid var(--ss-border);
+  box-shadow: 4px 4px 0 var(--ss-shadow);
+  text-align: center;
+}
+
+.ss-pause__title {
+  margin: 0;
+  font-size: 24px;
+  line-height: 30px;
+  font-weight: 400;
+  color: var(--ss-gold);
+  overflow-wrap: anywhere;
+}
+
+.ss-pause__body {
+  margin: 0;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--ss-ink-soft);
+  overflow-wrap: anywhere;
+}
+
+/* 회전 안내 그림: 가로로 눕힌 기기 윤곽 (그림 자산 없이 CSS 로만) */
+.ss-pause__device {
+  position: relative;
+  width: 56px;
+  height: 34px;
+  border: 3px solid var(--ss-rain);
+  border-radius: 6px;
+}
+
+.ss-pause__device::after {
+  content: '';
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  width: 4px;
+  height: 10px;
+  margin-top: -5px;
+  background: var(--ss-rain);
+}
+
+.ss-pause__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  min-width: 168px;
+  min-height: 52px;
+  margin: 4px 0 0;
+  padding: 0 20px;
+  font-family: var(--ss-font);
+  font-size: 24px;
+  line-height: 24px;
+  color: var(--ss-dark-ink);
+  background: var(--ss-gold);
+  border: 2px solid var(--ss-gold-light);
+  border-radius: 0;
+  box-shadow: 3px 3px 0 var(--ss-shadow);
+  cursor: pointer;
+  pointer-events: auto;
+  touch-action: manipulation;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.ss-pause__btn:active {
+  transform: translate(2px, 2px);
+  box-shadow: 1px 1px 0 var(--ss-shadow);
+}
+
+.ss-pause__key {
+  display: inline-block;
+  padding: 0 6px;
+  font-family: var(--ss-font);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--ss-dark-ink);
+  border: 2px solid currentColor;
+}

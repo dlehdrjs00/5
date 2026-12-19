@@ -1,0 +1,110 @@
+/*
+ * 터치 조작부(화면 좌표, 표시 전용) — TouchControlsView.
+ *
+ * - 크기 조정 없는 화면 좌표 호스트 안에 그린다(#ui-layer 의 설계 좌표 배율과 무관). 자리·크기는 TouchLayout 에서 인라인으로 준다.
+ * - 전부 pointer-events: none — 마우스 클릭은 캔버스로 통과하고 터치 판정은 InputManager 가 좌표로 한다.
+ * - 정식 아트가 아니다: 반투명 원과 글자만. 전환 애니메이션 없이 즉시 바뀐다.
+ * - Galmuri11 은 12px 배수에서 선명하므로 글자는 12px/18px 을 쓴다(ui.css 와 같은 기준).
+ * - ui.css 의 선언 개수를 단언하는 테스트가 있어 이 규칙들은 이 파일에만 둔다.
+ */
+.ss-touch {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  font-family: var(--ss-font);
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 400;
+  color: var(--ss-ink);
+  -webkit-font-smoothing: none;
+  font-synthesis: none;
+  text-rendering: optimizeSpeed;
+  letter-spacing: 0;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.ss-touch,
+.ss-touch * {
+  pointer-events: none;
+  box-sizing: border-box;
+}
+
+.ss-touch[hidden],
+.ss-touch [hidden] {
+  display: none !important;
+}
+
+/* ── 플로팅 스틱 ─────────────────────────────────────────────── */
+.ss-touch__stick {
+  position: absolute;
+  left: 0;
+  top: 0;
+  opacity: 0.5;
+}
+
+.ss-touch__stick.is-active {
+  opacity: 1;
+}
+
+.ss-touch__stick-base,
+.ss-touch__stick-knob {
+  position: absolute;
+  left: 0;
+  top: 0;
+  border-radius: 50%;
+}
+
+.ss-touch__stick-base {
+  border: 2px solid rgba(238, 244, 255, 0.45);
+  background: rgba(12, 19, 43, 0.32);
+}
+
+.ss-touch__stick-knob {
+  border: 2px solid rgba(8, 13, 31, 0.55);
+  background: rgba(238, 244, 255, 0.72);
+}
+
+/* ── 공격 · 스킬 · 상호작용 버튼 ──────────────────────────────── */
+.ss-touch__btn {
+  position: absolute;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 50%;
+  border: 2px solid rgba(238, 244, 255, 0.55);
+  background: rgba(12, 19, 43, 0.38);
+  color: var(--ss-ink);
+  font-weight: 700;
+  text-shadow: 1px 1px 0 var(--ss-shadow);
+}
+
+.ss-touch__btn--attack {
+  border-color: rgba(255, 213, 107, 0.75);
+}
+
+.ss-touch__btn.is-held {
+  border-color: var(--ss-gold);
+  background: rgba(255, 213, 107, 0.4);
+}
+
+.ss-touch__label {
+  white-space: nowrap;
+}
+
+/* ── 가운데 안내 상자 (아래 변 고정, 줄높이 18 · 상하 여백 6 · 최대 3줄) ── */
+.ss-touch__prompt {
+  position: absolute;
+  transform: translateY(-100%);
+  padding: 6px 10px;
+  line-height: 18px;
+  overflow: hidden;
+  white-space: pre-line;
+  word-break: keep-all;
+  overflow-wrap: anywhere;
+  text-align: center;
+  font-weight: 700;
+  color: var(--ss-ink);
+  background: rgba(8, 13, 31, 0.82);
+  box-shadow: inset 0 0 0 1px rgba(255, 213, 107, 0.55);
+}
