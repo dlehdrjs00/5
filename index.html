@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <!-- 실제 제목은 main.ts 가 JSON(meta.title / meta.titleEn)에서 설정한다 (데이터 오류 화면에서는 오류 제목) -->
+    <title>Loading…</title>
+    <!-- 파비콘 그림은 두지 않는다: 빈 아이콘을 지정해 브라우저가 /favicon.ico 를 요청하지 않게 한다 (콘솔 404 방지) -->
+    <link rel="icon" href="data:," />
+    <style>
+      /* 안전 영역(노치·하단 바). 코드와 CSS 는 env() 대신 이 변수만 쓴다 (검증에서 변수를 바꿔 노치를 흉내 낼 수 있게) */
+      :root {
+        --ss-safe-top: env(safe-area-inset-top, 0px);
+        --ss-safe-right: env(safe-area-inset-right, 0px);
+        --ss-safe-bottom: env(safe-area-inset-bottom, 0px);
+        --ss-safe-left: env(safe-area-inset-left, 0px);
+      }
+      html,
+      body {
+        margin: 0;
+        padding: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: #070b16;
+        /* 당겨서 새로고침·바운스 스크롤 방지 */
+        overscroll-behavior: none;
+      }
+      /* 게임 영역: 핀치·더블탭 확대, 끌어서 스크롤, 글자 선택, 길게 누르기 메뉴, 탭 강조를 막는다 */
+      #app {
+        position: fixed;
+        inset: 0;
+        overflow: hidden;
+        touch-action: none;
+        user-select: none;
+        -webkit-user-select: none;
+        -webkit-touch-callout: none;
+        -webkit-tap-highlight-color: transparent;
+      }
+      #app img {
+        -webkit-user-drag: none;
+      }
+      /* 세로 스크롤이 필요한 목록만 표시한다 (끌기는 스크롤일 뿐 구매가 아니다) */
+      #app [data-touch-scroll] {
+        touch-action: pan-y;
+        overscroll-behavior: contain;
+      }
+      /* 캔버스는 안전 영역 안쪽 상자에 맞춘다 (안전 영역이 0 인 PC 는 화면 전체 그대로) */
+      #game-container {
+        position: absolute;
+        top: var(--ss-safe-top);
+        right: var(--ss-safe-right);
+        bottom: var(--ss-safe-bottom);
+        left: var(--ss-safe-left);
+      }
+      #game-container canvas {
+        display: block;
+        image-rendering: pixelated;
+      }
+      #ui-layer {
+        position: absolute;
+        left: 0;
+        top: 0;
+        transform-origin: 0 0;
+        pointer-events: none;
+      }
+      /* 화면 좌표 레이어(크기 조정 없음): 터치 조작부·일시정지 안내. #ui-layer 뒤 형제라 그 위에 놓인다 */
+      #screen-layer {
+        position: absolute;
+        inset: 0;
+        z-index: 1;
+        pointer-events: none;
+      }
+    </style>
+    <script type="module" crossorigin src="./assets/index-B8AR09Sy.js"></script>
+    <link rel="modulepreload" crossorigin href="./assets/phaser-DOFALNY7.js">
+    <link rel="stylesheet" crossorigin href="./assets/index-DhcVwINE.css">
+  </head>
+  <body>
+    <div id="app">
+      <div id="game-container"></div>
+      <div id="ui-layer"></div>
+      <div id="screen-layer"></div>
+    </div>
+    <noscript>JavaScript 를 활성화해야 플레이할 수 있습니다.</noscript>
+  </body>
+</html>
