@@ -12,7 +12,8 @@ import { computeTouchLayout, type TouchLayout } from '../src/systems/touch/touch
 import { UIRoot } from '../src/ui/UIRoot';
 import type { TouchControlsState } from '../src/ui/TouchControlsView';
 import type { HudState } from '../src/ui/uiTypes';
-import { EMPTY_INPUT } from '../src/sim/simTypes';
+import { HitFeel } from '../src/render/HitFeel';
+import { EMPTY_INPUT, type SimEvent } from '../src/sim/simTypes';
 
 vi.mock('phaser', () => ({
   Scene: class {},
@@ -29,7 +30,13 @@ vi.mock('../src/render/DungeonRenderer', () => ({
     setTouchMode = mocks.renderMode;
     render = mocks.render;
     buildRoom() {}
-    handleEvents() {}
+    private readonly clock = new HitFeel();
+    beginFrame(dt: number) { return this.clock.advance(dt, false); }
+    get inHitStop() { return this.clock.stopRemainingMs > 0; }
+    pauseFeedback() { this.clock.reset(); }
+    handleEvents(events: readonly SimEvent[]) {
+      if (events.some(ev => ev.type === 'enemyKilled')) this.clock.trigger('kill', 1, 0);
+    }
     destroy() {}
   },
 }));
@@ -156,6 +163,30 @@ describe('던전 터치 연결과 씬 수명', () => {
     expect(r.steps.mock.calls[0][0]).toMatchObject({ moveX: 1, attackHeld: true, attackPressed: true, skillPressed: true });
     r.tick();
     expect(r.steps.mock.calls[1][0]).toMatchObject({ moveX: 1, attackHeld: true, attackPressed: false, skillPressed: false });
+  });
+
+  it('막타 틱에서는 추가 스텝을 멈추고 44ms 안에 누른 스킬은 다음 스텝에 한 번만 전달한다', () => {
+    const r = setup();
+    const [x, y] = r.sim.room.plan.exit!.doorPx;
+    r.sim.queueDebug({ type: 'teleportPlayer', x, y });
+    r.tick();
+    r.press(1, 'interact');
+    r.tick();
+    r.lift(1);
+    expect(r.sim.enemies.length).toBeGreaterThan(0);
+    r.sim.queueDebug({ type: 'killAllEnemies' });
+    const before = r.sim.tick;
+    r.tick(90);
+    expect(r.sim.tick).toBe(before + 1);
+    r.press(2, 'skill');
+    r.lift(2);
+    r.tick(44);
+    expect(r.sim.tick).toBe(before + 1);
+    r.tick(17);
+    expect(r.sim.tick).toBe(before + 2);
+    expect(r.steps.mock.calls.at(-1)![0].skillPressed).toBe(true);
+    r.tick(17);
+    expect(r.steps.mock.calls.at(-1)![0].skillPressed).toBe(false);
   });
 
   it('없는 대상은 예약하지 않는다. 문 앞에서 [탭]과 실제 바인딩을 전환하고 한 번만 진입한다', () => {

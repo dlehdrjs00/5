@@ -4,6 +4,7 @@
  * - 카메라: setViewport(world.x, world.y, world.width, world.height).setZoom(world.zoom).centerOn(방 중심),
  *   setRoundPixels(true). SD 스프라이트/타일은 pixelArt(nearest).
  * - buildRoom(view): 방 생성 직후 + roomEntered 후 호출 (render 도 방이 바뀐 것을 감지하면 스스로 다시 만든다).
+ * - beginFrame(dt): 연출 시계를 갱신하고 히트스톱을 제외한 누산 시간을 반환한다.
  * - render(view, dt): 매 프레임 상태 동기화 (uid 기반 스프라이트 풀).
  * - handleEvents(events, view): 일회성 VFX (데미지 숫자·파티클·플래시·카메라 흔들림).
  *   대시 스킬이 적탄을 지우면(bulletErased, by 'dash') skill.clearVfx 이름(SkillClearVfx)으로 연출을 고른다.
@@ -12,8 +13,8 @@
  *   (renderMath.chooseHintAnchor).
  * - 시각 연출은 렌더러 전용이며 시뮬레이션 상태를 바꾸지 않는다.
  *
- * 내부 구성 (깊이 순): RoomLayer(바닥·문) → FloorItemLayer → TelegraphLayer → EntityLayer(그림자·엔티티·HP 바)
- *                    → SwingLayer → ProjectileLayer → VfxLayer(파티클·숫자·플래시)
+ * 내부 구성 (깊이 순): RoomLayer(바닥·문) → FloorItemLayer → HitParticles → TelegraphLayer → VfxLayer(배경 연출) → EntityLayer(그림자·엔티티·HP 바)
+ *                    → SwingLayer → ProjectileLayer (데미지 숫자는 탄 뒤)
  */
 import * as Phaser from 'phaser';
 import type { CharacterDef, GameData } from '../types/gameData';
@@ -35,6 +36,9 @@ import {
   type HintCandidate,
   type HintSlot,
 } from './renderMath';
+import { HitAudio, type HitSound } from './HitAudio';
+import { HitFeel, kindOfHit, takesFocus, type HitEvent } from './HitFeel';
+import { HitParticles } from './HitParticles';
 import { EntityLayer } from './EntityLayer';
 import { FloorItemLayer } from './FloorItemLayer';
 import { ProjectileLayer } from './ProjectileLayer';
@@ -57,15 +61,6 @@ const HINT_FONT_SIZE_PX = 6;
 const HINT_RESOLUTION = 4;
 /** 힌트 둥실 흔들림 (renderMath.INTERACT_HINT_PLACEMENT.bobPx 이내) */
 const HINT_BOB = { amplitudePx: 1.5, periodMs: 180 } as const;
-/** 카메라 흔들림 (연출 값) */
-const SHAKE = {
-  playerHit: { ms: 140, intensity: 0.0022 },
-  playerDied: { ms: 360, intensity: 0.004 },
-  bossPhase: { ms: 320, intensity: 0.0035 },
-  bossKilled: { ms: 420, intensity: 0.0045 },
-  bossWall: { ms: 160, intensity: 0.0025 },
-} as const;
-
 export class DungeonRenderer {
   private readonly scene: Phaser.Scene;
   private readonly data: Readonly<GameData>;
@@ -88,6 +83,12 @@ export class DungeonRenderer {
   private readonly enemyColor = new Map<string, number>();
   private readonly patternColor = new Map<string, number>();
 
+  private readonly hitFeel = new HitFeel();
+  private readonly hitParticles: HitParticles;
+  private readonly audio: HitAudio;
+  private readonly motion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+  private readonly baseScrollX: number;
+  private readonly baseScrollY: number;
   private timeMs = 0;
   private builtRoomKey: string | null = null;
   /** 힌트 대상(문/아이템 uid) — 대상이 바뀌면 자리 유지를 풀고 처음부터 고른다 */
@@ -110,6 +111,10 @@ export class DungeonRenderer {
     cam.setZoom(world.zoom);
     cam.centerOn(roomW / 2, roomH / 2);
     cam.setRoundPixels(true);
+    this.baseScrollX = cam.scrollX;
+    this.baseScrollY = cam.scrollY;
+    this.hitParticles = new HitParticles(scene);
+    this.audio = new HitAudio(scene.sound);
     cam.setBackgroundColor(RENDER_COLORS.dungeonBg);
 
     for (const w of data.weapons) this.weaponColor.set(w.id, hexToNumber(w.color));
@@ -152,6 +157,7 @@ export class DungeonRenderer {
   buildRoom(view: RunSimView): void {
     if (this.destroyed) return;
     this.builtRoomKey = this.roomKeyOf(view);
+    this.pauseFeedback();
     this.vfx.clearTransient();
     this.swings.clear();
     this.telegraphs.clear();
@@ -166,16 +172,39 @@ export class DungeonRenderer {
     this.scene.cameras.main.fadeIn(ROOM_FADE_IN_MS, r, g, b);
   }
 
+  /** 이벤트 처리보다 먼저 실제 경과 시간을 소비해, 이번 프레임의 새 타격은 0ms부터 보인다. */
+  beginFrame(delta: number): number {
+    const reduced = this.motion?.matches ?? false;
+    this.vfx.setReducedMotion(reduced);
+    this.entities.setReducedMotion(reduced);
+    this.timeMs += Math.min(MAX_FRAME_DT_MS, Math.max(0, Number.isFinite(delta) ? delta : 0));
+    return this.hitFeel.advance(delta, reduced);
+  }
+
+  get inHitStop(): boolean { return this.hitFeel.stopRemainingMs > 0; }
+
+  pauseFeedback(): void {
+    if (this.destroyed) return;
+    this.audio.stop();
+    this.hitFeel.reset();
+    this.hitParticles.clear();
+    this.scene.cameras.main.setScroll(this.baseScrollX, this.baseScrollY);
+  }
+
   /** 매 프레임 */
   render(view: RunSimView, frameDtMs: number): void {
     if (this.destroyed) return;
     if (this.builtRoomKey !== this.roomKeyOf(view)) this.buildRoom(view);
     const dt = Math.min(MAX_FRAME_DT_MS, Math.max(0, Number.isFinite(frameDtMs) ? frameDtMs : 0));
-    this.timeMs += dt;
+    // 월드 카메라만 고정 원점으로부터 이동한다. HUD, 컷인, 터치 버튼은 DOM에 남는다.
+    // Phaser의 roundPixels는 scroll을 내림한다. 음수의 미세 잔여값도 한 픽셀로 튀지 않게 먼저 반올림한다.
+    this.scene.cameras.main.setScroll(this.baseScrollX + Math.round(this.hitFeel.offsetX),
+      this.baseScrollY + Math.round(this.hitFeel.offsetY));
     const t = this.timeMs;
     this.room.update(view, t, dt);
     this.floorItems.render(view, t);
     this.telegraphs.render(view, t);
+    this.hitParticles.render(t);
     this.entities.render(view, t, dt);
     this.swings.render(view, t);
     this.projectiles.render(view);
@@ -187,7 +216,24 @@ export class DungeonRenderer {
   handleEvents(events: readonly SimEvent[], view: RunSimView): void {
     if (this.destroyed || events.length === 0) return;
     const numbersPerUid = new Map<number, number>();
+    let focus: HitSound | null = null;
+    let focusX = 0, focusY = 0;
+    let lethal: Extract<SimEvent, { type: 'enemyDamaged' }> | undefined;
     for (const ev of events) {
+      if (ev.type === 'enemyDamaged' || ev.type === 'enemyKilled' || ev.type === 'playerDamaged') {
+        const kind = kindOfHit(ev);
+        if (kind !== null) {
+          const source = ev.type === 'enemyKilled' && lethal?.uid === ev.uid ? lethal : ev;
+          const { dx, dy } = this.react(source, kind, view);
+          if (takesFocus(focus, kind)) {
+            focus = kind;
+            focusX = dx;
+            focusY = dy;
+          }
+        } else if (ev.type === 'enemyDamaged') {
+          lethal = ev;
+        }
+      }
       switch (ev.type) {
         case 'roomEntered':
           if (this.builtRoomKey !== this.roomKeyOf(view)) this.buildRoom(view);
@@ -256,7 +302,7 @@ export class DungeonRenderer {
             if (pos !== null) {
               this.vfx.droplets(pos.x, pos.y, RENDER_COLORS.white, ev.isBoss ? 10 : 5);
               this.vfx.ring(pos.x, pos.y, 4, ev.isBoss ? 34 : 18, RENDER_COLORS.white, 260, { alpha: 0.6 });
-              if (ev.isBoss) this.shake(SHAKE.bossWall);
+              if (ev.isBoss) this.hitFeel.kick(true, 0, 1);
             }
           }
           break;
@@ -279,7 +325,7 @@ export class DungeonRenderer {
           const rush = this.data.boss.patterns.find((p) => p.kind === 'charge') ?? this.data.boss.patterns[0];
           const c = rush !== undefined ? hexToNumber(rush.vfxColor) : RENDER_COLORS.white;
           this.vfx.screenFlash(c, 0.42, 520);
-          this.shake(SHAKE.bossPhase);
+          this.hitFeel.kick(true, 1, 0);
           if (b !== null) {
             this.vfx.ring(b.x, b.y, b.radius, b.radius * 3.2, c, 650, { width: 3, additive: true });
             this.vfx.rays(b.x, b.y, b.radius, b.radius * 3, lightenColor(c, 0.3), 16, 560);
@@ -290,8 +336,6 @@ export class DungeonRenderer {
         case 'playerDamaged': {
           const p = view.player;
           this.entities.flashPlayerHurt(this.timeMs);
-          this.shake(SHAKE.playerHit);
-          if (ev.hpLost > 0) this.vfx.sparks(p.x, p.y, RENDER_COLORS.playerHurt, 6);
           if (ev.shieldLost > 0) this.vfx.ring(p.x, p.y, 6, 18, RENDER_COLORS.shield, 280, { width: 2, additive: true });
           this.vfx.screenFlash(RENDER_COLORS.playerHurt, ev.hpLost > 0 ? 0.18 : 0.08, 200);
           break;
@@ -319,10 +363,7 @@ export class DungeonRenderer {
           break;
         }
         case 'playerDied': {
-          const p = view.player;
           this.vfx.screenFlash(RENDER_COLORS.playerHurt, 0.45, 600);
-          this.shake(SHAKE.playerDied);
-          this.vfx.puff(p.x, p.y, RENDER_COLORS.white, 8);
           break;
         }
         case 'doorUsed':
@@ -331,12 +372,20 @@ export class DungeonRenderer {
           break;
       }
     }
+    if (focus !== null) {
+      this.hitFeel.trigger(focus, focusX, focusY);
+      this.audio.play(focus);
+      // 마지막 위치의 기존 탄 소멸 불꽃이 타격 파편과 이중으로 보이지 않게 한다.
+      this.projectiles.suppressNextPops();
+    }
   }
 
   destroy(): void {
     if (this.destroyed) return;
     this.destroyed = true;
     this.scene.events.off(Phaser.Scenes.Events.SHUTDOWN, this.destroy, this);
+    this.audio.destroy();
+    this.hitParticles.destroy();
     this.projectiles.destroy();
     this.swings.destroy();
     this.entities.destroy();
@@ -357,8 +406,26 @@ export class DungeonRenderer {
     return view.data.characters.find((c) => c.id === view.characterId);
   }
 
-  private shake(s: { ms: number; intensity: number }): void {
-    this.scene.cameras.main.shake(s.ms, s.intensity);
+  /** 판정 위치는 읽기만 한다. 입사 방향을 알 수 없는 광역 피해는 플레이어→표적 방향으로 표현한다. */
+  private react(ev: HitEvent, kind: HitSound, view: RunSimView): { dx: number; dy: number } {
+    const p = view.player;
+    const hurt = ev.type === 'playerDamaged';
+    const { x, y } = hurt ? p : ev;
+    const radius = hurt ? p.radius : this.radiusOf(view, ev);
+    let angle: number | undefined;
+    if (hurt) {
+      angle = this.projectiles.incomingAngle('enemy', x, y, radius) ?? 90;
+    } else if (ev.type === 'enemyDamaged') {
+      if (ev.source === 'swing') angle = p.swing?.dirDeg;
+      if (ev.source === 'dash' && p.skill?.type === 'dash') angle = p.skill.dirDeg;
+      if (ev.source === 'projectile') angle = this.projectiles.incomingAngle('player', x, y, radius);
+    }
+    const rad = angle !== undefined ? angle * Math.PI / 180 :
+      x === p.x && y === p.y ? p.facingDeg * Math.PI / 180 : Math.atan2(y - p.y, x - p.x);
+    const dx = Math.cos(rad), dy = Math.sin(rad);
+    if (!hurt && kind !== 'kill') this.entities.hitCombatant(ev.uid, dx, dy, this.timeMs);
+    this.hitParticles.burst(kind, view.characterId, x, y, radius, dx, dy, this.timeMs);
+    return { dx, dy };
   }
 
   private onCombatStarted(view: RunSimView): void {
@@ -381,36 +448,27 @@ export class DungeonRenderer {
     const character = this.characterOf(view);
     let color: number = RENDER_COLORS.white;
     if (skillSource && character !== undefined) color = lightenColor(hexToNumber(character.skill.vfxColor), 0.35);
-    else if (ev.source === 'swing' && view.player.swing !== null) color = lightenColor(hexToNumber(view.player.swing.color), 0.55);
-    const radius = this.radiusOf(view, ev.uid);
+    const radius = this.radiusOf(view, ev);
     this.vfx.damageNumber(ev.x, ev.y - radius - 2, ev.amount, skillSource ? numberToHex(color) : RENDER_COLORS.numberDefault, skillSource, stackIndex);
-    this.vfx.sparks(ev.x, ev.y, color, ev.isBoss ? 5 : 4);
   }
 
-  private radiusOf(view: RunSimView, uid: number): number {
-    if (view.boss !== null && view.boss.uid === uid) return view.boss.radius;
-    for (const e of view.enemies) if (e.uid === uid) return e.radius;
-    return 10;
+  private radiusOf(view: RunSimView, ev: { uid: number; isBoss: boolean; defId: string }): number {
+    // 처치 틱에는 대상이 이미 목록에서 빠져 있다. 막타도 원래 반경 밖에서 보이게 한다.
+    if (ev.isBoss) return view.boss?.radius ?? this.data.boss.radiusPx;
+    for (const e of view.enemies) if (e.uid === ev.uid) return e.radius;
+    return this.data.enemies.find(e => e.id === ev.defId)?.radiusPx ?? 10;
   }
 
   private onEnemyKilled(ev: Extract<SimEvent, { type: 'enemyKilled' }>): void {
-    this.entities.killCombatant(ev.uid);
+    this.entities.killCombatant(ev.uid, this.timeMs);
     if (ev.isBoss) {
       const colors = [...this.patternColor.values()];
       this.vfx.screenFlash(RENDER_COLORS.white, 0.6, 700);
-      this.shake(SHAKE.bossKilled);
       for (const c of colors) {
-        this.vfx.petals(ev.x, ev.y, c, 10);
         this.vfx.ring(ev.x, ev.y, 8, 80, c, 900, { width: 3, additive: true });
       }
       this.vfx.rays(ev.x, ev.y, 16, 120, RENDER_COLORS.clearSparkle, 24, 900);
-      this.vfx.puff(ev.x, ev.y, RENDER_COLORS.white, 14);
-      return;
     }
-    const c = this.enemyColor.get(ev.defId) ?? RENDER_COLORS.white;
-    this.vfx.puff(ev.x, ev.y, lightenColor(c, 0.5), 7);
-    this.vfx.droplets(ev.x, ev.y, lightenColor(c, 0.35), 6);
-    this.vfx.ring(ev.x, ev.y, 3, 18, lightenColor(c, 0.4), 300, { width: 2 });
   }
 
   /** 기본 적탄 지우기 연출 (무기로 베어 낸 탄, 알 수 없는 clearVfx) */
@@ -464,7 +522,7 @@ export class DungeonRenderer {
   private onEnemyWindup(ev: Extract<SimEvent, { type: 'enemyWindup' }>, view: RunSimView): void {
     const pos = this.entities.positionOf(ev.uid);
     if (pos === null) return;
-    const radius = this.radiusOf(view, ev.uid);
+    const radius = this.radiusOf(view, ev);
     const c = ev.isBoss ? RENDER_COLORS.white : (this.enemyColor.get(ev.defId) ?? RENDER_COLORS.white);
     // 머리 위 작은 반짝 (선딜 시작 신호)
     this.vfx.twinkles(pos.x, pos.y - radius - 4, lightenColor(c, 0.6), 2);

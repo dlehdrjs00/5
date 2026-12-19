@@ -644,15 +644,15 @@
   animation: ss-bob 900ms steps(2, end) infinite;
 }
 
-/* LD 하단(y=524)과 대화창 장식·건너뛰기 버튼이 겹치지 않도록 한다. */
+/* LD 하단(y=524)에 대화 패널 윗변을 맞춘다. */
 .ss-hub__dialogue .ss-dialogue__panel {
-  top: 8px;
+  top: 4px;
 }
 
 .ss-dialogue__skip {
   position: absolute;
   right: 18px;
-  top: -16px;
+  top: -12px; /* y=512 유지. 더 올리면 연하의 겉옷과 겹친다. */
 }
 
 /* ───────────────────────── 허브 ───────────────────────── */
@@ -2368,6 +2368,23 @@
   animation: ss-cutin-content var(--cut-ms) linear both;
 }
 
+/* 터치에서는 진입·퇴장 때 얼굴이 양손 조작부를 지나지 않게 띠의 빛과 페이드만 유지한다. */
+.ss-hud.is-touch ~ .ss-cutin-layer .ss-cutin {
+  animation-name: ss-cutin-fade;
+}
+
+.ss-hud.is-touch ~ .ss-cutin-layer .ss-cutin__content {
+  animation: none;
+  justify-content: flex-start;
+  /* 좁은 화면의 왼쪽 여백 8 + 패드 116 + 간격 90 + 반올림 여유 1 CSS px. */
+  padding-left: clamp(30%, calc(215px / var(--ui-scale, 1) - var(--world-x, 160px)), 40%);
+}
+
+@keyframes ss-cutin-fade {
+  0%, 100% { opacity: 0; }
+  20%, 80% { opacity: 1; }
+}
+
 .ss-cutin__face {
   position: relative;
   flex: none;
@@ -2393,8 +2410,8 @@
 .ss-cutin__img {
   position: absolute;
   left: 50%;
-  /* 두 캐릭터의 눈과 입을 기존 120×96 컷인 창 중앙에 맞춘다. */
-  top: -28px;
+  /* 원본 y=40부터 96px. 소하·연하의 눈과 입을 창 중앙부에 둔다. */
+  top: -40px;
   width: 192px;
   height: 256px;
   margin-left: -96px;

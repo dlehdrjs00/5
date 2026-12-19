@@ -98,7 +98,7 @@ describe('대사 원문과 저장 커서를 건드리지 않는 표시 매핑', 
   it('미지정·행 초과·화자 불일치·중복 원문에는 다른 행의 표정을 재사용하지 않는다', () => {
     const line = { speakerId: 'soha', text: '새 대사' };
     const entry = { id: 'tea_for_two', when: {}, lines: [line, line, line] };
-    expect(eventLines(entry).map(row => row.expression)).toEqual(['wink', 'default', 'default']);
+    expect(eventLines(entry).map(row => row.expression)).toEqual(['flustered', 'default', 'default']);
     expect(eventLines({ ...entry, id: 'toString' })[0].expression).toBe('default');
     expect(individualLines(data.characters, line)[0].expression).toBe('default');
     const duplicate = { ...data.characters[0], id: line.speakerId, hubLines: [line.text, line.text] };

@@ -1,0 +1,132 @@
+import type * as Phaser from 'phaser';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { HitAudio } from '../src/render/HitAudio';
+
+function makeVoice() {
+  return {
+    buffer: null as AudioBuffer | null, playbackRate: { value: 1 }, onended: null as (() => void) | null,
+    start: vi.fn(), stop: vi.fn(), connect: vi.fn(), disconnect: vi.fn(),
+  };
+}
+
+class TestContext extends EventTarget {
+  sampleRate = 48000;
+  currentTime = 0;
+  state = 'running';
+  resume = vi.fn();
+  createBuffer = vi.fn((_channels: number, length: number, rate: number) => {
+    const samples = new Float32Array(length);
+    return { getChannelData: () => samples, duration: length / rate };
+  });
+  createBufferSource = vi.fn(makeVoice);
+}
+
+function setup() {
+  const context = new TestContext();
+  const manager = {
+    context, destination: {}, volume: 0.6, locked: false, mute: false,
+    pauseOnBlur: true, gameLostFocus: false,
+  };
+  const audio = new HitAudio(manager as unknown as Phaser.Sound.BaseSoundManager);
+  const voices = () => context.createBufferSource.mock.results.map(r => r.value as ReturnType<typeof makeVoice>);
+  return { audio, context, manager, voices };
+}
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe('HitAudio', () => {
+  it('네 종류를 별도 버퍼로 합성하고 Phaser의 마스터 출력에 연결한다', () => {
+    const { audio, voices, manager } = setup();
+    for (const kind of ['normal', 'skill', 'kill', 'hurt'] as const) audio.play(kind);
+    expect(voices().map(v => v.buffer?.duration)).toEqual([0.09, 0.15, 0.18, 0.2]);
+    for (const v of voices()) {
+      expect(v.connect.mock.calls[0][0]).toBe(manager.destination);
+      expect(v.start).toHaveBeenCalledOnce();
+      const data = v.buffer!.getChannelData(0);
+      expect(data[0] === 0 && data.at(-1) === 0).toBe(true);
+      expect(data.some(x => Math.abs(x) > 0.05)).toBe(true);
+      expect(data.every(x => Math.abs(x) < 0.25)).toBe(true);
+      v.onended!();
+      expect(v.disconnect).toHaveBeenCalledOnce();
+    }
+    audio.destroy();
+    for (const v of voices()) expect(v.stop).not.toHaveBeenCalled();
+    expect(manager.volume).toBe(0.6);
+  });
+
+  it('같은 음색은 50ms 경계부터 버퍼를 재사용하고 피치를 ±6% 안에서 바꾼다', () => {
+    const { audio, context, voices } = setup();
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+    audio.play('skill');
+    context.currentTime = 0.049;
+    audio.play('skill');
+    expect(voices()).toHaveLength(1);
+    random.mockReturnValue(1 - Number.EPSILON);
+    context.currentTime = 0.05;
+    audio.play('skill');
+    expect(context.createBuffer).toHaveBeenCalledOnce();
+    expect(voices()[0].playbackRate.value).toBeCloseTo(0.94, 10);
+    expect(voices()[1].playbackRate.value).toBeCloseTo(1.06, 10);
+  });
+
+  it('동시에 최대 4개, 정지·종료 후에는 소리나 타이머를 남기지 않는다', () => {
+    const { audio, context, voices } = setup();
+    for (const kind of ['normal', 'skill', 'kill', 'hurt'] as const) audio.play(kind);
+    context.currentTime = 0.06;
+    audio.play('normal');
+    expect(voices().map(v => v.stop.mock.calls.length)).toEqual([1, 0, 0, 0, 0]);
+    audio.stop();
+    audio.play('normal');
+    audio.destroy();
+    audio.destroy();
+    audio.play('skill');
+    expect(voices()).toHaveLength(6);
+    for (const v of voices()) {
+      expect(v.stop).toHaveBeenCalledOnce();
+      expect(v.disconnect).toHaveBeenCalledOnce();
+      expect(v.onended).toBeNull();
+    }
+  });
+
+  it('미지원·음소거·잠금·비활성 중에는 재생, 잠금 해제, 재생 예약을 하지 않는다', () => {
+    const { audio, manager, context, voices } = setup();
+    for (const override of [
+      { context: undefined }, { destination: undefined }, { mute: true }, { locked: true },
+      { volume: 0 }, { gameLostFocus: true },
+    ]) {
+      new HitAudio({ ...manager, ...override } as unknown as Phaser.Sound.BaseSoundManager).play('normal');
+    }
+    vi.stubGlobal('document', { hidden: true });
+    audio.play('hurt');
+    vi.unstubAllGlobals();
+    for (const state of ['suspended', 'interrupted', 'closed']) {
+      context.state = state;
+      audio.play('kill');
+    }
+    context.state = 'running';
+    context.dispatchEvent(new Event('statechange'));
+    expect(voices()).toHaveLength(0);
+    expect(context.resume).not.toHaveBeenCalled();
+    audio.play('skill');
+    context.state = 'interrupted';
+    context.dispatchEvent(new Event('statechange'));
+    context.state = 'running';
+    context.dispatchEvent(new Event('statechange'));
+    expect(voices()).toHaveLength(1);
+    expect(voices()[0].stop).toHaveBeenCalledOnce();
+  });
+
+  it('재생 직전에 컨텍스트가 중단되어도 연결을 해제하고 다음 타격을 재생한다', () => {
+    const { audio, context, voices } = setup();
+    const bad = makeVoice();
+    bad.start.mockImplementation(() => { throw new Error('interrupted'); });
+    context.createBufferSource.mockReturnValueOnce(bad);
+    audio.play('normal');
+    expect(bad.disconnect).toHaveBeenCalledOnce();
+    audio.play('normal');
+    expect(voices()[1].start).toHaveBeenCalledOnce();
+  });
+});

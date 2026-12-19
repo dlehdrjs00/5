@@ -83,6 +83,7 @@ export class VfxLayer {
   private readonly numbers: NumberFx[] = [];
   private readonly flash: Phaser.GameObjects.Rectangle;
   private flashStartMs = 0;
+  private reducedMotion = false;
   private flashDurationMs = 0;
   private flashPeak = 0;
   private destroyed = false;
@@ -399,9 +400,15 @@ export class VfxLayer {
     text.setVisible(true);
   }
 
+  setReducedMotion(reduced: boolean): void {
+    if (this.reducedMotion === reduced) return;
+    this.reducedMotion = reduced;
+    if (reduced) this.flash.setVisible(false).setAlpha(0);
+  }
+
   /** 방 전체를 color 로 번쩍 (peakAlpha 에서 0 까지 감쇠) */
   screenFlash(color: number, peakAlpha: number, durationMs: number): void {
-    if (this.destroyed) return;
+    if (this.destroyed || this.reducedMotion) return;
     this.flash.setFillStyle(color, 1);
     this.flashPeak = Math.min(1, Math.max(0, peakAlpha));
     this.flashStartMs = this.timeMs;

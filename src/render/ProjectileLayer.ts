@@ -37,6 +37,7 @@ interface ProjectileVisual {
   dropletFallback: boolean;
   lastX: number;
   lastY: number;
+  dirDeg: number;
   seen: boolean;
 }
 
@@ -71,6 +72,7 @@ export class ProjectileLayer {
       v.seen = true;
       v.lastX = p.x;
       v.lastY = p.y;
+      v.dirDeg = p.dirDeg;
       v.sprite.setPosition(p.x, p.y);
       if (v.owner === 'player') {
         this.orient(v, p);
@@ -90,6 +92,23 @@ export class ProjectileLayer {
       this.visuals.delete(uid);
     }
     this.suppressPops = false;
+  }
+
+  /** 적중 이벤트에는 탄 uid가 없으므로 직전 화면에서 표적 쪽을 향하던 가장 가까운 탄으로 추정한다. */
+  incomingAngle(owner: ProjectileVisual['owner'], x: number, y: number, radius: number): number | undefined {
+    let angle: number | undefined;
+    let nearest = Infinity;
+    for (const v of this.visuals.values()) {
+      if (v.owner !== owner) continue;
+      const dx = x - v.lastX, dy = y - v.lastY;
+      const distance = dx * dx + dy * dy;
+      if (distance > (radius + v.radius + 12) ** 2 || distance >= nearest) continue;
+      const rad = v.dirDeg * Math.PI / 180;
+      if (dx * Math.cos(rad) + dy * Math.sin(rad) < 0) continue;
+      nearest = distance;
+      angle = v.dirDeg;
+    }
+    return angle;
   }
 
   /** 방 전환: 모든 탄 스프라이트 제거 (튐 연출 없이) */
@@ -150,6 +169,7 @@ export class ProjectileLayer {
       dropletFallback,
       lastX: p.x,
       lastY: p.y,
+      dirDeg: p.dirDeg,
       seen: true,
     };
     if (p.owner === 'player') this.orient(v, p);

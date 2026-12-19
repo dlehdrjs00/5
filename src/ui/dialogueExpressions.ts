@@ -3,7 +3,7 @@ import { DEFAULT_EXPRESSION } from './expressionRegistry';
 
 /** 이벤트 ID → 0부터 시작하는 행 순서 → [예상 화자, 표정]. 대사 원문·저장 순번에는 쓰지 않는다. */
 export const DIALOGUE_EXPRESSIONS: Readonly<Record<string, readonly (readonly [string, string])[]>> = {
-  tea_for_two: [['soha', 'wink'], ['yeonha', 'shy']],
+  tea_for_two: [['soha', 'flustered'], ['yeonha', 'shy']],
   fox_portrait: [['yeonha', 'default'], ['soha', 'flustered']],
   select_soha: [['soha', 'wink'], ['yeonha', 'smile']],
   select_yeonha: [['yeonha', 'default'], ['soha', 'wink'], ['yeonha', 'shy']],

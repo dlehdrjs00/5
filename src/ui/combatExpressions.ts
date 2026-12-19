@@ -13,10 +13,10 @@ export const COMBAT_EXPRESSIONS: Readonly<Partial<Record<string, CueMap>>> = {
   yeonha: { normal: 'default', hit: 'shy', danger: 'shy', skill: 'smile', clear: 'smile', defeat: 'shy' },
 };
 
-/** 위기는 강화 반영 최대 HP의 1/4 이하. 방어막 잔량과 무관한 화면 표시 기준이다. */
+/** 위기는 강화 반영 최대 HP의 30% 이하. 방어막 잔량과 무관한 화면 표시 기준이다. */
 export function hudCue(state: Readonly<Pick<HudState, 'hp' | 'maxHp'>>, recentlyHit: boolean): HudCue {
   if (recentlyHit) return 'hit';
-  return state.maxHp > 0 && state.hp <= state.maxHp / 4 ? 'danger' : 'normal';
+  return state.maxHp > 0 && state.hp * 10 <= state.maxHp * 3 ? 'danger' : 'normal';
 }
 
 /** 세 화면 모두 기준 URL에서 파생한다. HUD의 피격 표정이 컷인·결과에 전달되지 않는다. */

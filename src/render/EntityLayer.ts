@@ -5,7 +5,7 @@
  *          피격 시 붉은 플래시, 대시 중 잔상(skill vfxColor). 사망 시 회색으로 쓰러짐.
  *          우선순위 = 피격 플래시 > 무적 깜박임 > 기본 (플래시 중엔 알파 1, renderMath.playerFlashState).
  * 마스코트: cosmeticOnly 팔로워 (MascotFollower) — 방 안전 영역 안으로 들인다.
- * 적:      적 시트 애니, 최근 피격(lastHitTick 6틱 이내) 흰색 플래시, windup 떨림, 피해 입은 적은 HP 바.
+ * 적:      적 시트 애니, 피격 이벤트 기반 플래시·압축·반동, windup 떨림, 피해 입은 적은 HP 바.
  *          HP 바는 머리 위가 기본이고, 위쪽 벽에 붙어 자리가 없으면 몸 아래에 그린다 (renderMath.placeEnemyHpBar).
  * 보스:    보스 시트 애니, 2페이즈면 돌진(charge) 패턴 vfxColor 계열 틴트 + 오라, 피격 플래시.
  * 사라진 uid 는 제거하고, enemyKilled 이벤트를 받은 적은 짧은 소멸 연출 후 제거한다.
@@ -22,8 +22,12 @@ import { ENEMY_HP_BAR, SPRITE_ORIGIN_Y, placeEnemyHpBar, playerFlashState, type 
 import { SD_FOOT_ROW, faceSd, frameSize, loadedSdAxis, playLoop, resolveTexture, setAnimSpeed, textureOr } from './textures';
 import type { VfxLayer } from './VfxLayer';
 
-/** 피격 플래시 지속(틱) — lastHitTick 기준 */
-const HIT_FLASH_TICKS = 6;
+/** 피격·소멸은 시뮬레이션 틱과 분리된 표시 시간으로만 진행한다. */
+const HIT_FLASH_MS = 70;
+const HIT_RECOVERY_MS = 100;
+const HIT_PUSH_PX = 2.5;
+const DEATH_POP_MS = 60;
+const DEATH_END_MS = 180;
 /** 플레이어 피격 플래시(ms) */
 const PLAYER_HURT_FLASH_MS = 120;
 /** 등장 페이드(ms) */
@@ -34,8 +38,6 @@ const AFTERIMAGE_LIFE_MS = 220;
 const AFTERIMAGE_POOL_MAX = 18;
 /** windup 떨림 주기(ms) */
 const SHAKE_PERIOD_MS = 50;
-/** 소멸 연출(ms) */
-const DEATH_FADE_MS = 220;
 /** 좌우 반전 판단 임계값 (cos) */
 const FLIP_EPS = 0.05;
 
@@ -52,6 +54,12 @@ interface CombatantVisual {
   bornMs: number;
   facingLeft: boolean;
   seen: boolean;
+  /** 매번 새로 계산한 원래 표시 자세. 반동이 다음 프레임의 기준에 누적되지 않는다. */
+  baseX: number;
+  baseY: number;
+  baseScale: number;
+  baseTint: number | null;
+  hit: { dx: number; dy: number; startMs: number } | null;
 }
 
 interface PlayerVisual {
@@ -98,7 +106,8 @@ export class EntityLayer {
   private readonly combatants = new Map<number, CombatantVisual>();
   private readonly afterimages: Afterimage[] = [];
   private lastAfterimageMs = -Infinity;
-  private readonly dying = new Set<Phaser.GameObjects.GameObject>();
+  private readonly dying = new Map<CombatantVisual, number>();
+  private reducedMotion = false;
   private destroyed = false;
 
   constructor(scene: Phaser.Scene, data: Readonly<GameData>, vfx: VfxLayer, safeArea: Box) {
@@ -128,6 +137,7 @@ export class EntityLayer {
     if (this.destroyed) return;
     this.syncPlayer(view, timeMs, dtMs);
     this.syncCombatants(view, timeMs);
+    this.updateDeaths(timeMs);
     this.updateAfterimages(timeMs);
     this.drawHpBars(view);
   }
@@ -136,11 +146,7 @@ export class EntityLayer {
   resetRoom(view: RunSimView): void {
     for (const v of this.combatants.values()) this.destroyCombatant(v);
     this.combatants.clear();
-    for (const obj of this.dying) {
-      this.scene.tweens.killTweensOf(obj);
-      obj.destroy();
-    }
-    this.dying.clear();
+    this.clearDeaths();
     for (const a of this.afterimages) {
       a.active = false;
       a.sprite.setVisible(false);
@@ -156,44 +162,71 @@ export class EntityLayer {
 
   /** 플레이어 피격 → 붉은 플래시 */
   flashPlayerHurt(timeMs: number): void {
-    if (this.player !== null) this.player.hurtUntilMs = timeMs + PLAYER_HURT_FLASH_MS;
+    if (!this.reducedMotion && this.player !== null) this.player.hurtUntilMs = timeMs + PLAYER_HURT_FLASH_MS;
+  }
+
+  /** 정지 중 설정을 바꿔도 이전 플래시·잔상이 다음 방 또는 재개 시점까지 남지 않게 한다. */
+  setReducedMotion(value: boolean): void {
+    if (this.reducedMotion === value) return;
+    this.reducedMotion = value;
+    if (!value) return;
+    for (const v of this.combatants.values()) {
+      if (v.hit === null) continue;
+      v.hit = null;
+      this.applyReaction(v, 0);
+    }
+    this.clearDeaths();
+    if (this.player !== null) {
+      this.player.hurtUntilMs = 0;
+      if (this.player.sprite.tintFill) this.player.sprite.clearTint();
+    }
+  }
+
+  /** 공격 방향 단위 벡터. 같은 uid 연타는 마지막 방향 하나로 대체한다. */
+  hitCombatant(uid: number, dx: number, dy: number, timeMs: number): void {
+    const v = this.combatants.get(uid);
+    if (!this.reducedMotion && v !== undefined) v.hit = { dx, dy, startMs: timeMs };
   }
 
   /** enemyKilled → 스프라이트를 풀에서 빼서 소멸 연출 */
-  killCombatant(uid: number): void {
+  killCombatant(uid: number, timeMs: number): void {
     const v = this.combatants.get(uid);
     if (v === undefined) return;
     this.combatants.delete(uid);
-    const scene = this.scene;
+    if (this.reducedMotion) {
+      this.destroyCombatant(v);
+      return;
+    }
     v.sprite.anims.stop();
-    v.sprite.setTintFill(RENDER_COLORS.white);
+    v.hit = null;
+    v.sprite.setPosition(v.baseX, v.baseY).setDepth(DEPTH.entity - 1);
     if (v.aura !== null) {
       v.aura.destroy();
       v.aura = null;
     }
-    this.dying.add(v.sprite);
-    this.dying.add(v.shadow);
-    scene.tweens.add({
-      targets: v.sprite,
-      alpha: 0,
-      scaleX: 1.35,
-      scaleY: 0.7,
-      duration: DEATH_FADE_MS,
-      ease: 'Cubic.easeOut',
-      onComplete: () => {
-        this.dying.delete(v.sprite);
-        v.sprite.destroy();
-      },
-    });
-    scene.tweens.add({
-      targets: v.shadow,
-      alpha: 0,
-      duration: DEATH_FADE_MS,
-      onComplete: () => {
-        this.dying.delete(v.shadow);
-        v.shadow.destroy();
-      },
-    });
+    this.dying.set(v, timeMs);
+  }
+
+  /** 멈춘 마지막 프레임을 확대하고, 플레이어와 탄환 아래에서 그 프레임 자체를 잔상으로 지운다. */
+  private updateDeaths(timeMs: number): void {
+    for (const [v, startMs] of this.dying) {
+      const age = timeMs - startMs;
+      if (age >= DEATH_END_MS) {
+        this.destroyCombatant(v);
+        this.dying.delete(v);
+        continue;
+      }
+      const pop = Math.min(1, age / DEATH_POP_MS);
+      const fade = Math.max(0, age - DEATH_POP_MS) / (DEATH_END_MS - DEATH_POP_MS);
+      this.setHitTint(v, age < DEATH_POP_MS);
+      v.sprite.setScale(v.baseScale * (1 + 0.24 * pop * (2 - pop))).setAlpha(1 - fade);
+      v.shadow.setAlpha(1 - pop);
+    }
+  }
+
+  private clearDeaths(): void {
+    for (const v of this.dying.keys()) this.destroyCombatant(v);
+    this.dying.clear();
   }
 
   destroy(): void {
@@ -201,11 +234,7 @@ export class EntityLayer {
     this.destroyed = true;
     for (const v of this.combatants.values()) this.destroyCombatant(v);
     this.combatants.clear();
-    for (const obj of this.dying) {
-      this.scene.tweens.killTweensOf(obj);
-      obj.destroy();
-    }
-    this.dying.clear();
+    this.clearDeaths();
     for (const a of this.afterimages) a.sprite.destroy();
     this.afterimages.length = 0;
     if (this.player !== null) {
@@ -298,7 +327,10 @@ export class EntityLayer {
     setAnimSpeed(sprite, dashing ? 2 : 1);
 
     // 피격 플래시 > 무적 깜박임 > 기본 (플래시 중에는 깜박임 알파를 적용하지 않는다)
-    const flash = playerFlashState(timeMs, pv.hurtUntilMs, view.isPlayerInvulnerable(), dashing);
+    const invulnerable = view.isPlayerInvulnerable();
+    const flash = this.reducedMotion
+      ? { hurtFlash: false, alpha: invulnerable && !dashing ? 0.75 : 1 }
+      : playerFlashState(timeMs, pv.hurtUntilMs, invulnerable, dashing);
     if (flash.hurtFlash) sprite.setTintFill(RENDER_COLORS.playerHurt);
     else sprite.clearTint();
     sprite.setAlpha(flash.alpha);
@@ -381,7 +413,7 @@ export class EntityLayer {
       if (!e.alive) continue;
       this.syncEnemy(view, e, timeMs);
     }
-    if (view.boss !== null && view.boss.alive) this.syncBoss(view, view.boss, timeMs);
+    if (view.boss !== null && view.boss.alive) this.syncBoss(view.boss, timeMs);
     for (const [uid, v] of this.combatants) {
       if (v.seen) continue;
       this.destroyCombatant(v);
@@ -431,6 +463,11 @@ export class EntityLayer {
       bornMs: timeMs,
       facingLeft: false,
       seen: true,
+      baseX: 0,
+      baseY: 0,
+      baseScale: 1,
+      baseTint: null,
+      hit: null,
     };
     this.combatants.set(uid, v);
     playLoop(sprite, animKey, textureKey);
@@ -450,13 +487,12 @@ export class EntityLayer {
     v.facingLeft = facingLeftOf(dirDeg, v.facingLeft);
     const shakeX = e.ai === 'windup' ? (Math.floor(timeMs / SHAKE_PERIOD_MS) % 2 === 0 ? -1 : 1) : 0;
     this.placeCombatant(v, e.x + shakeX, e.y, e.radius, timeMs);
-    this.applyHitFlash(v, view.tick, e.lastHitTick, null);
     playLoop(v.sprite, v.animKey, v.textureKey);
     setAnimSpeed(v.sprite, e.ai === 'charge' ? 2.5 : e.ai === 'windup' ? 1.8 : 1);
     if (e.ai === 'charge' && Math.random() < 0.5) this.vfx.droplets(e.x, e.y + e.radius * 0.5, lightenColor(v.color, 0.4), 1);
   }
 
-  private syncBoss(view: RunSimView, b: BossState, timeMs: number): void {
+  private syncBoss(b: BossState, timeMs: number): void {
     let v = this.combatants.get(b.uid);
     if (v === undefined) {
       v = this.createCombatant(
@@ -475,9 +511,8 @@ export class EntityLayer {
     const dirDeg = charging ? b.lockedDirDeg : b.facingDeg;
     v.facingLeft = facingLeftOf(dirDeg, v.facingLeft);
     const shakeX = b.stage === 'windup' ? (Math.floor(timeMs / SHAKE_PERIOD_MS) % 2 === 0 ? -1 : 1) : 0;
+    v.baseTint = b.phase === 2 ? mixColor(RENDER_COLORS.white, this.bossPhase2Color, 0.38) : null;
     this.placeCombatant(v, b.x + shakeX, b.y, b.radius, timeMs);
-    const phase2Tint = b.phase === 2 ? mixColor(RENDER_COLORS.white, this.bossPhase2Color, 0.38) : null;
-    this.applyHitFlash(v, view.tick, b.lastHitTick, phase2Tint);
     playLoop(v.sprite, v.animKey, v.textureKey);
     setAnimSpeed(v.sprite, b.stage === 'windup' ? 2 : b.stage === 'active' ? 1.6 : 1);
     if (v.aura !== null) {
@@ -499,23 +534,42 @@ export class EntityLayer {
 
   private placeCombatant(v: CombatantVisual, x: number, y: number, radius: number, timeMs: number): void {
     const sprite = v.sprite;
-    sprite.setPosition(x, y);
+    v.baseX = x;
+    v.baseY = y;
     sprite.setFlipX(v.facingLeft);
     sprite.setDepth(entityDepth(y));
     const age = timeMs - v.bornMs;
     const appear = Math.min(1, Math.max(0, age / SPAWN_FADE_MS));
     sprite.setAlpha(appear);
-    sprite.setScale(0.6 + 0.4 * appear);
+    v.baseScale = 0.6 + 0.4 * appear;
+    this.applyReaction(v, timeMs);
     const shadowW = frameSize(this.scene, this.shadowKey, 16, 6).w;
     v.shadow.setPosition(x, y + radius * 0.75);
-    v.shadow.setScale(((radius * 2.1) / Math.max(1, shadowW)) * (0.6 + 0.4 * appear));
+    v.shadow.setScale(((radius * 2.1) / Math.max(1, shadowW)) * v.baseScale);
     v.shadow.setAlpha(appear);
   }
 
-  private applyHitFlash(v: CombatantVisual, tick: number, lastHitTick: number, baseTint: number | null): void {
-    const flashing = lastHitTick >= 0 && tick - lastHitTick <= HIT_FLASH_TICKS;
-    if (flashing) v.sprite.setTintFill(RENDER_COLORS.white);
-    else if (baseTint !== null) v.sprite.setTint(baseTint);
+  private applyReaction(v: CombatantVisual, timeMs: number): void {
+    const age = v.hit === null ? HIT_RECOVERY_MS : Math.max(0, timeMs - v.hit.startMs);
+    if (age >= HIT_RECOVERY_MS) v.hit = null;
+    if (v.hit === null) {
+      v.sprite.setPosition(v.baseX, v.baseY).setScale(v.baseScale);
+    } else {
+      const remaining = 1 - age / HIT_RECOVERY_MS;
+      const push = HIT_PUSH_PX * remaining;
+      const squash = 0.12 * remaining;
+      v.sprite.setPosition(v.baseX + v.hit.dx * push, v.baseY + v.hit.dy * push);
+      v.sprite.setScale(v.baseScale * (1 + squash), v.baseScale * (1 - squash));
+    }
+    this.setHitTint(v, age < HIT_FLASH_MS);
+  }
+
+  private setHitTint(v: CombatantVisual, flashing: boolean): void {
+    // Phaser Canvas 렌더러는 tintFill을 무시하므로 그 경우에만 밝은 합성을 쓴다.
+    if (this.scene.game.renderer.type === Phaser.CANVAS) {
+      v.sprite.setBlendMode(flashing ? Phaser.BlendModes.ADD : Phaser.BlendModes.NORMAL);
+    } else if (flashing) v.sprite.setTintFill(RENDER_COLORS.white);
+    else if (v.baseTint !== null) v.sprite.setTint(v.baseTint);
     else v.sprite.clearTint();
   }
 

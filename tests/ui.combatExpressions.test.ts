@@ -39,6 +39,12 @@ describe('던전 표시용 표정', () => {
     [4, 16, false, 'danger'],
     [2, 8, false, 'danger'],
     [0, 8, false, 'danger'],
+    [3, 10, false, 'danger'],
+    [3, 10, true, 'hit'],
+    [29, 100, false, 'danger'],
+    [30, 100, false, 'danger'],
+    [31, 100, false, 'normal'],
+    [0, 0, false, 'normal'],
   ] as const)('HP %i/%i, 최근 피격 %s → %s', (hp, maxHp, recentlyHit, expected) => {
     expect(hudCue({ hp, maxHp }, recentlyHit)).toBe(expected);
   });

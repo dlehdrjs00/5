@@ -219,6 +219,7 @@ export class DungeonScene extends Phaser.Scene {
 
   private onPause(): void {
     this.paused = true;
+    this.dungeonRenderer?.pauseFeedback();
     this.accumulatorMs = 0;
     this.controls?.setEnabled(false);
     this.touchControls?.hide();
@@ -251,7 +252,8 @@ export class DungeonScene extends Phaser.Scene {
       delta = 0;
       if (this.resultTimer) this.resultTimer.paused = false;
     }
-    if (this.phase === 'running') this.advanceSimulation(sim, delta);
+    const availableMs = renderer.beginFrame(delta);
+    if (this.phase === 'running') this.advanceSimulation(sim, availableMs);
     // 시뮬레이션이 멈춘 뒤(종료 연출·결과 화면)에도 연출은 계속 그린다
     renderer.render(sim, delta);
     this.refreshHud(sim);
@@ -280,6 +282,11 @@ export class DungeonScene extends Phaser.Scene {
       const autopilot = DebugBridge.autopilot;
       const input = autopilot ? autopilotInput(sim) : manual;
       this.handleStepEvents(sim, sim.step(input), !autopilot);
+      if (this.dungeonRenderer?.inHitStop && this.phase === 'running') {
+        // 지금 맞은 틱에서 멈춘다. 배속·저프레임에서 남은 온전한 스텝을 복귀 직후 몰아 돌리지 않는다.
+        this.accumulatorMs %= stepMs;
+        return;
+      }
       if (this.phase !== 'running') {
         this.accumulatorMs = 0;
         return;
