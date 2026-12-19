@@ -111,7 +111,8 @@ export class ScreenLayer {
 
   readonly el: HTMLElement;
 
-  private readonly app: HTMLElement;
+  /** 배치 측정과 터치 입력이 함께 쓰는 화면 원점 (#app). */
+  readonly app: HTMLElement;
   /** 안전 영역 측정용 요소 (전체 padding 한 개 + 변마다 한 개) */
   private readonly probe: HTMLElement;
   private readonly sideProbes: Record<ProbeSide, HTMLElement>;

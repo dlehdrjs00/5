@@ -143,6 +143,11 @@ export class TouchControlsView {
     host.appendChild(this.root);
   }
 
+  /** 일시정지·결과 화면·키보드 전환에서는 입력을 읽지 않고 즉시 감춘다. */
+  hide(): void {
+    this.rootHidden.set(true);
+  }
+
   update(state: TouchControlsState): void {
     this.rootHidden.set(!state.visible);
     if (!state.visible) return;

@@ -460,7 +460,7 @@ export function buildReturnBanner(data: Readonly<GameData>, summary: ReturnSumma
 // 키보드 조작 — 키 배치(HubKeyMap)는 systems/hubKeys, 여기서는 키 해석과 확정 키 가드
 // ---------------------------------------------------------------------------
 
-/** 키 입력 가드 (연출 값 — 게임 규칙 수치가 아니다) */
+/** 키 및 터치 확정 입력 가드 (연출 값 — 게임 규칙 수치가 아니다) */
 export const HUB_INPUT_GUARD = {
   /**
    * idle 에 들어온 뒤 확정 키(출격·대화·구매)를 받지 않는 시간.
@@ -580,8 +580,17 @@ export function resolveHubKey(
   guardMs: number = HUB_INPUT_GUARD.settleMs,
   quietMs: number = HUB_INPUT_GUARD.departQuietMs,
 ): HubKeyAction | null {
+  return pressHubKey(map, code, state, guardMs, quietMs).action;
+}
+
+/** 키는 현재 배치로, 탭은 실제 누른 버튼으로 동작을 정하고 같은 확정 가드를 적용한다. */
+function guardedAction(
+  action: HubKeyAction | null,
+  state: HubKeyState,
+  guardMs: number,
+  quietMs: number,
+): HubKeyAction | null {
   if (state.idleSinceMs === null) return null;
-  const action = hubKeyActionFor(map, code, state.shopOpen);
   switch (action) {
     case null:
       return null;
@@ -624,10 +633,20 @@ export function pressHubKey(
   guardMs: number = HUB_INPUT_GUARD.settleMs,
   quietMs: number = HUB_INPUT_GUARD.departQuietMs,
 ): HubKeyPress {
+  return pressHubAction(hubKeyActionFor(map, code, state.shopOpen), state, guardMs, quietMs);
+}
+
+/** 대사 종료 직후나 정산 배너 때문에 버린 출격 입력도 기록한다. 키와 탭을 번갈아도 연타가 이어진다. */
+export function pressHubAction(
+  action: HubKeyAction | null,
+  state: HubKeyState,
+  guardMs: number = HUB_INPUT_GUARD.settleMs,
+  quietMs: number = HUB_INPUT_GUARD.departQuietMs,
+): HubKeyPress {
   const previous = state.lastDepartKeyAtMs ?? null;
-  const departKey = state.idleSinceMs !== null && hubKeyActionFor(map, code, state.shopOpen) === 'depart';
+  const departKey = state.idleSinceMs !== null && action === 'depart';
   return {
-    action: resolveHubKey(map, code, state, guardMs, quietMs),
+    action: guardedAction(action, state, guardMs, quietMs),
     lastDepartKeyAtMs: departKey ? state.nowMs : previous,
   };
 }

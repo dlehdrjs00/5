@@ -7,9 +7,10 @@
  * - 표시 중에는 window keydown 을 capture 단계에서 가로채 씬 입력으로 새지 않게 한다.
  * - 표시 직후 약 400ms 동안은 입력을 무시해, 전투 중 누르던 키(공격·상호작용·Space)로 바로 닫히는 오입력을 막는다.
  */
+import { UiClock } from './UiClock';
 import type { ResultInfo } from './uiTypes';
 import { PortraitFrame } from './PortraitFrame';
-import { button, cancelFrame, h, keyCap, nextFrame, setStyle, shardIcon } from './dom';
+import { button, h, keyCap, setStyle, shardIcon } from './dom';
 import { UI_TEXT, formatText } from './strings';
 
 export interface ResultOverlayOptions {
@@ -35,7 +36,7 @@ const RESULT_PORTRAIT_WIDTH = 192;
 interface ResultSession {
   readonly resolve: () => void;
   readonly shownAt: number;
-  frame: number;
+  cancelFrame: (() => void) | null;
 }
 
 export class ResultOverlay {
@@ -45,8 +46,11 @@ export class ResultOverlay {
   private readonly inputGuardMs: number;
   private session: ResultSession | null = null;
   private portrait: PortraitFrame | null = null;
-  private leaveTimer = 0;
+  private cancelLeave: (() => void) | null = null;
+  private readonly clock = new UiClock();
   private destroyed = false;
+  /** 정지 전부터 누르고 있던 손가락·마우스의 늦은 click 은 확인 입력이 아니다. */
+  private needsFreshPointer = false;
 
   private readonly onKeyDown = (event: KeyboardEvent): void => {
     const s = this.session;
@@ -73,6 +77,10 @@ export class ResultOverlay {
     const stop = (event: Event): void => event.stopPropagation();
     this.root.addEventListener('pointerdown', stop);
     this.root.addEventListener('mousedown', stop);
+    // 버튼의 click 리스너보다 먼저 거른다. 보조 기술 등 비포인터 활성화(detail 0)는 허용한다.
+    this.root.addEventListener('click', (event) => {
+      if (this.needsFreshPointer && event.detail > 0) event.stopImmediatePropagation();
+    }, true);
     parent.appendChild(this.root);
   }
 
@@ -80,7 +88,8 @@ export class ResultOverlay {
   show(info: ResultInfo): Promise<void> {
     this.close();
     if (this.destroyed) return Promise.resolve();
-    window.clearTimeout(this.leaveTimer);
+    this.cancelLeave?.();
+    this.cancelLeave = null;
     this.render(info);
     this.root.hidden = false;
     this.root.classList.remove('is-leaving');
@@ -89,7 +98,7 @@ export class ResultOverlay {
     this.root.classList.add('is-visible');
 
     return new Promise<void>((resolve) => {
-      const session: ResultSession = { resolve, shownAt: performance.now(), frame: 0 };
+      const session: ResultSession = { resolve, shownAt: this.clock.now(), cancelFrame: null };
       this.session = session;
       window.addEventListener('keydown', this.onKeyDown, true);
       this.startCountUp(session, Math.max(0, Math.floor(info.shardsEarned)));
@@ -105,11 +114,18 @@ export class ResultOverlay {
     this.close();
   }
 
+  /** 정지 시간은 확인 가드와 조각 수 연출에 포함하지 않는다. */
+  setPaused(paused: boolean): void {
+    if (this.destroyed) return;
+    if (paused) this.needsFreshPointer = true;
+    this.clock.setPaused(paused, this.root);
+  }
+
   destroy(): void {
     if (this.destroyed) return;
     this.close();
     this.destroyed = true;
-    window.clearTimeout(this.leaveTimer);
+    this.cancelLeave?.();
     this.portrait?.destroy();
     this.portrait = null;
     this.root.remove();
@@ -118,23 +134,24 @@ export class ResultOverlay {
   // -------------------------------------------------------------------------
 
   private inputReady(s: ResultSession): boolean {
-    return performance.now() - s.shownAt >= this.inputGuardMs;
+    return !this.clock.paused && this.clock.now() - s.shownAt >= this.inputGuardMs;
   }
 
   private close(): void {
     const s = this.session;
     if (!s) return;
     this.session = null;
-    if (s.frame) cancelFrame(s.frame);
+    s.cancelFrame?.();
     window.removeEventListener('keydown', this.onKeyDown, true);
     this.root.classList.remove('is-visible');
     this.root.classList.add('is-leaving');
-    window.clearTimeout(this.leaveTimer);
-    this.leaveTimer = window.setTimeout(() => {
+    this.cancelLeave?.();
+    this.cancelLeave = this.clock.after(LEAVE_MS, () => {
+      this.cancelLeave = null;
       if (this.session) return; // 그 사이 다시 열렸으면 유지
       this.root.hidden = true;
       this.root.classList.remove('is-leaving');
-    }, LEAVE_MS);
+    });
     s.resolve();
   }
 
@@ -163,6 +180,10 @@ export class ResultOverlay {
       },
       { className: 'ss-btn--primary ss-result__btn' },
     );
+
+    confirmBtn.addEventListener('pointerdown', (event) => {
+      if (!this.clock.paused && event.isPrimary && event.button === 0) this.needsFreshPointer = false;
+    });
 
     const flavor = info.flavor.trim();
     const panel = h('div', { className: 'ss-result__panel ss-px' }, [
@@ -212,12 +233,12 @@ export class ResultOverlay {
       const text = String(value);
       if (el.textContent !== text) el.textContent = text;
       if (t < 1) {
-        s.frame = nextFrame(step);
+        s.cancelFrame = this.clock.frame(step);
       } else {
-        s.frame = 0;
+        s.cancelFrame = null;
         el.classList.add('is-done');
       }
     };
-    s.frame = nextFrame(step);
+    s.cancelFrame = this.clock.frame(step);
   }
 }

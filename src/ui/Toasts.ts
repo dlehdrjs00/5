@@ -9,6 +9,7 @@
  * - setAvoidRect(): 가리면 안 되는 영역(예: 던전의 플레이어)과 겹치는 알림만 흐리게(is-ducked) 한다.
  * - setRaised(): 모달(결과 화면) 위로 알림 층을 올린다(is-raised) — 결과 화면의 저장 경고가 모달에 가려지지 않게.
  */
+import { UiClock } from './UiClock';
 import type { ToastKind } from './uiTypes';
 import { h } from './dom';
 
@@ -31,8 +32,7 @@ interface ToastItem {
   readonly kind: ToastKind;
   readonly countEl: HTMLElement;
   count: number;
-  hideTimer: number;
-  removeTimer: number;
+  cancelTimer: (() => void) | null;
   leaving: boolean;
   /** 가릴 영역과 겹쳐 흐리게 표시 중 */
   ducked: boolean;
@@ -41,6 +41,7 @@ interface ToastItem {
 export class Toasts {
   private readonly root: HTMLElement;
   private items: ToastItem[] = [];
+  private readonly clock = new UiClock();
   private destroyed = false;
 
   constructor(parent: HTMLElement) {
@@ -62,8 +63,8 @@ export class Toasts {
       // 리플로우 후 다시 붙여 애니메이션을 재시작
       void same.el.offsetWidth;
       same.el.classList.add('is-bump');
-      window.clearTimeout(same.hideTimer);
-      same.hideTimer = window.setTimeout(() => this.dismiss(same), duration);
+      same.cancelTimer?.();
+      same.cancelTimer = this.clock.after(duration, () => this.dismiss(same));
       return;
     }
 
@@ -74,8 +75,8 @@ export class Toasts {
       h('span', { className: 'ss-toast__text', text }),
       countEl,
     ]);
-    const item: ToastItem = { el, text, kind, countEl, count: 1, hideTimer: 0, removeTimer: 0, leaving: false, ducked: false };
-    item.hideTimer = window.setTimeout(() => this.dismiss(item), duration);
+    const item: ToastItem = { el, text, kind, countEl, count: 1, cancelTimer: null, leaving: false, ducked: false };
+    item.cancelTimer = this.clock.after(duration, () => this.dismiss(item));
     this.items.push(item);
     this.root.appendChild(el);
 
@@ -123,6 +124,11 @@ export class Toasts {
     }
   }
 
+  /** 정지 중에는 알림이 만료되거나 퇴장 중인 요소가 제거되지 않는다. */
+  setPaused(paused: boolean): void {
+    if (!this.destroyed) this.clock.setPaused(paused, this.root);
+  }
+
   destroy(): void {
     if (this.destroyed) return;
     this.clear();
@@ -143,15 +149,13 @@ export class Toasts {
   private dismiss(item: ToastItem): void {
     if (item.leaving) return;
     item.leaving = true;
-    window.clearTimeout(item.hideTimer);
     item.el.classList.add('is-leaving');
-    item.removeTimer = window.setTimeout(() => this.remove(item), LEAVE_MS);
+    item.cancelTimer = this.clock.after(LEAVE_MS, () => this.remove(item));
   }
 
   /** 즉시 제거 */
   private remove(item: ToastItem): void {
-    window.clearTimeout(item.hideTimer);
-    window.clearTimeout(item.removeTimer);
+    item.cancelTimer?.();
     item.leaving = true;
     item.el.remove();
     this.items = this.items.filter((it) => it !== item);

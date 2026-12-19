@@ -203,7 +203,10 @@ class DebugBridgeImpl {
     const active = game.scene.getScenes(true);
     const host = active.find((scene) => scene.scene.key === SceneKeys.Hub || scene.scene.key === SceneKeys.Dungeon);
     if (host === undefined) {
-      console.warn('[DebugBridge] quickStart: 허브나 던전이 활성화된 뒤에 호출하세요 (부팅 중).');
+      const paused = game.scene.getScenes(false).some((scene) => scene.sys.isPaused());
+      console.warn(paused
+        ? '[DebugBridge] quickStart: 일시정지 중입니다. 계속하기 후에 호출하세요.'
+        : '[DebugBridge] quickStart: 허브나 던전이 활성화된 뒤에 호출하세요 (부팅 중).');
       return false;
     }
     const session = GameSession.get();

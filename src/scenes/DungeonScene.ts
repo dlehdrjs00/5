@@ -4,7 +4,7 @@
  * 흐름:
  *   init(data)  : 출격 정보(DungeonSceneData) 검증. 아니면 create 에서 허브로 돌아간다.
  *   create()    : RunSimulation → DebugBridge 등록 → DungeonRenderer(첫 방 구성) → DOM 화면 'dungeon'
- *                 (HudView · Toasts · SkillCutIn · ResultOverlay) → InputManager(캔버스 마우스 공격 포함).
+ *                 (HudView · Toasts · SkillCutIn · ResultOverlay) → 화면 좌표 조작부와 InputManager.
  *                 결과 화면 확인 키 = UI 공용 키(Enter·NumpadEnter·Space) + meta.rules.defaultKeys.interact (키캡도 그 라벨).
  *   update()    : 고정 tickHz(60Hz) 누산기 루프. 프레임 delta 를 상한(MAX_FRAME_DELTA_MS) 안에서 누산하고
  *                 1000/tickHz ms 마다 1스텝, 프레임당 최대 MAX_STEPS_PER_FRAME 스텝(상한에 걸리면 남은 누적은 버린다).
@@ -36,11 +36,15 @@ import type { SimEvent } from '../sim/simTypes';
 import { DebugBridge } from '../systems/DebugBridge';
 import { GameSession, type RunLaunchInfo } from '../systems/GameSession';
 import { InputManager } from '../systems/InputManager';
+import { InputMode, type InputKind } from '../systems/InputMode';
+import type { TouchLayout } from '../systems/touch/touchLayout';
 import { getPortraitDataUrl, getWeaponIconDataUrl } from '../systems/TextureBridge';
 import { SkillCutIn } from '../ui/CutIn';
 import { HudView } from '../ui/HudView';
 import { ResultOverlay } from '../ui/ResultOverlay';
+import { ScreenLayer } from '../ui/ScreenLayer';
 import { Toasts } from '../ui/Toasts';
+import { TouchControlsView, touchInteractLabel, touchStickDisplay } from '../ui/TouchControlsView';
 import { UIRoot } from '../ui/UIRoot';
 import type { HudBossInfo } from '../ui/uiTypes';
 import type { ReturnOutcome } from '../types/gameData';
@@ -63,6 +67,7 @@ import { SceneKeys } from './sceneKeys';
 
 /** DOM UI 화면 이름 (UIRoot.createScreen / removeScreen) */
 const SCREEN_NAME = 'dungeon';
+const TOUCH_SCREEN = 'dungeon-controls';
 /** 프레임당 최대 시뮬레이션 스텝 수 (배속 1 기준) */
 const MAX_STEPS_PER_FRAME = 5;
 /** 한 프레임에서 누산할 delta 상한(ms) — 탭 복귀 등 큰 점프를 잘라낸다 */
@@ -88,6 +93,12 @@ export class DungeonScene extends Phaser.Scene {
   private toastPolicy: DungeonToastPolicy | null = null;
   private dungeonRenderer: DungeonRenderer | null = null;
   private controls: InputManager | null = null;
+  private touchControls: TouchControlsView | null = null;
+  private touchLayout: TouchLayout | null = null;
+  private touchMode = false;
+  private detachTouch: (() => void) | null = null;
+  private paused = false;
+  private discardNextDelta = false;
   private hud: HudView | null = null;
   private toasts: Toasts | null = null;
   private cutIn: SkillCutIn | null = null;
@@ -128,6 +139,8 @@ export class DungeonScene extends Phaser.Scene {
     this.lastBossInfo = null;
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, this.teardown, this);
     this.events.once(Phaser.Scenes.Events.DESTROY, this.teardown, this);
+    this.events.on(Phaser.Scenes.Events.PAUSE, this.onPause, this);
+    this.events.on(Phaser.Scenes.Events.RESUME, this.onResume, this);
 
     const runData = launch.runData;
     const rules = runData.meta.rules;
@@ -156,15 +169,84 @@ export class DungeonScene extends Phaser.Scene {
     this.cutIn = new SkillCutIn(screen);
     const resultKeys = buildResultConfirmKeys(rules);
     this.resultOverlay = new ResultOverlay(screen, { confirmCodes: resultKeys.codes, confirmKeyLabel: resultKeys.keyLabel });
-    this.hud.update(buildHudState(sim, context));
+    this.connectControls(sim);
+  }
 
-    this.controls = new InputManager(rules, { pointerTarget: this.game.canvas });
+  private connectControls(sim: RunSimulation): void {
+    const layer = ScreenLayer.tryGet();
+    const mode = InputMode.tryGet();
+    const rules = sim.data.meta.rules;
+    if (!layer || !mode) {
+      // 화면 기반 설치에 실패해도 기존 PC 경로는 유지한다.
+      this.controls = new InputManager(rules, { pointerTarget: this.game.canvas });
+      this.refreshHud(sim);
+      return;
+    }
+    this.touchLayout = layer.layout;
+    this.touchControls = new TouchControlsView(layer.createScreen(TOUCH_SCREEN));
+    // 표시 모드가 정착하기 전에도 첫 터치는 받는다. 표시는 입력을 소비하지 않는다.
+    this.controls = new InputManager(rules, {
+      pointerTarget: this.game.canvas,
+      touchSurface: layer.app,
+      touchLayout: () => this.touchLayout,
+      interactAvailable: () => sim.getInteraction() !== null,
+    });
+    const offLayout = layer.onChange((layout) => {
+      // ScreenLayer가 안전 영역까지 반영해 다시 계산한 동일 배치를 판정과 그림에 쓴다.
+      this.controls?.cancelTouches();
+      this.touchLayout = layout;
+      this.refreshHud(sim);
+    });
+    const display = (kind: InputKind): void => {
+      this.touchMode = kind === 'touch';
+      this.hud?.setTouchMode(this.touchMode);
+      this.dungeonRenderer?.setTouchMode(this.touchMode);
+      this.refreshHud(sim);
+    };
+    const offMode = mode.onDisplayChange(display);
+    this.detachTouch = () => {
+      offMode();
+      offLayout();
+      this.touchControls?.destroy();
+      layer.removeScreen(TOUCH_SCREEN);
+    };
+    display(mode.display);
+  }
+
+  private onPause(): void {
+    this.paused = true;
+    this.accumulatorMs = 0;
+    this.controls?.setEnabled(false);
+    this.touchControls?.hide();
+    this.setUiPaused(true);
+  }
+
+  private onResume(): void {
+    this.paused = false;
+    this.discardNextDelta = true;
+    // Phaser Clock은 씬 update보다 먼저 돈다. 결과 대기 시간도 첫 delta를 건너뛴다.
+    if (this.resultTimer) this.resultTimer.paused = true;
+    this.controls?.reset();
+    this.controls?.setEnabled(this.phase === 'running');
+    this.setUiPaused(false);
+    if (this.sim) this.refreshHud(this.sim);
+  }
+
+  private setUiPaused(paused: boolean): void {
+    this.toasts?.setPaused(paused);
+    this.cutIn?.setPaused(paused);
+    this.resultOverlay?.setPaused(paused);
   }
 
   override update(_time: number, delta: number): void {
     const sim = this.sim;
     const renderer = this.dungeonRenderer;
-    if (sim === null || renderer === null) return;
+    if (sim === null || renderer === null || this.paused) return;
+    if (this.discardNextDelta) {
+      this.discardNextDelta = false;
+      delta = 0;
+      if (this.resultTimer) this.resultTimer.paused = false;
+    }
     if (this.phase === 'running') this.advanceSimulation(sim, delta);
     // 시뮬레이션이 멈춘 뒤(종료 연출·결과 화면)에도 연출은 계속 그린다
     renderer.render(sim, delta);
@@ -247,9 +329,26 @@ export class DungeonScene extends Phaser.Scene {
     if (hud === null || context === null) return;
     // 보스를 쓰러뜨리면 뷰의 boss 가 null 이 된다 → 결과 화면까지 마지막 정보를 HP 0 으로 유지
     const defeatedBoss = sim.boss === null && sim.room.plan.kind === 'boss' ? this.lastBossInfo : null;
-    const state = buildHudState(sim, context, { defeatedBoss });
+    const interaction = sim.getInteraction();
+    const state = buildHudState(sim, context, { defeatedBoss, interaction, touchMode: this.touchMode });
     if (sim.boss !== null) this.lastBossInfo = state.boss;
     hud.update(state);
+    const layout = this.touchLayout;
+    const view = this.touchControls;
+    if (!view || !layout || !this.controls) return;
+    if (!this.touchMode || this.paused || this.phase !== 'running') {
+      view.hide();
+      return;
+    }
+    const touch = this.controls.touchView();
+    view.update({
+      visible: true,
+      layout,
+      stick: touchStickDisplay(touch.stick, layout),
+      held: touch.held,
+      interactLabel: touchInteractLabel(interaction, sim.player.lootWeaponId),
+      prompt: state.prompt,
+    });
   }
 
   /**
@@ -354,8 +453,12 @@ export class DungeonScene extends Phaser.Scene {
   private teardown(): void {
     this.events.off(Phaser.Scenes.Events.SHUTDOWN, this.teardown, this);
     this.events.off(Phaser.Scenes.Events.DESTROY, this.teardown, this);
+    this.events.off(Phaser.Scenes.Events.PAUSE, this.onPause, this);
+    this.events.off(Phaser.Scenes.Events.RESUME, this.onResume, this);
     this.generation += 1;
     this.phase = 'leaving';
+    this.paused = false;
+    this.discardNextDelta = false;
 
     if (DebugBridge.activeRun === this.sim) DebugBridge.setActiveRun(null);
     this.resultTimer?.remove(false);
@@ -363,6 +466,11 @@ export class DungeonScene extends Phaser.Scene {
 
     this.controls?.destroy();
     this.controls = null;
+    this.detachTouch?.();
+    this.detachTouch = null;
+    this.touchControls = null;
+    this.touchLayout = null;
+    this.touchMode = false;
     this.dungeonRenderer?.destroy();
     this.dungeonRenderer = null;
 

@@ -19,7 +19,7 @@
 npm install        # 의존성 설치
 npm run dev        # 개발 서버 (http://localhost:5173)
 npm test           # 단위/시나리오 테스트 (vitest run)
-npm run build      # 타입 검사 + 프로덕션 빌드 (dist/)
+npm run build      # dist/를 다시 만듦. Phase 1.2 C 검증은 아래 임시 폴더 명령 사용
 npm run preview    # 빌드 결과 미리보기 (http://localhost:4173)
 npm run typecheck  # 타입 검사만
 npm run test:watch # 테스트 감시 모드
@@ -28,9 +28,38 @@ npm run test:watch # 테스트 감시 모드
 ## 플레이 테스트
 
 사람이 직접 플레이하며 확인할 항목은 [1차 플레이 테스트 체크리스트](docs/PLAYTEST_CHECKLIST.md)에 정리되어 있습니다.
+Phase 1.2 C의 PC 회귀와 모바일 실기기 확인은 각각 22·23구역입니다. 저장소의 `dist/`를 보존하려면
+`npm run typecheck`, `npm test` 뒤 `npx vite build --outDir /tmp/sunshower-build-check --emptyOutDir`로 검증하세요.
+이 명령은 지정한 임시 폴더를 비웁니다. 미리 볼 때도 `npx vite preview --outDir /tmp/sunshower-build-check`로 같은 폴더를 지정하세요.
 이미 알고 있는 제약은 아래 [알려진 한계](#알려진-한계)에 모아 두었으니, 플레이 중 이상해 보이는 동작은 먼저 그 목록과 견줘 보세요.
 
 ## 조작
+
+### 스마트폰 가로 모드
+
+휴대폰을 가로로 돌리고 양손으로 조작합니다. 처음부터 세로로 열었다면 회전 안내가 뜨고, 가로로 돌리면 시작합니다.
+
+| 위치 | 조작 |
+| --- | --- |
+| 던전 왼쪽 아래 | 패드 안에서 손가락을 댄 곳이 스틱 중심입니다. 원하는 방향으로 밀어 이동하고 중심에 돌아오거나 손을 떼면 멈춥니다. |
+| 오른쪽 아래 [공격] | 누르고 있으면 연속 공격합니다. 전투 화면의 빈 곳을 탭해도 공격하지 않습니다. |
+| [공격] 왼쪽 [스킬] | 이동·공격을 유지한 채 다른 손가락으로 누를 수 있습니다. |
+| [공격] 위 [줍기]·[교체]·[문] | 가까운 대상에 맞춰 버튼이 나타납니다. 가운데 `[탭]` 안내를 보고 해당 버튼을 누릅니다. 잠긴 문은 적을 모두 처치해야 통과합니다. |
+| 찻집·대화·결과 | [선택]으로 캐릭터를 고르고 초상화를 탭해 대화합니다. 대화창 탭은 타자 중이면 줄 완성, 다 나왔으면 다음 줄입니다. 결과는 [돌아가기]로 확인합니다. |
+
+- 손가락마다 처음 닿은 자리에서 역할이 정해집니다. 누른 채 옆 버튼으로 옮겨도 역할은 바뀌지 않습니다.
+  화면 크기나 노치·홈 바 여백이 바뀌면 던전에서 누르던 터치가 취소되므로 다시 눌러 주세요.
+- 화면을 확대하는 제스처나 당겨서 새로고침은 게임 영역에서 제한합니다. 강화 목록이 길면 목록 안에서 위아래로 밀어 보세요.
+- 찻집에서 대화가 끝난 직후 0.7초 동안은 말 걸기·강화 구매·출격 탭을 받지 않습니다. 선택과 서랍 여닫기는 바로 됩니다.
+  출격 탭은 귀환 배너가 사라지고 출격 키·탭 연타가 0.4초 이상 멎은 뒤에 받습니다. 서랍 안 구매는 아래의 구매 취소 보호도 따릅니다.
+- 터치와 펜은 터치 안내를, 마우스와 키보드는 키 안내를 씁니다. 화면 배치는 마지막 포인터를 놓은 뒤 약 0.4초 후 전환합니다.
+  누른 포인터가 없을 때 게임 키를 새로 누르면 바로 키 안내로 돌아옵니다. 마우스 이동만으로는 바뀌지 않습니다.
+
+### 자동 일시정지와 재개
+
+터치 중심 기기를 세로로 돌리면 멈춥니다. PC와 모바일 모두 탭이나 앱 전환으로 페이지가 숨겨져도 멈춥니다.
+페이지가 다시 보이고 기기에 맞는 배치가 안정되면 [계속하기]를 누르세요. 키보드에서는 `Enter`·숫자패드 `Enter`·`Space`·상호작용 키(기본 `E`)로도 재개합니다.
+재개 입력은 해당 화면에서 한 번만 쓰입니다. 이동·공격을 다시 하려면 새로 눌러 주세요. 대화 타자 효과, 결과 확인 대기 시간과 알림 만료도 정지한 동안 멈춥니다.
 
 ### 던전
 
@@ -47,14 +76,14 @@ npm run test:watch # 테스트 감시 모드
 
 ### 물거울 찻집 (허브)
 
-마우스 없이 키보드만으로도 모두 조작할 수 있고, 키는 화면에 키캡으로 표시됩니다.
+키보드만으로도 모두 조작할 수 있습니다. 아래 키캡은 키보드·마우스 표시 모드에서 보입니다.
 
 | 동작 | 키 | 언제 |
 | --- | --- | --- |
 | 이전 / 다음 캐릭터 선택 | `A` / `D`, `←` / `→` | 항상 (끝에서 멈춤, 선택이 바뀌면 선택 대사) |
 | 선택한 캐릭터와 대화 | `J` | 항상 (초상화 클릭과 같은 허브 대사 한 줄) |
 | 강화 상점 서랍 열기 | `Q` | 서랍이 닫혀 있을 때 |
-| 출격 | `E` | 서랍이 닫혀 있을 때 (아래 출격 키 규칙). 출격 버튼 클릭은 즉시 |
+| 출격 | `E` | 서랍이 닫혀 있을 때 (아래 출격 키 규칙). 마우스 출격 버튼 클릭은 즉시 |
 | 서랍 안 항목 고르기 | `W` / `S`, `↑` / `↓` | 서랍이 열려 있을 때 (끝에서 반대쪽으로 순환) |
 | 고른 항목 강화 | `E`, `Enter` | 서랍이 열려 있을 때 (출격하지 않음) |
 | 서랍 닫기 | `Q`, `Esc` | 서랍이 열려 있을 때 |
@@ -77,11 +106,11 @@ npm run test:watch # 테스트 감시 모드
 1. 강화 상점 서랍이 닫혀 있다. 열려 있으면 `E` 는 강화입니다.
 2. 허브가 조작 가능해진 뒤(입장 대사·연출이 끝난 뒤) 0.7초(`HUB_INPUT_GUARD.settleMs`)가 지났다.
 3. 귀환 정산 배너가 사라졌다. 배너는 입장 대사가 끝나고 약 2.4초(`HubScene` 의 `HUB_FX.returnBannerHoldMs`) 뒤에 사라집니다.
-4. 연타가 멈췄다. 마지막으로 누른 출격 키에서 0.4초(`HUB_INPUT_GUARD.departQuietMs`) 이상 지난 뒤 새로 누른 입력만 받습니다.
-   위 조건 때문에 버려진 입력도 시각을 남기므로 `E` 를 계속 누르면 출격하지 않고, 손을 멈췄다가 다시 누르면 출격합니다.
+4. 연타가 멈췄다. 마지막 출격 키·탭에서 0.4초(`HUB_INPUT_GUARD.departQuietMs`) 이상 지난 뒤 새로 누른 입력만 받습니다.
+   허브 조작 중 시간 제한이나 귀환 배너 때문에 버려진 출격 입력도 시각을 남기므로 `E` 를 계속 누르면 출격하지 않고, 손을 멈췄다가 다시 누르면 출격합니다.
    키를 누르고 있을 때의 자동 반복은 입력으로 치지 않습니다.
 
-출격 버튼 클릭은 이 규칙 없이 바로 출격합니다. 출격 키캡이 흐리면 위 조건 때문에 아직 `E` 출격을 받지 않는 상태입니다.
+출격 버튼을 마우스로 클릭하면 이 규칙 없이 바로 출격합니다. 출격 키캡이 흐리면 위 조건 때문에 아직 `E` 출격을 받지 않는 상태입니다.
 선택한 캐릭터가 없으면(첫 방문·저장 초기화 직후) 출격 버튼이 비활성이고(키캡도 비활성 색) `E` 는 선택 안내만 띄웁니다.
 
 ### 대화창 · 결과 화면
@@ -130,7 +159,7 @@ npm run test:watch # 테스트 감시 모드
 
 - 브라우저 `localStorage` 의 `sunshower_mvp.save.v1` 키(`meta.id` + `.save.v1`)에 저장합니다. 항목은 지갑(날씨의 조각)과 강화 단계
   (`hub.economy.saveDefault` 의 키), 직전 지킴이·마지막 선택, 대사 순환 위치, **정산을 기다리는 귀환 결과**(`hub.pendingReturn`)입니다.
-- 허브 강화 상점 서랍 아래의 **저장 초기화** 버튼으로 지울 수 있습니다(확인 후 허브 재시작).
+- 허브 강화 상점의 **저장 초기화**에서 확인하면 저장을 지우고 허브를 다시 시작합니다. 버튼은 키 표시에서 서랍 아래, 터치 표시에서 서랍 위쪽에 있습니다.
 - **손상 복구**: 값 일부가 비정상이면 그 값만 고치고(지갑·강화 단계의 소수는 내림, 나머지는 기본값), 저장 전체를 해석할 수 없으면
   (JSON 파싱 실패·버전 불일치 등) 기본값으로 시작하되 덮어쓰기 전에 원본을 `sunshower_mvp.save.v1.backup` 키에 보관합니다.
   복구했으면 허브에 안내 토스트를 한 번 띄웁니다(원본을 보관했으면 그 사실도 알립니다). 고친 내용은 콘솔 경고에도 남습니다.
@@ -175,7 +204,7 @@ npm run test:watch # 테스트 감시 모드
 - **여러 탭**: 같은 브라우저의 탭들은 같은 저장을 공유하고, 다른 탭에서 바뀐 지갑·강화는 허브 화면에 바로 반영됩니다.
   모든 저장은 그 순간의 최신 저장 위에 고쳐 쓰므로 번갈아 저장해도 값이 되돌아가지 않습니다. 다만 브라우저가 다른 탭의 변경을
   조금 늦게 전하기 때문에 **두 탭이 거의 동시에(수십 ms 안) 저장하면 한쪽 변경이 사라질 수 있습니다.** 여러 탭에서 동시에 플레이하는 것은 권장하지 않습니다.
-- **강화 구매와 화면 대조**: 상점의 구매 입력(값 버튼 클릭, 서랍이 열렸을 때의 `E`·`Enter`)은 서랍에 마지막으로 그린 그 줄의 구매 조건 —
+- **강화 구매와 화면 대조**: 상점의 구매 입력(값 버튼 클릭·탭, 서랍이 열렸을 때의 `E`·`Enter`)은 서랍에 마지막으로 그린 그 줄의 구매 조건 —
   어떤 강화인지, 현재 단계, 이번에 사면 오를 단계, 값(비용), 지금 살 수 있는지 — 으로 삽니다. 비교는 누른 그 줄의 조건만 봅니다 — 보유 조각 수와
   다른 줄은 조건에 넣지 않습니다.
   구매는 한 번의 저장 거래(`SaveManager.transact`) 안에서 저장소의 최신 원본을 먼저 반영한 뒤(다른 탭의 변경, 읽기가 돌아와 원본을 다시 읽은 경우 —
@@ -183,7 +212,7 @@ npm run test:watch # 테스트 감시 모드
   - 조건이 같고 그 거래가 이번 세션의 진행을 버리지 않았으면 지금처럼 입력 한 번에 판단합니다(살 수 있으면 사고, 모자라거나 최대 단계면 기존 알림).
     정상 구매에는 확인 창이 없습니다.
   - 조건이 다르면 사지 않습니다. 「강화 정보가 바뀌었어요. 다시 확인해 주세요.」 알림을 띄우고 서랍을 최신 보유·단계·값으로 다시 그립니다.
-    그 입력은 보관하거나 다시 시도하지 않으므로, 사려면 바뀐 값을 보고 키를 새로 누르거나 다시 클릭합니다
+    그 입력은 보관하거나 다시 시도하지 않으므로, 사려면 바뀐 값을 보고 키나 버튼을 새로 누릅니다
     (키를 누르고 있을 때의 자동 반복은 새 입력으로 치지 않습니다).
   - 조건이 같아도, 그 거래가 원본을 따르며 이번 세션에 기록하지 못한 진행(읽기 실패 동안의 정산·구매, 쓰기가 실패한 진행 등)을 버렸으면 같은 알림을 띄우고
     사지 않습니다(위 '복구는 원본 우선'). 사라진 진행 — 이번 세션에 더한 몫이 빠지고 원본 값으로 바뀐 보유, 메모리에서 산 다른 강화가 이전 단계로
@@ -231,7 +260,8 @@ npm run test:watch # 테스트 감시 모드
 `public/assets/` 에 PNG 를 넣고 `src/systems/AssetManifest.ts` 의 `ASSET_FILE_MAP` 에 `'portrait.soha': 'portraits/soha.png'` 처럼 한 줄을 추가하면
 같은 키의 플레이스홀더가 즉시 대체됩니다. 키·크기·프레임 규격과 연출 이름(`vfx`) 목록은 [`public/assets/README.md`](public/assets/README.md) 를 보세요.
 
-- **화면 배율**: 캔버스(1280×720)는 `Scale.FIT` 으로 창에 맞춰 연속 배율로 늘어나므로 **1280×720 과 그 정수배 창에서만 화면 픽셀까지 정수배**입니다.
+- **화면 배율**: 캔버스(1280×720)는 기기 안전 영역 안에서 `Scale.FIT` 으로 비율을 유지하며 가운데에 맞춥니다.
+  캔버스 표시 크기가 1280×720 또는 그 정수배일 때 설계 픽셀을 CSS 픽셀의 정수배로 표시합니다.
   그 밖의 창 크기(예: 1366×768)에서는 텍셀 폭이 1~3px 로 섞여 보일 수 있습니다. 허브 LD 초상화만 예외로 기기 픽셀 정수 배율에 맞춰 그리므로,
   창 크기에 따라 프레임보다 조금 작게 가운데에 놓일 수 있습니다(`public/assets/README.md` §3·§5-1).
 - **연출 이름**: `weapons[].vfx`·`skill.vfx`·대시 스킬 `clearVfx` 는 `src/systems/textureKeys.ts` 의 목록에 있는 이름만 전용 연출로 그리고,
@@ -256,6 +286,7 @@ __SUNSHOWER__.grantCurrency(40)           // 상점 시험용 조각 지급, 반
 __SUNSHOWER__.resetSave()                 // 저장 초기화 후 허브로
 ```
 
+- 일시정지 중에는 `scenes()`의 활성 목록에서 멈춘 씬이 빠집니다. `quickStart`는 활성 허브·던전이 없으면 `false`를 반환합니다. [계속하기]를 먼저 누르세요.
 - `cmd` 는 `teleportPlayer`·`setPlayerHp` 도 받습니다(`src/sim/simTypes.ts` 의 `SimDebugCommand`).
 - `grantCurrency` 는 소수를 내림하고 음수·비정상 값은 0 으로 보며, 잔액은 안전 정수 상한(`Number.MAX_SAFE_INTEGER` = 2^53 − 1)에서 멈춥니다.
 - 자동 조종은 장착할 수 있는 바닥 무기만 주우러 갑니다. `dungeon.loot.equipOnInteract` 가 false 이거나 `maxLootWeapons` 가 0 이면
@@ -277,15 +308,15 @@ __SUNSHOWER__.resetSave()                 // 저장 초기화 후 허브로
   `E` 로 출격하려면 `ready` 를 기다린 뒤 `E` 를 한 번 누르세요. 이미 `E` 를 눌렀다면 마지막 입력 뒤 0.4초가 지나야 `ready` 가 되므로,
   `E` 를 계속 누르면서 기다리면 `ready` 가 오지 않습니다(의도한 동작). 강화 상점 서랍을 여닫으면(키, `.ss-hub__shop-toggle`·`.ss-hub__shop-close`
   버튼 모두) 값이 그 자리에서 따라 바뀌므로 — 열리면 `wait`, 닫히면 나머지 조건에 따라 `ready` — 버튼을 누른 바로 다음에 읽어도 됩니다.
-  출격 버튼 `.ss-hub__depart-btn` 클릭에는 가드가 없습니다(선택한 캐릭터가 없으면 버튼이 비활성입니다).
+  출격 버튼 `.ss-hub__depart-btn`의 마우스 클릭에는 가드가 없습니다(선택한 캐릭터가 없으면 버튼이 비활성입니다).
 
 ## 디렉토리 구조
 
 ```
-index.html                   # #app > #game-container(캔버스) + #ui-layer(DOM UI)
+index.html                   # #app > #game-container(캔버스) + #ui-layer(설계 좌표) + #screen-layer(화면 CSS px)
 src/
   main.ts                    # 진입점: 데이터 검증 → 레이아웃 → Phaser.Game → UIRoot → DebugBridge (검증 실패 시 DOM 오류 화면)
-                             # 페이지를 떠날 때(pagehide·숨김 전환)는 기록하지 못한 저장 변경을 한 번 더 확인(SaveManager.flush)
+                             # → 저장 flush 리스너(pagehide·숨김) → installScreenFoundation(화면·입력·정지·회전 보정)
   data/sunshower_mvp.json    # SSOT 게임 데이터
   types/gameData.ts          # JSON 과 1:1 대응하는 엄격한 타입
   config/layout.ts           # 화면 레이아웃 (1280×720 = 방 480×288 × 2배 + HUD 여백)
@@ -308,7 +339,11 @@ src/
     Economy.ts DialogueManager.ts
     hubKeys.ts               #   허브 키 배치 순수 모듈 (데이터 키 + 허브 UI 보조 키 → 서랍 닫힘(room)/열림(shop) 배치,
                              #   키가 빈 동작 찾기 findHubKeyGaps). 게임 데이터 타입만 가져와 DataManager·hubViewModel 이 함께 씀
-    InputManager.ts          #   DOM 키보드(event.code)/마우스 입력 → InputSnapshot, 키 표시 라벨(keyLabel)
+    InputManager.ts          #   키보드(event.code)·실제 마우스·터치·펜 → InputSnapshot, 키 표시 라벨(keyLabel)
+    InputMode.ts             #   표시 모드 전환과 터치 중심 기기 판별
+    touch/                   #   touchLayout.ts, stick.ts, TouchInputState.ts, mergeInputs.ts
+    PauseController.ts pause/pauseState.ts
+    GestureGuard.ts AudioUnlock.ts
     AssetManifest.ts AssetLoader.ts PlaceholderTextureFactory.ts placeholderArt.ts TextureBridge.ts textureKeys.ts
     DebugBridge.ts           #   ?debug=1 디버그 API (window.__SUNSHOWER__)
   render/                    # Phaser 렌더링 (시뮬레이션 상태를 그리기만 함)
@@ -324,6 +359,8 @@ src/
     dungeonViewModel.ts      #   시뮬레이션 상태 → HUD·토스트·컷인·결과, 결과 확인 키, 런 결과 1회 기록, 결과 화면 저장 경고 (순수 함수)
   ui/                        # DOM UI: 허브 화면, HUD, VN 대화창, LD 포트레이트, 토스트, 스킬 컷인, 결과 화면
     UIRoot.ts HubView.ts HudView.ts DialogueBox.ts PortraitFrame.ts Toasts.ts CutIn.ts ResultOverlay.ts
+    ScreenLayer.ts PauseOverlay.ts TouchControlsView.ts UiClock.ts
+    screen.css hubTouch.css touchControls.css hudTouch.css
     strings.ts dom.ts fonts.ts uiTypes.ts ui.css
 public/assets/README.md      # 실제 아트(PNG) 교체 가이드
 docs/IMPLEMENTATION_SPEC.md  # 규칙 해석·모듈 계약 명세
@@ -351,7 +388,8 @@ sunshower_mvp.json ──▶ DataManager(검증·동결) ──▶ GameSession(�
 - **틱 순서**: `meta.rules.tickOrder` (`skill → basic → eraseProjectiles → damageEnemies → checkClear → damagePlayer → recoverIfAlive`)를 그대로 따릅니다.
   순서를 바꾸면 결과가 달라지는 쌍 테스트(`tests/sim.tickOrder.test.ts`)로 데이터 주도 실행을 확인합니다.
 - **UI 레이어**: 한글 텍스트와 LD 초상화를 선명하게 보이도록 DOM 오버레이로 그리고, 캔버스 크기에 맞춰 함께 확대/축소합니다(폰트: Galmuri11).
-  캔버스와 UI 는 `Scale.FIT` 연속 배율이라 1280×720 과 그 정수배 창에서만 픽셀 폭이 고릅니다(위 '화면 배율').
+  `#ui-layer`는 캔버스를 따라가고, `#screen-layer`는 화면 CSS px 단위로 터치 조작부와 일시정지 안내를 그립니다.
+  조작부와 입력 판정은 안전 영역을 반영한 같은 배치를 사용합니다.
 - **데이터 주도**: TS 코드에는 게임 수치·이름·대사가 없습니다. JSON 을 고치면 다음 실행부터 반영되고, 잘못되거나 구현되지 않은 값은
   부팅 시 문제 목록으로 표시됩니다(위 '데이터 검증').
 - **저장과 정산**: 런 결과는 `runEnded` 순간 `GameSession.finishRun` 이 저장의 `hub.pendingReturn` 에 기록하고, 허브 입장 때
@@ -364,8 +402,12 @@ sunshower_mvp.json ──▶ DataManager(검증·동결) ──▶ GameSession(�
 
 ## 테스트
 
-`npm test` 는 `tests/` 의 44개 파일을 node 환경에서 실행합니다.
+`npm test` 는 `tests/**/*.test.ts`를 Node 환경에서 실행합니다. 실제 파일 수와 테스트 수는 실행 끝의 `Test Files`·`Tests`에 표시됩니다.
 
+- **모바일 입력과 일시정지** — `systems.touchLayout`·`systems.touchStick`·`systems.touchInput`·`systems.inputMerge`·`systems.inputManager`로
+  배치·멀티터치·입력 병합을 확인합니다. `systems.inputMode`·`systems.pauseState`·`systems.screenLayer`·`ui.hubTouchCss`와
+  `scene.hubTouch`·`scene.dungeonTouch`·`ui.dungeonTouchHud`·`ui.pauseTimers`는 표시 전환, 정지와 재개, 찻집 탭 보호, 던전 조작부와 안내를 확인합니다.
+  실기기 확인은 체크리스트 23구역에 따로 기록합니다.
 - **계약·코드 경계**: `contracts`(틱/시간 변환, 기하, 시드 난수, 레이아웃), `contracts.imports`(게임 코드(src/)는 테스트 보조 모듈
   `src/sim/testSupport.ts` 를 어떤 형태로도 import 하지 않음 — 정적 검사)
 - **데이터 검증**: `data.validation`(동봉 JSON, 구조·교차 참조·지원 값 고정·규칙 간 일치), `data.keys`(`defaultKeys` 허용 목록, 허브 보조 키 가림),
@@ -428,19 +470,18 @@ sunshower_mvp.json ──▶ DataManager(검증·동결) ──▶ GameSession(�
 
 **구현하지 않은 것 (MVP 범위 밖)**
 
-- 사운드(효과음·배경음)가 없습니다.
-- 일시정지·설정 메뉴가 없습니다. 조작 키는 JSON 의 `meta.rules.defaultKeys` 를 고쳐서만 바꿉니다(위 '키 바꾸기').
-- 키보드와 마우스로만 조작합니다. 터치·게임패드용 조작은 없고, 마우스는 UI 버튼과 던전의 기본 공격(왼쪽 클릭)에만 쓰이므로
-  던전의 이동·스킬·상호작용에는 키보드가 필요합니다.
+- 효과음·배경음이 없습니다. 첫 사용자 입력부터 브라우저 오디오 잠금 해제만 시도합니다.
+- 수동 일시정지 메뉴, 설정 메뉴, 게임패드 조작은 없습니다. 조작 키는 JSON 의 `meta.rules.defaultKeys` 를 고쳐서만 바꿉니다(위 '키 바꾸기').
+- 마우스는 UI 버튼과 던전 기본 공격에 쓰입니다. 이동·스킬·상호작용에는 키보드 또는 터치 조작부를 씁니다.
 - 무기 수동 전환(`dungeon.loot.manualSwitch`), 루팅 무기 2칸 이상(`dungeon.loot.maxLootWeapons`), 되돌아가는 문(`dungeon.returnAllowed`),
   던전 2구역 이상(`dungeon.zone`), 방 안 장애물(`meta.rules.interiorObstacles`), 치명타(`meta.rules.damage.critEnabled`)는 만들지 않았습니다.
   데이터에서 켜면 부팅 검증이 '지원하지 않는 값'으로 거부합니다(위 '데이터 검증', 명세 §3.1 '지원 값 고정').
 
 **플레이**
 
-- 창이 포커스를 잃거나 탭이 가려져도 게임이 스스로 일시정지하지 않습니다. 누르고 있던 키와 마우스 버튼만 뗀 것으로 처리합니다.
-  가려진 탭에서 게임이 흐르는지는 브라우저가 화면 갱신(`requestAnimationFrame`)을 계속 불러 주는지에 달렸고, 오래 멈췄다 돌아와도
-  밀린 시간을 따라잡지 않습니다(`src/scenes/DungeonScene.ts` 의 `MAX_FRAME_DELTA_MS`·`MAX_STEPS_PER_FRAME`).
+- 창이 포커스만 잃으면 던전의 누른 입력은 풀리지만 게임은 계속됩니다. 탭 숨김·페이지 이탈·터치 중심 기기의 세로 전환은 위 '자동 일시정지와 재개'를 따릅니다.
+- 마우스 왼쪽을 누른 채 오른쪽을 눌렀다가 왼쪽부터 떼면 공격 상태가 남을 수 있습니다.
+- 터치 표시에서 상점 알림과 대화 건너뛰기 배치는 CSS `:has()` 지원을 전제로 합니다.
 - 런 도중 새로고침하거나 탭을 닫으면 그 런은 버려집니다(위 '게임 흐름' 4).
 - 두 탭이 거의 동시에 저장하면 한쪽 변경이 사라질 수 있습니다(위 '저장 데이터'의 여러 탭).
 - 저장소를 읽지 못하는 동안의 진행은 원본에 바로 쓰이지 않습니다(위 '저장 데이터'의 원본 보호). 원본을 지키는 쪽을 택한 결과로 다음 한계가 남습니다.
@@ -504,7 +545,7 @@ sunshower_mvp.json ──▶ DataManager(검증·동결) ──▶ GameSession(�
 
 **화면**
 
-- 1280×720 과 그 정수배가 아닌 창에서는 픽셀 폭이 고르지 않게 보일 수 있습니다(위 '화면 배율').
+- 캔버스 표시 배율이 정수가 아니면 픽셀 폭이 고르지 않게 보일 수 있습니다(위 '화면 배율').
 - 보스 그림은 판정 원(`boss.radiusPx`)보다 커서, 보스가 좌우 벽에 붙으면 그림의 바깥쪽이, 위쪽 벽에 붙으면 머리 쪽이 방 가장자리에서 잘려 보입니다.
   판정에는 영향이 없습니다(`public/assets/README.md` §5-4).
 - 결과 화면의 저장 경고 토스트는 결과 대화 상자(`role="dialog"`, `aria-modal="true"`) 밖의 알림 영역(`aria-live="polite"`)에 있어,

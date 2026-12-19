@@ -15,7 +15,7 @@
  *     구매 순간 최신 저장(읽기 복구·다른 탭의 변경)과 조건이 다르거나, 그 구매 거래가 원본을 따르며 기록하지 못한 진행을
  *     버렸으면 사지 않고 '강화 정보가 바뀌었어요' 안내 뒤 최신 값으로 다시 그린다. 그 입력은 재시도하지 않는다 — 다시 사려면
  *     갱신된 상점을 보고 새로 눌러야 하고, 취소 뒤 HUB_INPUT_GUARD.buyChangedQuietMs 안의 구매 입력(더블클릭·연타의 다음 입력)은
- *     버린다(buyInputQuiet — 마우스·키보드 공통). 조건이 같으면 입력 한 번에 산다.
+ *     버린다(buyInputQuiet — 마우스·키보드·터치 공통). 조건이 같으면 입력 한 번에 산다.
  *  3. 출격: 상호작용 키(meta.rules.defaultKeys.interact) 또는 출격 버튼 → (상점 서랍 닫기) beforeDeparture 대사
  *     → 화면(캔버스·DOM) 어둡게 → session.startRun() → DungeonScene({ launch }).
  *  대사가 재생되는 동안은 busy(버튼 비활성) + 키 입력 차단. 대사가 0줄이면 바로 다음 단계로 넘어간다.
@@ -31,6 +31,8 @@
  *  - 조용한 구간: idle 에서 누른 출격 키는 버려져도 시각을 기록하고(pressHubKey), 출격 키는 직전 기록에서
  *    HUB_INPUT_GUARD.departQuietMs 가 지난 뒤 새로 누른 것만 출격한다 — 가드·배너가 끝난 뒤에도 이어진 연타로는
  *    출격하지 않는다. 대사·연출 중 키와 자동 반복은 기록하지 않는다. 출격 버튼(마우스)·서랍 안 구매·대화 키는 대상이 아니다.
+ *  - 터치·펜의 출격·대화·구매 탭도 같은 가드를 거친다. 출격 탭과 출격 키는 한 기록을 쓰고,
+ *    정지한 시간은 idle·출격 가드에서 뺀다. 마우스 클릭은 기존처럼 바로 처리한다.
  *  - 구매 취소 뒤 조용한 구간: 구매 입력이 'changed' 로 취소되면 그 시각을 기록하고, HUB_INPUT_GUARD.buyChangedQuietMs 가
  *    지나기 전의 구매 입력(값 버튼 클릭·서랍 안 구매 키)은 버리며 시각을 갱신한다(handleBuy — buyInputQuiet).
  *  - 대사 진행: 대화창 기본 진행 키(Space·Enter·NumpadEnter)에 데이터의 상호작용·공격 키를 더한다 (hubDialogueAdvanceCodes).
@@ -62,10 +64,12 @@ import { linesOf } from '../systems/DialogueManager';
 import { GameSession } from '../systems/GameSession';
 import type { ReturnSummary, RunLaunchInfo } from '../systems/GameSession';
 import { isEditableTarget, keyLabel } from '../systems/InputManager';
+import { InputMode, pointerKindOf } from '../systems/InputMode';
 import { getPortraitDataUrl } from '../systems/TextureBridge';
 import { DialogueBox } from '../ui/DialogueBox';
 import { HubView } from '../ui/HubView';
 import { Toasts } from '../ui/Toasts';
+import { UiClock } from '../ui/UiClock';
 import { UIRoot } from '../ui/UIRoot';
 import { UI_TEXT } from '../ui/strings';
 import type { HubUpgradeRow } from '../ui/uiTypes';
@@ -84,6 +88,7 @@ import {
   hubKeyCaps,
   isHubKey,
   nextSaveNotices,
+  pressHubAction,
   pressHubKey,
   readHubSnapshot,
   readSaveStatus,
@@ -120,7 +125,7 @@ const HUB_FX = {
 } as const;
 
 /**
- * 입력 가드 시계 (ms). 키 이벤트가 오는 순간의 실제 경과 시간으로 재도록 performance.now 를 쓴다
+ * 구매 취소 가드 시계 (ms). 입력이 오는 순간의 실제 경과 시간으로 재도록 performance.now 를 쓴다
  * (씬 시계 time.now 는 마지막 프레임 시각이라 한 프레임만큼 어긋날 수 있다).
  */
 function guardClockMs(): number {
@@ -143,9 +148,13 @@ export class HubScene extends Phaser.Scene {
   /** 캐릭터 id → 포트레이트 data URL (입장마다 새로 채운다) */
   private readonly portraitUrls = new Map<string, string>();
   private phase: HubPhase = 'arriving';
-  /** 이번 idle 에 들어온 시각 (guardClockMs, idle 이 아니면 null) — 확정 키 가드의 기준 */
+  private readonly inputClock = new UiClock();
+  /** 재개 첫 update 에 복원할 씬 타이머의 정지 여부. null 이면 복원할 값이 없다. */
+  private clockBeforeResume: boolean | null = null;
+  private needsFreshPointer = false;
+  /** 이번 idle 에 들어온 시각 (inputClock, idle 이 아니면 null) — 확정 가드의 기준 */
   private idleSinceMs: number | null = null;
-  /** idle 에서 마지막으로 출격 키를 누른 시각 (guardClockMs, 버려진 입력 포함, 입장마다 null) — 조용한 구간의 기준 */
+  /** idle 에서 마지막 출격 키·탭 시각 (inputClock, 버려진 입력 포함, 입장마다 null) — 조용한 구간의 기준 */
   private lastDepartKeyAtMs: number | null = null;
   /** 강화 상점 키보드 커서 (data.upgrades 순서의 위치, 항목이 없으면 null) */
   private shopFocusIndex: number | null = null;
@@ -190,6 +199,8 @@ export class HubScene extends Phaser.Scene {
     this.backdrop = new HubBackdrop(this, this.gameData, ui.layout);
     this.screen = ui.createScreen(HUB_SCREEN);
     this.screen.dataset.phase = this.phase;
+    this.screen.addEventListener('pointerdown', this.onScreenPointerDown, true);
+    this.screen.addEventListener('click', this.onScreenClick, true);
     this.view = new HubView(
       this.screen,
       {
@@ -214,6 +225,8 @@ export class HubScene extends Phaser.Scene {
 
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, this.handleShutdown, this);
     this.events.once(Phaser.Scenes.Events.DESTROY, this.handleShutdown, this);
+    this.events.on(Phaser.Scenes.Events.PAUSE, this.handlePause, this);
+    this.events.on(Phaser.Scenes.Events.RESUME, this.handleResume, this);
     this.game.events.on(DEBUG_EVENTS.saveChanged, this.handleSaveChanged, this);
     // 버블 단계: 대사 재생 중에는 대화창이 capture 단계에서 키를 먼저 가로챈다
     window.addEventListener('keydown', this.onKeyDown);
@@ -238,8 +251,35 @@ export class HubScene extends Phaser.Scene {
   }
 
   override update(_time: number, delta: number): void {
-    this.backdrop?.update(delta);
+    if (this.inputClock.paused) return;
+    this.backdrop?.update(this.clockBeforeResume === null ? delta : 0);
+    this.restoreSceneClock();
     this.syncDepartKeyState();
+  }
+
+  private handlePause(): void {
+    this.inputClock.setPaused(true);
+    this.needsFreshPointer = true;
+    this.dialogueBox?.setPaused(true);
+    this.toasts?.setPaused(true);
+    this.syncDepartKeyState();
+  }
+
+  private handleResume(): void {
+    // Phaser Clock.update 가 이 씬의 update 보다 먼저 실행된다. 복귀 첫 delta 가
+    // 입장 대사·정산 배너의 남은 시간을 소진하지 않도록 한 프레임만 타이머를 막는다.
+    this.clockBeforeResume ??= this.time.paused;
+    this.time.paused = true;
+    this.inputClock.setPaused(false);
+    this.dialogueBox?.setPaused(false);
+    this.toasts?.setPaused(false);
+    this.syncDepartKeyState();
+  }
+
+  private restoreSceneClock(): void {
+    if (this.clockBeforeResume === null) return;
+    this.time.paused = this.clockBeforeResume;
+    this.clockBeforeResume = null;
   }
 
   // -------------------------------------------------------------------------
@@ -300,7 +340,7 @@ export class HubScene extends Phaser.Scene {
 
   private handleBuy(upgradeId: string): void {
     if (this.phase !== 'idle') return;
-    // 직전 구매가 취소된 뒤 조용한 구간 안의 구매 입력(더블클릭·연타의 다음 입력 — 마우스·키보드 공통, 어느 줄이든)은 버린다.
+    // 직전 구매가 취소된 뒤 조용한 구간 안의 구매 입력(더블클릭·연타의 다음 입력 — 마우스·키보드·터치 공통, 어느 줄이든)은 버린다.
     // 다시 그린 상점을 사람이 아직 보지 못했을 수 있다. 버린 입력도 시각을 남겨, 연타가 이어지는 동안은 계속 버린다
     const now = guardClockMs();
     if (!buyInputQuiet(this.lastBuyChangedAtMs, now)) {
@@ -383,14 +423,36 @@ export class HubScene extends Phaser.Scene {
   };
 
   // -------------------------------------------------------------------------
-  // 키보드
+  // 터치·키보드
   // -------------------------------------------------------------------------
+
+  private readonly onScreenPointerDown = (event: PointerEvent): void => {
+    // 정지 전부터 누른 손가락의 늦은 클릭을 두 번째 손가락이 허용하지 않도록 한다.
+    if (!this.inputClock.paused && event.isPrimary && event.button === 0) this.needsFreshPointer = false;
+  };
+
+  /** 화면 전환 직전까지 누르던 손가락의 늦은 click 은 버린다. 동작은 기존 click 리스너에서만 한 번 실행한다. */
+  private readonly onScreenClick = (event: PointerEvent): void => {
+    if (this.inputClock.paused || (this.needsFreshPointer && event.detail > 0)) {
+      event.stopImmediatePropagation();
+      return;
+    }
+    // 표시 배치는 400ms 늦게 바뀔 수 있다. click 이 MouseEvent 인 환경에서는 직전 pointerdown 을 본다.
+    const kind = pointerKindOf(event.pointerType) ?? InputMode.tryGet()?.lastPointerKind;
+    if (kind !== 'touch' || !(event.target instanceof Element) || !this.view) return;
+    const action = event.target.closest<HTMLElement>('[data-hub-confirm]')?.dataset.hubConfirm;
+    if (action !== 'depart' && action !== 'talk' && action !== 'buy') return;
+    const press = pressHubAction(action, this.keyState(this.view));
+    this.lastDepartKeyAtMs = press.lastDepartKeyAtMs;
+    if (press.action === null) event.stopImmediatePropagation();
+    this.syncDepartKeyState();
+  };
 
   /** 허브 키 입력 (window keydown, 버블 단계) */
   private readonly onKeyDown = (event: KeyboardEvent): void => {
     const keyMap = this.keyMap;
     const view = this.view;
-    if (keyMap === null || view === null) return;
+    if (this.inputClock.paused || keyMap === null || view === null) return;
     // 브라우저 단축키(Ctrl+R 등)와 글자 입력 중인 요소는 건드리지 않는다
     if (event.ctrlKey || event.metaKey || event.altKey || isEditableTarget(event.target)) return;
     if (!isHubKey(keyMap, event.code)) return;
@@ -410,8 +472,8 @@ export class HubScene extends Phaser.Scene {
    */
   private keyState(view: HubView): HubKeyState {
     return {
-      idleSinceMs: this.phase === 'idle' ? this.idleSinceMs : null,
-      nowMs: guardClockMs(),
+      idleSinceMs: this.phase === 'idle' && !this.inputClock.paused ? this.idleSinceMs : null,
+      nowMs: this.inputClock.now(),
       shopOpen: view.isShopOpen,
       returnBannerVisible: view.isReturnBannerVisible,
       lastDepartKeyAtMs: this.lastDepartKeyAtMs,
@@ -492,7 +554,7 @@ export class HubScene extends Phaser.Scene {
   private setPhase(phase: HubPhase): void {
     // 확정 키 가드의 기준 시각: idle 로 들어오는 순간 (idle 을 다시 설정해도 바뀌지 않는다)
     if (phase !== 'idle') this.idleSinceMs = null;
-    else if (this.phase !== 'idle' || this.idleSinceMs === null) this.idleSinceMs = guardClockMs();
+    else if (this.phase !== 'idle' || this.idleSinceMs === null) this.idleSinceMs = this.inputClock.now();
     this.phase = phase;
     if (this.screen !== null) this.screen.dataset.phase = phase;
     this.refresh();
@@ -558,6 +620,13 @@ export class HubScene extends Phaser.Scene {
     this.returnBannerPending = false;
     this.events.off(Phaser.Scenes.Events.SHUTDOWN, this.handleShutdown, this);
     this.events.off(Phaser.Scenes.Events.DESTROY, this.handleShutdown, this);
+    this.events.off(Phaser.Scenes.Events.PAUSE, this.handlePause, this);
+    this.events.off(Phaser.Scenes.Events.RESUME, this.handleResume, this);
+    this.screen?.removeEventListener('pointerdown', this.onScreenPointerDown, true);
+    this.screen?.removeEventListener('click', this.onScreenClick, true);
+    this.inputClock.setPaused(false);
+    this.needsFreshPointer = false;
+    this.restoreSceneClock();
     this.game.events.off(DEBUG_EVENTS.saveChanged, this.handleSaveChanged, this);
     window.removeEventListener('keydown', this.onKeyDown);
     // 구독만 해제한다 — SaveManager(세션 소유)의 dispose 는 부르지 않는다

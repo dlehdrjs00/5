@@ -5,6 +5,7 @@
  * - cutInPausesGame: false → 클릭을 가로채지 않고(pointer-events: none) 게임 진행을 막지 않는다.
  * - 연달아 호출되면 이전 컷인을 즉시 치우고 새로 시작한다.
  */
+import { UiClock } from './UiClock';
 import type { CutInInfo } from './uiTypes';
 import { h } from './dom';
 import { UI_TEXT } from './strings';
@@ -14,7 +15,8 @@ const CLEANUP_SLACK_MS = 40;
 
 export class SkillCutIn {
   private readonly root: HTMLElement;
-  private current: { el: HTMLElement; timer: number } | null = null;
+  private current: { el: HTMLElement; cancelTimer: () => void } | null = null;
+  private readonly clock = new UiClock();
   private destroyed = false;
 
   constructor(parent: HTMLElement) {
@@ -57,22 +59,27 @@ export class SkillCutIn {
       ],
     );
     this.root.appendChild(el);
-    const timer = window.setTimeout(() => {
+    const cancelTimer = this.clock.after(duration + CLEANUP_SLACK_MS, () => {
       if (this.current && this.current.el === el) this.stop();
-    }, duration + CLEANUP_SLACK_MS);
-    this.current = { el, timer };
+    });
+    this.current = { el, cancelTimer };
   }
 
   /** 재생 중인 컷인을 즉시 치운다 */
   stop(): void {
     if (!this.current) return;
-    window.clearTimeout(this.current.timer);
+    this.current.cancelTimer();
     this.current.el.remove();
     this.current = null;
   }
 
   get playing(): boolean {
     return this.current !== null;
+  }
+
+  /** 컷인의 재생과 정리 예약을 함께 멈춘다. */
+  setPaused(paused: boolean): void {
+    if (!this.destroyed) this.clock.setPaused(paused, this.root);
   }
 
   destroy(): void {

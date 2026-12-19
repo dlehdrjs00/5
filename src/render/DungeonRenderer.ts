@@ -21,6 +21,7 @@ import type { ScreenLayout } from '../config/layout';
 import type { RunSimView, SimEvent } from '../sim/simTypes';
 import { SkillClearVfx, TextureKeys } from '../systems/textureKeys';
 import { keyLabel } from '../systems/InputManager';
+import { UI_TEXT } from '../ui/strings';
 import { DEPTH } from './depth';
 import { RENDER_COLORS, hexToNumber, lightenColor, numberToHex, toRgb } from './colors';
 import {
@@ -138,6 +139,13 @@ export class DungeonRenderer {
 
     // 씬이 destroy() 호출 없이 종료되어도 리스너·풀이 남지 않게 (중복 호출은 무시된다)
     scene.events.once(Phaser.Scenes.Events.SHUTDOWN, this.destroy, this);
+  }
+
+  /** 프롬프트의 키캡과 같은 입력 표기. 다음 render 에서 새 배지 크기로 회피 위치를 고른다. */
+  setTouchMode(touch: boolean): void {
+    if (this.destroyed) return;
+    this.hint.setText(touch ? UI_TEXT.keyTap : keyLabel(this.data.meta.rules.defaultKeys.interact));
+    this.hint.setFontSize(touch ? HINT_FONT_SIZE_PX * 2 : HINT_FONT_SIZE_PX);
   }
 
   /** 방을 새로 그린다 (이전 방 오브젝트·일회성 효과는 모두 정리) */

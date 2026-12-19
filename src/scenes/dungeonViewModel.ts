@@ -250,9 +250,10 @@ export function interactionPromptText(
   prompt: InteractionPrompt | null,
   ctx: DungeonViewContext,
   equippedLootId: string | null,
+  touchMode = false,
 ): string | null {
   if (prompt === null) return null;
-  const key = keyCapText(ctx.interactKeyLabel);
+  const key = keyCapText(touchMode ? UI_TEXT.keyTap : ctx.interactKeyLabel);
   if (prompt.kind === 'loot') {
     const w = weaponViewOf(ctx, prompt.weaponId);
     const rarity = UI_TEXT.rarity[w.rarity];
@@ -266,9 +267,10 @@ export function interactionPromptText(
 }
 
 /** 하단 안내 문구: 상호작용 우선, 없으면 전투 시작 직후 잠깐 '적을 모두 쓰러뜨리세요' */
-export function buildPrompt(view: RunSimView, ctx: DungeonViewContext): string | null {
+export function buildPrompt(view: RunSimView, ctx: DungeonViewContext, opts: HudBuildOptions = {}): string | null {
   if (view.outcome !== null || !view.player.alive) return null;
-  const interaction = interactionPromptText(view.getInteraction(), ctx, view.player.lootWeaponId);
+  const target = opts.interaction === undefined ? view.getInteraction() : opts.interaction;
+  const interaction = interactionPromptText(target, ctx, view.player.lootWeaponId, opts.touchMode);
   if (interaction !== null) return interaction;
   if (view.room.phase === 'combat') {
     const sinceEnterMs = ((view.tick - view.room.enterTick) * 1000) / view.tickHz;
@@ -278,6 +280,9 @@ export function buildPrompt(view: RunSimView, ctx: DungeonViewContext): string |
 }
 
 export interface HudBuildOptions {
+  /** 조작부와 하단 안내가 같은 대상을 쓴다. null은 대상 없음, 생략하면 직접 조회. */
+  interaction?: InteractionPrompt | null;
+  touchMode?: boolean;
   /**
    * 보스를 쓰러뜨린 뒤(뷰의 boss 가 null) 결과 화면까지 HP 0 으로 남겨 둘 보스 정보.
    * 보스 바가 갑자기 사라지지 않고 비워진 채로 끝나게 한다.
@@ -320,7 +325,7 @@ export function buildHudState(view: RunSimView, ctx: DungeonViewContext, opts: H
     enemiesRemaining: countEnemiesRemaining(view),
     roomPhase: view.room.phase,
     boss,
-    prompt: buildPrompt(view, ctx),
+    prompt: buildPrompt(view, ctx, opts),
     keyHints: ctx.keyHints,
   };
 }

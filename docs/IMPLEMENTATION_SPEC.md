@@ -34,7 +34,11 @@ src/systems/DataManager.ts, SaveManager.ts, UpgradeApplier.ts, Economy.ts,
 src/systems/AssetManifest.ts, AssetLoader.ts, PlaceholderTextureFactory.ts,
             placeholderArt.ts, TextureBridge.ts          (assets)
 src/systems/textureKeys.ts                               (계약)
-src/systems/InputManager.ts                              (render)
+src/systems/InputManager.ts, InputMode.ts                 (입력)
+src/systems/touch/touchLayout.ts, stick.ts,
+                  TouchInputState.ts, mergeInputs.ts     (입력) — 화면 좌표·손가락별 상태·틱 입력 병합
+src/systems/PauseController.ts, pause/pauseState.ts,
+            GestureGuard.ts, AudioUnlock.ts              (integration)
 src/systems/hubKeys.ts                                   (integration) — 허브 키 배치 순수 모듈 (DataManager 검증도 import)
 src/systems/DebugBridge.ts                               (integration)
 src/render/DungeonRenderer.ts, HubBackdrop.ts, ...       (render) — 내부 분할 재량
@@ -43,6 +47,9 @@ src/ui/uiTypes.ts                                        (계약)
 src/ui/UIRoot.ts, ui.css, fonts.ts, strings.ts, dom.ts,
        DialogueBox.ts, PortraitFrame.ts, HubView.ts, HudView.ts,
        Toasts.ts, CutIn.ts, ResultOverlay.ts             (ui)
+src/ui/ScreenLayer.ts, PauseOverlay.ts, TouchControlsView.ts,
+       UiClock.ts, screen.css, hubTouch.css,
+       touchControls.css, hudTouch.css                   (ui) — 화면 좌표, 일시정지, 터치 배치
 src/scenes/sceneKeys.ts                                  (계약)
 src/scenes/BootScene.ts                                  (assets)
 src/scenes/HubScene.ts, DungeonScene.ts, sceneData.ts,
@@ -451,7 +458,7 @@ export class GameSession {
 
 **새로고침 정책**: 정산 대기 결과는 저장(`hub.pendingReturn`)에만 있다. 결과 화면이나 결과 지연 연출 중의 새로고침·탭 닫기는 결과를 잃지 않고 다음 허브 입장(`consumePendingReturn`) 또는 다음 출격(`startRun` 선정산)에서 1회 정산된다 — `finishRun` 이 결과를 저장소에 기록했을 때(`canPersist` true)의 이야기다. 기록하지 못했으면(읽기 실패로 보류·쓰기 실패·메모리 저장소) 결과는 이번 세션의 메모리에만 있고, 결과 화면을 띄우기 전(결과 지연 1초 동안)에 기록되지 않는 한 결과 화면이 저장 경고를 띄운다(위 (4)). 그때는 페이지를 떠날 때의 `flush`(5e)가 마지막 확인이다: 읽기가 돌아와 이어 쓸 수 있으면(5a·5a' — 쓰기 실패로 남은 결과도 이때 다시 써 본다) 결과가 기록되고, 원본이 바뀌었거나, 기준 원문을 모르는데 원본이 있거나 5a' 단서에 걸렸으면 원본을 따르며 이 결과는 버려진다(5b). 읽기가 돌아오지 않았거나, 다시 쓰지 못했거나, 메모리 저장소면 결과는 사라진다. 던전 도중(`runEnded` 전) 새로고침은 그 런을 버린다. `lastKeeperId`·`lastSelectedId` 는 출격(`startRun`)할 때, 출격 전 대사 커서는 그 대사를 고를 때 이미 저장되므로 다음 기본 선택은 버린 런의 지킴이다. 저장의 결과가 현재 데이터와 맞지 않으면(outcome·캐릭터·지킴이 id) GameSession 이 경고 후 버리고 `hasPendingReturn` 은 false 다. `finishRun` 은 잘못된 outcome 이나 데이터에 없는 id 면 `DataError` 이며 아무것도 기록하지 않는다.
 
-상점: `costIndex: currentLevel` → `costs[level]`, `levelStart` 초기 레벨, `rejectAtMaxLevel`, `requireFunds`, `buyLevelsAtOnce`(`getBuyLevelStep`). 구매는 `tryBuyUpgrade` 가 `save.transact` 안에서 최신 저장으로 평가하고 잔액 차감·레벨 상승을 한 번에 쓴다. 상점 화면의 구매 입력(마우스 값 버튼·키보드 구매 — §7 HubScene '강화 구매')은 화면에 보인 조건으로 사는 `tryBuyShownUpgrade` 를 쓴다.
+상점: `costIndex: currentLevel` → `costs[level]`, `levelStart` 초기 레벨, `rejectAtMaxLevel`, `requireFunds`, `buyLevelsAtOnce`(`getBuyLevelStep`). 구매는 `tryBuyUpgrade` 가 `save.transact` 안에서 최신 저장으로 평가하고 잔액 차감·레벨 상승을 한 번에 쓴다. 상점 화면의 구매 입력(값 버튼 클릭·탭, 키보드 구매 — §7 HubScene '강화 구매')은 화면에 보인 조건으로 사는 `tryBuyShownUpgrade` 를 쓴다.
 - 구매 조건(`PurchaseTerms`): 강화 id·현재 단계·구매할 단계(`getNextUpgradeLevel`)·비용(`getNextUpgradeCost`)·구매 가능 여부(`evaluatePurchase` 의 ok). 상점 행(`buildUpgradeRow`)과 `quotePurchase` 는 같은 스냅샷에서 같은 값을 내므로, 저장이 그대로면 화면에 보인 조건(`shownPurchaseTerms`, §7)과 구매 순간의 최신 조건이 같다 — 정상 구매는 지금처럼 입력 한 번이고, 구매마다 확인 창을 붙이지 않는다.
 - `tryBuyShownUpgrade(data, save, shown)`: `transact` 하나 안에서 `quotePurchase` 로 최신 조건(`latest`)을 계산해 실제 차감 직전에 `samePurchaseTerms(shown, latest)` 로 비교한다. 레시피의 스냅샷은 저장소 최신 원본을 반영한 것이다 — 다른 탭의 변경이나 읽기 복구(5b)로 원본을 다시 읽었으면 그 원본이다. 같고 이번 거래의 원본 확인이 보류 진행을 버리지 않았으면(아래) `tryBuyUpgrade` 와 같은 평가(`latest.result`)·같은 change(성공이면 잔액 차감과 단계 상승을 한 번에)로 `{ kind: 'matched', result, latest }` 를, 다르거나 버렸으면 change 없이 `{ kind: 'changed', shown, latest }` 를 돌려준다(차감·단계 상승 없음). 'changed' 는 이 구매의 차감·단계 상승을 쓰지 않는다는 뜻이다 — 같은 거래의 원본 확인(5a·5a' 이어 쓰기, 5b 버림·알림)은 `transact` 규칙대로 일어난다. 재시도하지 않는다 — 다시 사려면 호출한 쪽이 최신 조건으로 화면을 다시 그리고 새 입력을 받는다. 비교 기준은 부를 때 뜬 `shown` 의 사본(`purchaseTermsOf`)이라 거래 도중 호출한 쪽의 객체가 바뀌어도 흔들리지 않는다.
 - 잔액은 조건이 아니다: 비교는 누른 줄의 조건 다섯 필드만 한다. 같은 강화를 같은 단계·비용으로 사는 한 잔액이나 다른 줄이 달라도(다른 탭의 변경) 같은 구매로 보고 산다 — 차감은 비용만큼이다(`walletAfter` = 최신 잔액 − 비용). 잔액 차이로 살 수 있는지가 바뀌면 `canBuy` 가 달라 조건 변경이다. 재화 부족 알림의 부족분은 판단에 쓴 최신 비용 − 최신 잔액이다(`shownPurchaseToast` 가 `latest` 의 잔액·단계를 넘긴다, §7).
@@ -579,7 +586,15 @@ export function clearTextureDataUrlCache(): void;
 export type InputAction = 'up' | 'left' | 'down' | 'right' | 'attack' | 'skill' | 'interact';
 export const INPUT_ACTIONS: readonly InputAction[];
 export interface InputBindings { codes: Record<InputAction, string[]>; mouseAttack: boolean }  // codes 첫 항목 = 기본 키
-export interface InputManagerOptions { pointerTarget?: HTMLElement | null }                   // 마우스 공격을 받을 요소(캔버스)
+export interface InputManagerOptions {
+  pointerTarget?: HTMLElement | null;    // 마우스 공격을 받을 캔버스
+  touchSurface?: HTMLElement | null;     // 터치의 기준이 되는 #app
+  touchLayout?: () => TouchLayout | null;
+  interactAvailable?: () => boolean;     // 생략하면 상호작용 탭을 받지 않음
+  windowTarget?: EventTarget | null;     // 테스트 대역
+  documentTarget?: (EventTarget & { readonly visibilityState?: DocumentVisibilityState }) | null;
+}
+export interface TouchView { stick: StickState | null; held: Record<TouchRole, boolean>; active: number }
 export function buildBindings(rules: Rules): InputBindings;  // defaultKeys + 보조(Space·마우스 좌클릭=공격, ShiftLeft/ShiftRight=스킬)
 export function keyLabel(code: string): string;  // 'KeyJ'→'J', 'Digit1'→'1', 'ShiftLeft'→'Shift', 'Enter'→'Enter', 'Escape'→'Esc', 화살표→'←'·'↑'·'→'·'↓',
                                                  // 숫자패드는 'Num' 을 붙인다: 'Numpad1'→'Num1', 'NumpadAdd'→'Num+', 'NumpadSubtract'→'Num-', 'NumpadMultiply'→'Num*',
@@ -592,12 +607,14 @@ export class InputManager {
   sample(): InputSnapshot;                     // 엣지 소비
   isDown(action: InputAction): boolean;
   consumePress(action: InputAction): boolean;  // sample() 과 같은 래치 — 한 번의 누름은 한 소비자에게만
+  cancelTouches(): void; touchView(): TouchView;
   reset(): void; setEnabled(enabled: boolean): void; destroy(): void;
 }
 // src/render/DungeonRenderer.ts
 export interface DungeonRendererOptions { layout: ScreenLayout }
 export class DungeonRenderer {
   constructor(scene: Phaser.Scene, data: Readonly<GameData>, opts: DungeonRendererOptions);
+  setTouchMode(touch: boolean): void;
   buildRoom(view: RunSimView): void;                                   // 생성 직후 + roomEntered 후 (render 도 방이 바뀐 것을 감지하면 다시 만든다)
   handleEvents(events: readonly SimEvent[], view: RunSimView): void;   // 일회성 VFX
   render(view: RunSimView, frameDtMs: number): void;                   // 매 프레임
@@ -631,9 +648,13 @@ export function chooseHintAnchor(candidates: readonly HintCandidate[], hintW: nu
 export function playerFlashState(timeMs: number, hurtUntilMs: number, invulnerable: boolean, dashing: boolean): PlayerFlashState;  // PLAYER_BLINK
 export function snapPixelScale(desiredPx: number, texturePx: number, zoom: number): number;
 ```
-- 키보드는 DOM `keydown/keyup` 의 `event.code` 로 처리(Phaser 키보드 미사용, window 버블 단계), `event.repeat` 는 엣지로 치지 않음, 바인딩된 게임 키만 preventDefault, Ctrl·Meta·Alt 조합과 편집 가능한 요소(`isEditableTarget`)의 키는 무시, 창 blur·문서 숨김 시 reset.
-- 마우스 좌클릭은 `pointerTarget`(캔버스) 의 pointerdown/up.
-- 키 라벨(`keyLabel`): `defaultKeys` 로 쓸 수 있는 키(§3.1 허용 목록)는 모두 라벨이 있다. 숫자패드 키는 본체의 같은 글자 키와 구분되게 `Num` 으로 시작하고(숫자패드 Enter = `NumEnter`, 본체 Enter = `Enter`), 코드 이름이 그대로 라벨인 허용 키는 Enter·Space 뿐이다. 서로 다른 허용 키의 라벨은 겹치지 않는다 — 예외는 ShiftLeft·ShiftRight(둘 다 `Shift`)이고, 둘은 InputManager 가 스킬 보조 키로 늘 함께 묶으며 다른 동작의 키로는 검증이 거부한다(§3.1). 표에 없는 코드는 그대로 돌려주며, 표의 자기 속성만 보므로 `constructor` 같은 이름에도 문자열을 돌려준다. 허브 키캡(§7), 던전의 하단 키 안내·상호작용 안내·스킬 키캡·월드 상호작용 힌트, 결과 화면 키캡이 모두 이 라벨을 쓴다(`tests/systems.keyLabel.test.ts`).
+- 키보드는 DOM `keydown/keyup` 의 `event.code` 로 처리(Phaser 키보드 미사용, window 버블 단계), `event.repeat`는 무시한다. 초기화 직후에도 누르고 있던 키를 되살리지 않는다. 바인딩된 게임 키에만 `preventDefault`를 적용하고 Ctrl·Meta·Alt 조합과 편집 가능한 요소(`isEditableTarget`)의 키는 무시한다. 창 blur·문서 숨김 시 초기화한다.
+- 마우스 공격은 캔버스의 `pointerdown` 중 `pointerType === 'mouse'` 인 왼쪽 버튼만 받는다. 해제·취소는 window에서 받는다. 터치 뒤에 브라우저가 합성한 클릭은 공격으로 쓰지 않는다.
+- 터치·펜은 `touchSurface`에 도달한 `pointerdown`에서 상호작용 DOM 요소를 제외하고 `clientX/Y`에서 화면 원점을 뺀 좌표를 쓴다. `TouchInputState`는 손가락마다 처음 맡은 역할을 놓을 때까지 유지한다. 스틱은 한 손가락만 맡는다. 대상이 없을 때 상호작용 자리를 누르면 역할을 주지 않으며 이후 대상을 예약하지 않는다.
+- 버튼을 눌렀다 떼면 아직 소비하지 않은 누름은 다음 틱에 한 번 전달한다. `pointercancel` 또는 활성 손가락의 캡처 상실 시 그 손가락의 미소비 누름도 지운다. 브라우저의 암묵 캡처가 `touchSurface`로 넘어온 경우는 유지한다. `cancelTouches()`는 터치·펜 상태와 캡처만 정리하고 `reset()`·`setEnabled(false)`는 키와 마우스도 비운다.
+- `mergeInputs`는 키·마우스·터치의 같은 동작을 논리합으로 합친다. 공격·스킬의 짧은 누름도 그 틱의 홀드에 포함한다. 이동은 유효한 입력원 중 이동 키를 새로 누른 시점과 스틱 이동이 시작된 시점을 비교해 더 최근 쪽을 택한다. 스틱은 원점에서 8 CSS px 이상 밀면 이동, 5px 이하로 돌아오면 정지하며 이동 중에는 단위 방향 벡터를 쓴다. 이동 속도와 틱 판정은 §2를 따른다.
+- `InputMode`는 처음에 `(pointer: coarse)`이면 `touch`, 그 외에는 `keys`로 시작한다. 터치·펜은 `touch`, 실제 마우스 버튼·게임 키는 `keys`로 관찰한다. 마우스 이동이나 합성 클릭은 무시한다. 표시 모드(`display`와 `#app[data-input]`)는 포인터가 모두 떨어진 뒤 400ms가 지나면 맞춘다. 누른 포인터가 없을 때 게임 키를 새로 누르면 즉시 맞춘다. 첫 입력 자체는 표시 전환을 기다리지 않는다.
+- 키 라벨(`keyLabel`): `defaultKeys` 로 쓸 수 있는 키(§3.1 허용 목록)는 모두 라벨이 있다. 숫자패드 키는 본체의 같은 글자 키와 구분되게 `Num` 으로 시작하고(숫자패드 Enter = `NumEnter`, 본체 Enter = `Enter`), 코드 이름이 그대로 라벨인 허용 키는 Enter·Space 뿐이다. 서로 다른 허용 키의 라벨은 겹치지 않는다 — 예외는 ShiftLeft·ShiftRight(둘 다 `Shift`)이고, 둘은 InputManager 가 스킬 보조 키로 늘 함께 묶으며 다른 동작의 키로는 검증이 거부한다(§3.1). 표에 없는 코드는 그대로 돌려주며, 표의 자기 속성만 보므로 `constructor` 같은 이름에도 문자열을 돌려준다. 키 표시 모드에서 허브 키캡(§7), 던전의 하단 키 안내·상호작용 안내·스킬 키캡·월드 상호작용 힌트, 결과 화면 키캡이 모두 이 라벨을 쓴다(`tests/systems.keyLabel.test.ts`).
 - 던전 카메라: `cameras.main.setViewport(world.x, world.y, world.width, world.height).setZoom(world.zoom).centerOn(roomW/2, roomH/2)`, `pixelArt:true`. 월드 뷰포트가 방과 같은 크기라 방 밖은 화면 밖이다.
 - 안전 영역(`roomSafeArea`, `RoomLayer.safeArea`) = 방 사각형 − 위쪽 벽 앞단(`WALL_FRONT_LIP_PX`, 타일보다 높지 않게). 적 HP 바·마스코트·상호작용 힌트는 이 안으로 들인다.
 - 위쪽 벽 앞단: RoomLayer 가 위쪽 가장자리 줄과 같은 텍스처(테두리, 위 벽이 물 띠인 방은 물)의 윗부분 `WALL_FRONT_LIP_PX` 를 `DEPTH.wallFront`(모든 엔티티 앞, HP 바·연출 뒤)에 한 번 더 그려 위 벽에 붙은 머리를 가린다. 위 벽에 출구 문이 있으면 문 폭만큼 비운다. 좌우·아래 벽은 그대로.
@@ -641,7 +662,7 @@ export function snapPixelScale(desiredPx: number, texturePx: number, zoom: numbe
 - 마스코트(`MascotFollower.setBounds` → `mascotCenterBounds`·`mascotTarget`): 던전에서는 목표점을 스프라이트 반폭·흔들림까지 고려해 안전 영역 안으로 들인다. 좌우 벽에 막히면 반대쪽 오프셋, 위아래로 밀리면 주인 옆으로 `MASCOT_PLACEMENT.sidestepPx` 까지 비킨다. 허브는 `setBounds(null)` 로 오프셋 그대로.
 - 상호작용 힌트(DungeonRenderer): 바닥 아이템이면 아이템 위 → 왼쪽 → 오른쪽(`lootHintCandidates`), 열린 문이면 문틀 바깥 양옆(플레이어에서 먼 쪽 먼저, `doorHintCandidates`), 마지막 후보는 플레이어 머리 위(`headHintCandidate`). `chooseHintAnchor` 가 흔들림까지 안전 영역 안으로 들인 뒤 플레이어 스프라이트(`spriteAvoidBox`)와 겹치지 않는 첫 자리를 고르고(모두 겹치면 겹침이 가장 작은 자리), 고른 자리는 이름(`HintSlot`)으로 기억해 비어 있는 동안 유지한다. 대상이 바뀌면 기억을 지운다.
 - 플레이어 피격 플래시·무적 깜박임(`playerFlashState`): 우선순위 플래시 > 깜박임 > 기본. 플래시(`EntityLayer` 의 `PLAYER_HURT_FLASH_MS`) 동안 알파 1, 깜박임(`PLAYER_BLINK`) 위상은 플래시가 끝난 시각(맞은 적이 없으면 0)부터 센다. 대시 중이거나 무적이 아니면 깜박이지 않는다.
-- 픽셀 배율(`snapPixelScale`): 텍셀 하나가 캔버스 정수 픽셀이 되도록(줌 2 → 0.5 단위, 최소 텍셀 = 캔버스 1px) 반올림한다. ProjectileLayer 가 적 탄 그림(`proj.enemy`, 보스 방사탄은 `vfx.pearl`)을 판정 지름 × `ENEMY_BULLET_VISUAL_SCALE` 에 맞출 때 쓴다(§4 의 8×8 규격). 캔버스 → 화면은 `Scale.FIT` 이라 화면 픽셀까지 정수배인 것은 1280×720 과 그 정수배 창뿐이다.
+- 픽셀 배율(`snapPixelScale`): 텍셀 하나가 캔버스 정수 픽셀이 되도록(줌 2 → 0.5 단위, 최소 텍셀 = 캔버스 1px) 반올림한다. ProjectileLayer 가 적 탄 그림(`proj.enemy`, 보스 방사탄은 `vfx.pearl`)을 판정 지름 × `ENEMY_BULLET_VISUAL_SCALE` 에 맞출 때 쓴다(§4 의 8×8 규격). 캔버스 → 화면은 `Scale.FIT` 이라 표시 크기가 1280×720 CSS px 또는 그 정수배일 때 설계 픽셀을 정수배로 표시한다.
 - 시각 연출(VFX)은 렌더러 전용이며 시뮬레이션 상태를 바꾸지 않는다. DungeonScene 은 매 프레임 스텝 이벤트를 `buildRoom`(roomEntered) → `handleEvents` 순으로 넘기고 `render` 를 부른다. 런 종료 흐름(`runEnded` → `finishRun` → 결과 화면 → 확인 시 HubScene)은 §7.
 
 ## 6. UI API (ui 담당)
@@ -657,6 +678,21 @@ export class UIRoot {
   onLayerChange(listener: UiLayerListener): () => void;    // 배율·위치·devicePixelRatio 가 바뀔 때 (등록 즉시는 안 부름). 반환 = 해제 함수
   createScreen(name: string): HTMLElement; removeScreen(name: string): void; clearAll(): void; syncToCanvas(): void; destroy(): void;
 }
+// src/ui/ScreenLayer.ts
+export class ScreenLayer {
+  static init(app: HTMLElement, el: HTMLElement): ScreenLayer;
+  static get(): ScreenLayer; static tryGet(): ScreenLayer | null;
+  readonly app: HTMLElement; readonly el: HTMLElement;
+  get metrics(): ViewportMetrics; get layout(): TouchLayout; get version(): number; get settled(): boolean;
+  remeasure(): void; onChange(cb: (layout: TouchLayout) => void): () => void;
+  onSettled(cb: () => void): () => void;
+  createScreen(name: string): HTMLElement; removeScreen(name: string): void; destroy(): void;
+}
+// src/ui/TouchControlsView.ts
+export class TouchControlsView {
+  constructor(host: HTMLElement);
+  update(state: TouchControlsState): void; hide(): void; destroy(): void;
+}
 // src/ui/fonts.ts      export function loadUiFonts(): Promise<void>;  // galmuri/dist/Galmuri11.woff2?url → FontFace('Galmuri11')
 // src/ui/strings.ts    export const UI_TEXT = { ... } as const;     // UI 라벨 (게임 데이터 아님)
 // src/ui/dom.ts        export function h<K extends keyof HTMLElementTagNameMap>(tag: K, props?: {...}, children?: ...): HTMLElementTagNameMap[K];
@@ -671,7 +707,7 @@ export const DIALOGUE_DEFAULT_ADVANCE_CODES: readonly string[];  // ['Space', 'E
 export class DialogueBox {
   constructor(parent: HTMLElement, resolveSpeaker: (speakerId: string) => SpeakerInfo, opts?: DialogueBoxOptions);
   play(lines: DialogueLine[], opts: DialoguePlayOptions): Promise<DialogueResult>;
-  get active(): boolean; advance(): void; skip(): void; cancel(): void; destroy(): void;
+  get active(): boolean; advance(): void; skip(): void; cancel(): void; setPaused(paused: boolean): void; destroy(): void;
 }
 // src/ui/PortraitFrame.ts
 export type PortraitPixelScale = 'auto' | 'integer' | 'fill';
@@ -714,10 +750,10 @@ export class HubView {
   showReturnBanner(banner: HubReturnBanner): void; hideReturnBanner(): void; get isReturnBannerVisible(): boolean;
   destroy(): void;
 }
-// src/ui/HudView.ts     export class HudView { constructor(parent: HTMLElement); update(state: HudState): void; destroy(): void }
+// src/ui/HudView.ts     export class HudView { constructor(parent: HTMLElement); setTouchMode(touch: boolean): void; update(state: HudState): void; destroy(): void }
 // src/ui/Toasts.ts      export class Toasts { constructor(parent: HTMLElement); show(text: string, kind?: ToastKind, durationMs?: number): void;
-//                                         clear(): void; setAvoidRect(rect: ToastAvoidRect | null): void; setRaised(raised: boolean): void; destroy(): void }
-// src/ui/CutIn.ts       export class SkillCutIn { constructor(parent: HTMLElement); play(info: CutInInfo): void; stop(): void; get playing(): boolean; destroy(): void }
+//                                         clear(): void; setAvoidRect(rect: ToastAvoidRect | null): void; setRaised(raised: boolean): void; setPaused(paused: boolean): void; destroy(): void }
+// src/ui/CutIn.ts       export class SkillCutIn { constructor(parent: HTMLElement); play(info: CutInInfo): void; stop(): void; get playing(): boolean; setPaused(paused: boolean): void; destroy(): void }
 // src/ui/ResultOverlay.ts
 export interface ResultOverlayOptions {
   confirmCodes?: readonly string[];   // 기본 RESULT_DEFAULT_CONFIRM_CODES
@@ -727,46 +763,63 @@ export interface ResultOverlayOptions {
 export const RESULT_DEFAULT_CONFIRM_CODES: readonly string[];  // ['Enter', 'NumpadEnter', 'Space'] — UI 공용 키만
 export class ResultOverlay {
   constructor(parent: HTMLElement, opts?: ResultOverlayOptions);
-  show(info: ResultInfo): Promise<void>;   // 버튼 클릭 또는 확인 키로 resolve
-  get visible(): boolean; hide(): void; destroy(): void;
+  show(info: ResultInfo): Promise<void>;   // 버튼 클릭·탭 또는 확인 키로 resolve
+  get visible(): boolean; hide(): void; setPaused(paused: boolean): void; destroy(): void;
 }
 ```
-- `#ui-layer` 는 디자인 해상도(`layout.width × layout.height`)로 고정하고 캔버스 표시 크기에 맞춰 `transform: scale()` 동기화(ResizeObserver + window resize + Phaser scale resize). 배율은 `Scale.FIT` 캔버스와 같은 연속값이라 1280×720 과 그 정수배 창에서만 정수다. 배율·레이어 위치·devicePixelRatio 가 바뀌면 `onLayerChange` 리스너에 알린다(붙인 쪽이 해제 함수를 부른다).
+- `#ui-layer` 는 디자인 해상도(`layout.width × layout.height`)로 고정하고 캔버스 표시 크기에 맞춰 `transform: scale()` 동기화(ResizeObserver + window resize + Phaser scale resize). `viewport-fit=cover`와 `--ss-safe-*`로 확보한 안전 영역 안에 `#game-container`를 두고 `Scale.FIT`·`CENTER_BOTH`로 캔버스를 중앙에 맞춘다. 배율·레이어 위치·devicePixelRatio 가 바뀌면 `onLayerChange` 리스너에 알린다(붙인 쪽이 해제 함수를 부른다).
+- `#screen-layer`의 `ScreenLayer`는 `#app` 기준 CSS px로 조작부와 정지 화면을 배치한다. 창 크기·회전·`visualViewport`·`ResizeObserver` 등을 통해 화면과 안전 여백을 다시 측정한다. 값이 바뀌면 새 `TouchLayout`을 `onChange`로 알린다. 마지막 변화 뒤 2프레임이 지나면 `onSettled`로 알린다. 반환된 함수로 각 구독을 해제한다.
+- `computeTouchLayout`은 각 변을 `max(기기 안전 여백, 8)` CSS px만큼 들인다. 남은 폭 W가 600 이상이면 양쪽 아래에 한 변 128인 패드, 공격 지름 64, 스킬·상호작용 지름 52를 쓴다. W가 더 작으면 각각 116·60·48이다. 오른쪽 아래 공격의 왼쪽에 스킬, 위에 상호작용을 두고 8px씩 띄운다. 판정은 각 원의 외접 정사각형이다.
+- 왼쪽 패드에 플로팅 스틱을 두고 양쪽 패드 사이에 `max(0, min(480, W − 2 × (패드 한 변 + 8)))` 너비의 안내 영역을 확보한다. 줄 높이 18px, 위아래 6px씩, 최대 3줄이다. 무기 안내의 정보량은 기존과 같다. `TouchControlsView`는 표시 전용이고 `InputManager`가 같은 좌표로 판정한다.
+- `hubTouch.css`는 터치 표시 모드에서 찻집·대화·결과 키캡을 감추고 캔버스 축소를 보정해 조작 영역을 최소 44 CSS px로 확보한다. 서랍은 세로 스크롤을 허용하고, 열렸을 때 알림은 왼쪽 열에 둔다. 닫기·저장 초기화는 투명 영역까지 누를 수 있다. 일부 배치는 `:has()` 지원을 전제로 한다.
 - 레이어 자체는 `pointer-events: none`, 상호작용 요소만 `pointer-events: auto` (빈 영역 클릭은 캔버스로 통과 → 마우스 공격).
 - LD 포트레이트: 3:4 프레임(이미지 영역 = `width × width·4/3`), `<img>` + `image-rendering: pixelated`. `pixelScale: 'auto'` 는 맞춤 배율이 `PORTRAIT_PIXEL_SCALE.autoIntegerMinFit` 이상일 때만 기기 픽셀 정수 배율(`computePortraitFit` → `snapPortraitFit`, 왼쪽 위를 기기 픽셀 경계에 맞추고 남는 여백은 프레임 배경)로 그리고 `onLayerChange`·transitionend 때 다시 맞춘다. 그 밖은 `object-fit: contain` 으로 꽉 채운다. 허브 384×512(192×256 원본의 2배) = 정수 배율, 결과 화면 192×256(1배) = 꽉 채움.
 - 예외: 던전 HUD 초상화(`HudView` 의 `HUD_PORTRAIT_WIDTH`, 96×128 = 0.5배 축소)는 최근접 축소가 1px 선을 버리므로 `.ss-hud__portrait .ss-portrait__img { image-rendering: auto; }` 로 부드럽게 줄인다. 스킬 컷인(`.ss-cutin__img`, 192×256)은 pixelated.
-- 던전 HUD 영역: 좌 패널 x∈[0, world.x), 우 패널 x∈[world.x+world.width, width), 상단 y∈[0, world.y), 하단 y∈[world.y+world.height, height). HUD 는 월드 영역을 덮지 않는다.
+- 던전 HUD의 기본 영역은 좌 패널 x∈[0, world.x), 우 패널 x∈[world.x+world.width, width), 상단 y∈[0, world.y), 하단 y∈[world.y+world.height, height). 기본 HUD는 월드 영역을 덮지 않는다.
+- 터치 모드에서는 `HudView.setTouchMode(true)`로 `.ss-hud.is-touch`를 적용한다. `hudTouch.css`에서 좌우 패널을 위로 모으고 하단 바·스킬 키캡을 숨긴다. 상단 진행·보스 바와 월드 뷰포트는 유지한다. 가운데 안내와 가상 버튼은 `#screen-layer`에 따로 표시한다.
 - 보스 HP 바: 보스가 있으면 상단 바 가운데, 진행 핍 오른쪽(`.ss-hud__progress` 안, 보스가 있는 동안 `.ss-hud.has-boss` 로 핍 간격을 줄인다). 이름·페이즈·HP·2페이즈 임계선(`boss.phase2AtOrBelowHp`)을 보여 준다. 핍 줄과 보스 바가 진행 영역을 나눠 쓰므로 일반 방 수는 `MAX_NORMAL_ROOMS` 까지만 지원한다(§3.1 '일반 방 수 상한').
 - 토스트: 월드 영역 상단 중앙(`--world-y` + 64px)에 쌓인다. 보스 바가 상단 바 안에 있으므로 보스 방도 같은 자리다. DungeonScene 은 `setAvoidRect` 로 플레이어와 겹치는 알림만 흐리게 한다. `setRaised(true)` 는 알림 층을 결과 화면(모달 `.ss-result`, z-index 50) 위로 올린다 — `.ss-toasts.is-raised` 는 z-index 60 이고, 가운데 놓인 결과 패널의 제목을 가리지 않게 `--world-y` + 16px 자리로 올라간다. 결과 화면의 저장 경고(§7 DungeonScene)만 쓰며, `Toasts` 는 씬을 만들 때마다 새로 만들므로 다음 씬은 원래 층에서 시작한다. 알림 층(`aria-live="polite"`)은 결과 화면(`role="dialog"`, `aria-modal="true"`)과 같은 던전 화면 아래의 형제 요소라 대화 상자 밖에 있다 — 보조 기술에서 이 경고가 읽히는지는 확인하지 않았다(§3 '저장소 읽기 실패'의 한계).
 - 스킬 컷인은 비차단(`meta.rules.run.cutInPausesGame` false → pointer-events none, 게임 진행 계속), 지속 `meta.rules.run.skillCutInMs`.
-- 대화 진행: 대화창 클릭 또는 진행 키(타자 중이면 전체 표시, 아니면 다음 줄). 기본 진행 키는 `DIALOGUE_DEFAULT_ADVANCE_CODES` 이고, HubScene 은 `hubDialogueAdvanceCodes(rules)` 로 데이터의 상호작용·공격 키를 더해 넘긴다. 건너뛰기: 버튼 / Escape(`skippable` 일 때). 재생 중에는 window keydown 을 capture 단계에서 가로채 씬 입력과 겹치지 않게 한다(keyup 은 막지 않는다).
-- 결과 화면 확인: 버튼 클릭 또는 확인 키. DungeonScene 은 `buildResultConfirmKeys(rules)` 로 UI 공용 키(`RESULT_UI_CONFIRM_CODES`) + 데이터 상호작용 키를 넘기고 키캡도 `keyLabel(interact)` 로 맞춘다. 표시 직후 `inputGuardMs` 동안은 입력을 무시하고, 표시 중 keydown 은 capture 단계에서 가로챈다.
+- 대화 진행: 대화창 클릭·탭 또는 진행 키(타자 중이면 전체 표시, 아니면 다음 줄). 기본 진행 키는 `DIALOGUE_DEFAULT_ADVANCE_CODES` 이고, HubScene 은 `hubDialogueAdvanceCodes(rules)` 로 데이터의 상호작용·공격 키를 더해 넘긴다. 건너뛰기: 버튼 / Escape(`skippable` 일 때). 재생 중에는 window keydown 을 capture 단계에서 가로채 씬 입력과 겹치지 않게 한다(keyup 은 막지 않는다).
+- 결과 화면 확인: 버튼 클릭·탭 또는 확인 키. DungeonScene 은 `buildResultConfirmKeys(rules)` 로 UI 공용 키(`RESULT_UI_CONFIRM_CODES`) + 데이터 상호작용 키를 넘기고 키캡도 `keyLabel(interact)` 로 맞춘다. 표시 직후 `inputGuardMs` 동안은 입력을 무시하고, 표시 중 keydown 은 capture 단계에서 가로챈다.
+- `DialogueBox`·`ResultOverlay`·`Toasts`·`SkillCutIn`은 `setPaused`에서 `UiClock`을 정지·재개한다. 타자 효과, 결과 확인 가드, 알림·컷인 만료에는 정지한 시간을 더하지 않는다. 지원 환경에서는 해당 DOM 하위에서 실행 중인 애니메이션도 멈췄다가 이어 간다.
+- 찻집과 결과 화면에서 정지 전부터 누른 포인터를 재개 뒤에 떼어도 그 클릭은 무시한다. 재개 후 찻집 화면이나 결과 확인 버튼에서 새 기본 포인터 입력이 시작되면 클릭을 다시 받는다. 키보드와 보조 기술의 비포인터 활성화에는 이 조건을 적용하지 않는다.
 
 ## 7. 씬 / 통합 (integration 담당)
 
-- `main.ts`: `DataManager.get()`(검증)이 실패하면 Phaser 를 만들지 않고 DOM 오류 화면('게임 데이터를 불러오지 못했습니다' + `formatDataProblems` 문제 목록)을 띄운다. 성공하면 `document.title = meta.title — meta.titleEn` → `computeLayout(rules)` → `Phaser.Game({ type: AUTO, parent:'game-container', width, height, pixelArt: meta.art.pixelFilter === 'nearest', roundPixels:true, input:{ keyboard:false }, scale:{ mode: FIT, autoCenter: CENTER_BOTH }, scene:[Boot, Hub, Dungeon] })` → `UIRoot.init` → `DebugBridge.install` → `installSaveFlushOnLeave()`. 이 마지막 단계는 window `'pagehide'` 와 document `'visibilitychange'`(`visibilityState` 가 `'hidden'` 일 때)에서 `GameSession.get().save.flush()` 를 불러, 페이지를 떠나기 직전(새로고침·탭 닫기·다른 탭이나 앱으로 전환)에 기록하지 못한 저장 변경을 한 번 더 확인한다(§3 '저장소 읽기 실패' 5e — 기록할 것이 없으면 저장소를 읽지도 않는다). 예외는 console.warn 으로 남기고 넘어간다.
-- 뷰 모델: `src/scenes/hubViewModel.ts`·`src/scenes/dungeonViewModel.ts` 는 Phaser·DOM 없는 순수 함수(화면 상태·키 해석·결과 정보, 결과 화면 저장 경고 판정 `resultSaveWarning`·`captureResultSave`·`resultSaveWarningAtShow` — 아래 DungeonScene)다. 씬은 그 결과를 UI 에 넘기기만 한다. 다만 hubViewModel 의 강화 구매 입력 `buyFromShop` 은 세션(`GameSession.buyShownUpgrade`)을 거쳐 저장을 바꾼다 — 마우스·키보드 구매가 함께 쓰는 HubScene 의 구매 판단을 씬 밖에서 테스트하기 위해 여기에 둔다(아래 HubScene '강화 구매'). 허브 키 배치는 `src/systems/hubKeys.ts`(DataManager 검증도 같은 모듈을 쓴다)에 있고 hubViewModel 이 다시 내보낸다.
+- `main.ts`: `DataManager.get()`(검증)이 실패하면 Phaser 를 만들지 않고 DOM 오류 화면('게임 데이터를 불러오지 못했습니다' + `formatDataProblems` 문제 목록)을 띄운다. 성공하면 `document.title = meta.title — meta.titleEn` → `computeLayout(rules)` → `Phaser.Game({ type: AUTO, parent:'game-container', width, height, pixelArt: meta.art.pixelFilter === 'nearest', roundPixels:true, input:{ keyboard:false }, scale:{ mode: FIT, autoCenter: CENTER_BOTH }, scene:[Boot, Hub, Dungeon] })` → `UIRoot.init` → `DebugBridge.install` → `installSaveFlushOnLeave()` → `installScreenFoundation()`. 저장 리스너는 window `'pagehide'` 와 document `'visibilitychange'`(`visibilityState` 가 `'hidden'` 일 때)에서 `GameSession.get().save.flush()` 를 불러, 페이지를 떠나기 직전(새로고침·탭 닫기·다른 탭이나 앱으로 전환)에 기록하지 못한 저장 변경을 한 번 더 확인한다(§3 '저장소 읽기 실패' 5e — 기록할 것이 없으면 저장소를 읽지도 않는다). 예외는 console.warn 으로 남기고 넘어간다.
+- `installScreenFoundation()`은 `ScreenLayer`·`InputMode`·`PauseController`를 설치한 뒤 `installGestureGuard`·`installAudioUnlock`·`installScaleRefit`을 연결한다. 크기가 바뀌면 Phaser 부모 영역과 배율을 갱신하고 `UIRoot.syncToCanvas()`로 화면을 맞춘다.
+- 게임 영역에서 브라우저의 핀치·더블탭 확대, 당겨서 새로고침, 텍스트 선택과 길게 눌러 메뉴 열기를 억제한다. `[data-touch-scroll]`은 세로 스크롤을 허용한다. 첫 사용자 입력부터 기존 Web Audio 컨텍스트가 멈춰 있으면 `resume()`을 시도한다. 실패하거나 앱 전환 뒤 다시 멈추면 다음 제스처에서 재시도한다. 소리는 재생하지 않는다.
+- `PauseController`는 터치 중심 기기에서 화면 높이가 폭보다 클 때(`portrait`), 페이지가 숨겨질 때(`hidden`) 또는 `pagehide` 신호가 올 때 씬을 멈춘다. 창 `blur`만으로는 정지하지 않는다. 정지 중 새로 시작한 씬도 실행 상태에서 멈추고, 자신이 멈춘 씬만 다시 실행한다. 키 입력은 캡처 단계에서 차단하고 `PauseOverlay`가 화면을 덮는다. 저장 리스너는 계속 동작한다.
+- 시작 전부터 세로이거나 숨겨져 있었다면 사유가 모두 풀릴 때 자동으로 시작한다. 진행 중 정지라면 모든 사유가 풀린 뒤 2프레임이 지나고 배치가 안정되어야 [계속하기]를 받는다. 버튼 또는 `Enter`·`NumpadEnter`·`Space`·상호작용 키의 새 입력으로 재개하며 그 입력은 씬에 넘기지 않는다.
+- 뷰 모델: `src/scenes/hubViewModel.ts`·`src/scenes/dungeonViewModel.ts` 는 Phaser·DOM 없는 순수 함수(화면 상태·키 해석·결과 정보, 결과 화면 저장 경고 판정 `resultSaveWarning`·`captureResultSave`·`resultSaveWarningAtShow` — 아래 DungeonScene)다. 씬은 그 결과를 UI 에 넘기기만 한다. 다만 hubViewModel 의 강화 구매 입력 `buyFromShop` 은 세션(`GameSession.buyShownUpgrade`)을 거쳐 저장을 바꾼다 — 마우스·터치·키보드 구매가 함께 쓰는 HubScene 의 구매 판단을 씬 밖에서 테스트하기 위해 여기에 둔다(아래 HubScene '강화 구매'). 허브 키 배치는 `src/systems/hubKeys.ts`(DataManager 검증도 같은 모듈을 쓴다)에 있고 hubViewModel 이 다시 내보낸다.
 
 ### HubScene
 - 입장: `applyDefaultSelection()`(change 없는 `transact` 안에서 저장소 최신 원문을 먼저 확인한 뒤 직전 지킴이로 정하고 현재 선택에도 대입한다 — 저장 알림 구독(아래 '저장')을 먼저 하므로, 이 확인에서 원본을 다시 읽어 알림으로 다시 그려도 새 기본 선택이 보인다. §3 '저장소 읽기 실패' (7)) → `consumePendingReturn()`(귀환 정산 1회) → 정산이 있으면 귀환 배너(`buildReturnBanner`) → 페이드 인 → 입장 대사(`pickHubArrival(arrivalDialogueContext(...))`: 귀환이면 이번 런 출격자의 `return` 대사, 아니면 현재 선택의 `hubEnter`) → idle. 배너는 idle 이 된 뒤 `HUB_FX.returnBannerHoldMs` 가 지나면 사라진다.
-- idle: 선택(바뀌면 `characterSelect` 대사), 대화(초상화 클릭·대화 키 → 허브 라인 한 줄), 강화 구매(상점 서랍 — 아래 '강화 구매'), 저장 초기화(서랍 아래, 확인 창 → 씬 재시작). 대사·연출 중에는 busy(버튼 비활성)이고 키를 처리하지 않는다.
-- 강화 구매: 마지막으로 화면에 그린 상점 행 `shownUpgrades: readonly HubUpgradeRow[]` 의 조건으로 산다 — `refresh()` 가 `view.update(state)` 직후 `state.upgrades` 로 바꾸고, `create`·SHUTDOWN 에서 `[]` 로 비운다. `handleBuy(id)` 는 idle 이 아니면 무시하고, 취소 뒤 조용한 구간이면(아래) 그 입력을 버리며, 아니면 키보드 커서를 그 강화로 옮긴 뒤 `buyFromShop(session, shownUpgrades, id)` → `showToast(toast)` → `refresh()` 다. 마우스(HubView `onBuy` — 줄의 값 버튼)와 키보드(서랍 열림 배치의 `'buy'` 동작 → 커서가 놓인 강화)가 모두 이 경로이고, 키보드 자동 반복(`event.repeat`)은 새 입력이 아니다(아래 '키보드'). HubView·`HubUpgradeRow`(§6 계약 타입)는 바꾸지 않고, 표시 조건은 씬이 마지막으로 그린 행에서 만든다.
+- idle: 선택(바뀌면 `characterSelect` 대사), 대화(초상화 클릭·탭·대화 키 → 허브 라인 한 줄), 강화 구매(상점 서랍 — 아래 '강화 구매'), 저장 초기화(키 표시에서는 서랍 아래, 터치 표시에서는 서랍 위쪽, 확인 창 → 씬 재시작). 대사·연출 중에는 busy(버튼 비활성)이고 키를 처리하지 않는다.
+- 강화 구매: 마지막으로 화면에 그린 상점 행 `shownUpgrades: readonly HubUpgradeRow[]` 의 조건으로 산다 — `refresh()` 가 `view.update(state)` 직후 `state.upgrades` 로 바꾸고, `create`·SHUTDOWN 에서 `[]` 로 비운다. `handleBuy(id)` 는 idle 이 아니면 무시하고, 취소 뒤 조용한 구간이면(아래) 그 입력을 버리며, 아니면 키보드 커서를 그 강화로 옮긴 뒤 `buyFromShop(session, shownUpgrades, id)` → `showToast(toast)` → `refresh()` 다. 마우스·터치(HubView `onBuy` — 줄의 값 버튼)와 키보드(서랍 열림 배치의 `'buy'` 동작 → 커서가 놓인 강화)가 모두 이 경로이고, 키보드 자동 반복(`event.repeat`)은 새 입력이 아니다(아래 '키보드'). 표시 조건은 씬이 마지막으로 그린 행에서 만든다.
   - hubViewModel: `shownPurchaseTerms(data: Readonly<GameData>, row: Readonly<HubUpgradeRow>): PurchaseTerms` — 그린 행의 조건(현재 단계·비용·구매 가능 여부는 행의 `level`·`nextCost`·`canBuy` 그대로, 구매할 단계는 `getNextUpgradeLevel(data, upgrade, row.level)`, 데이터에 없는 강화 id 면 null). 저장이 그대로면 `quotePurchase` 의 조건과 같다(§3 '상점'). `shownPurchaseToast(data: Readonly<GameData>, purchase: ShownPurchaseResult): HubToast` — `'changed'` 면 `{ text: UI_TEXT.toastBuyChanged, kind: 'warn' }`(「강화 정보가 바뀌었어요. 다시 확인해 주세요.」 — 성공·재화 부족 알림은 띄우지 않는다), `'matched'` 면 `buyResultToast(data, result, { wallet: latest.wallet, level: latest.level })`(재화 부족분 = 판단에 쓴 최신 비용 − 최신 잔액. `buyResultToast` 의 `before` 는 구매를 판단한 지갑·레벨이다). `buyFromShop(session: GameSession, shownRows: readonly HubUpgradeRow[], upgradeId: string): ShopBuyOutcome`(`ShopBuyOutcome { purchase: ShownPurchaseResult | null; toast: HubToast }`) — `shownRows` 에서 그 id 의 행을 찾아 `session.buyShownUpgrade(shownPurchaseTerms(session.data, row))` 를 부르고 `shownPurchaseToast` 로 알림을 정한다. 행이 없으면 사지 않고 `purchase` null·`{ text: UI_TEXT.toastBuyUnavailable, kind: 'warn' }`(「지금은 강화할 수 없어요」). `buyInputQuiet(lastBuyChangedAtMs: number | null, nowMs: number, quietMs = HUB_INPUT_GUARD.buyChangedQuietMs): boolean` — 기록이 없으면(null) true, `nowMs − lastBuyChangedAtMs ≥ quietMs` 면 true.
-  - 조건이 달라 사지 않았으면 안내 뒤 최신 잔액·단계·비용으로 다시 그린다. 그 입력은 보관·재시도하지 않는다 — 다시 사려면 갱신된 상점을 보고 새로 누른 키·클릭이 필요하고, 조건이 같으면 지금처럼 입력 한 번에 산다. 저장소를 다시 읽은 구매는 거래가 끝날 때(`transact` 의 finally) `onExternalChange` 로 `refresh()` 가 먼저 불리고 `handleBuy` 가 알림 뒤 한 번 더 부른다 — 비교 기준은 `handleBuy` 를 시작할 때 넘긴 행이라 이 순서와 무관하다. 조건이 같아도 그 거래가 보류 진행을 버렸으면 같은 안내로 사지 않는다(§3 '상점').
-  - 취소 뒤 조용한 구간: `handleBuy` 는 idle 확인 뒤 시각(`guardClockMs`)을 재고, `buyInputQuiet(lastBuyChangedAtMs, now)` 가 false 면 `lastBuyChangedAtMs = now` 로 갱신하고 그 입력을 버린다(커서 이동·구매·알림·다시 그리기 없음 — 연타가 이어지는 동안 계속 버린다). 판단한 입력은 `purchase?.kind === 'changed'` 면 `lastBuyChangedAtMs = now`, 아니면 null 이다(정상 구매·부족·최대 알림·행 없음은 다음 입력을 기다리게 하지 않는다). `lastBuyChangedAtMs` 는 `create`·SHUTDOWN 에서 null 로 비운다. 마우스와 키보드 구매가 모두 `handleBuy` 를 지나므로 이 한 곳에서 함께 막는다. 남는 한계는 §3 '상점'.
+  - 조건이 달라 사지 않았으면 안내 뒤 최신 잔액·단계·비용으로 다시 그린다. 그 입력은 보관·재시도하지 않는다 — 다시 사려면 갱신된 상점을 보고 새로 누른 키·클릭·탭이 필요하고, 조건이 같으면 지금처럼 입력 한 번에 산다. 저장소를 다시 읽은 구매는 거래가 끝날 때(`transact` 의 finally) `onExternalChange` 로 `refresh()` 가 먼저 불리고 `handleBuy` 가 알림 뒤 한 번 더 부른다 — 비교 기준은 `handleBuy` 를 시작할 때 넘긴 행이라 이 순서와 무관하다. 조건이 같아도 그 거래가 보류 진행을 버렸으면 같은 안내로 사지 않는다(§3 '상점').
+  - 취소 뒤 조용한 구간: `handleBuy` 는 idle 확인 뒤 시각(`guardClockMs`)을 재고, `buyInputQuiet(lastBuyChangedAtMs, now)` 가 false 면 `lastBuyChangedAtMs = now` 로 갱신하고 그 입력을 버린다(커서 이동·구매·알림·다시 그리기 없음 — 연타가 이어지는 동안 계속 버린다). 판단한 입력은 `purchase?.kind === 'changed'` 면 `lastBuyChangedAtMs = now`, 아니면 null 이다(정상 구매·부족·최대 알림·행 없음은 다음 입력을 기다리게 하지 않는다). `lastBuyChangedAtMs` 는 `create`·SHUTDOWN 에서 null 로 비운다. 마우스·터치·키보드 구매가 모두 `handleBuy` 를 지나므로 이 한 곳에서 함께 막는다. 남는 한계는 §3 '상점'.
 - 출격: 상호작용 키 또는 출격 버튼 → 배너 숨김 → `beforeDeparture` 대사(단계 `departing`, 대사가 없으면 건너뜀) → 페이드 아웃(단계 `leaving`) → `startRun()` → DungeonScene(`{ launch }`). 서랍은 단계가 idle 을 벗어난 바로 뒤, 같은 호출 안에서 닫는다(출격 버튼은 서랍이 열려 있어도 누를 수 있다) — 닫힘 알림(`onShopToggle`)이 아직 idle 인 상태를 보고 `data-depart-key` 를 잠깐 ready 로 쓰지 않게 하는 순서다. 선택한 캐릭터가 없으면 출격하지 않는다 — 출격 버튼은 비활성이고(`HubViewState.canDepart` false), 상호작용 키는 안내 토스트(`UI_TEXT.departHintNeedSelect`)만 띄운다. `startRun` 이 실패하면 콘솔 오류 후 idle 로 돌아온다.
 - 키보드: window keydown 버블 단계. Ctrl·Meta·Alt 조합, 편집 가능한 요소(`isEditableTarget`), `event.repeat` 는 무시하고 허브 키만 preventDefault 한다. 배치는 `buildHubKeyMap(rules)` = 데이터 키 먼저 + `HUB_AUX_KEYS`.
   - 서랍 닫힘: 이동 왼쪽/오른쪽 키·←/→ = 이전/다음 캐릭터(끝에서 멈춤), 공격 키 = 선택한 캐릭터와 대화, 상호작용 키 = 출격, Q = 서랍 열기.
   - 서랍 열림: 이동 위/아래 키·↑/↓ = 항목 고르기(순환), 상호작용 키·Enter·NumpadEnter = 고른 항목 강화(출격하지 않는다), Q·Esc = 닫기. 선택·대화 키는 그대로 받는다.
   - 키캡: `hubKeyCaps(map, keyLabel)` 이 동작마다 그 배치에 묶인 키의 라벨을 만든다(선택·대화·서랍 열기 = 닫힌 배치, 닫기·고르기·구매 = 열린 배치. 출격 키캡은 `keyLabel(defaultKeys.interact)`). 같은 라벨은 한 번만 넣고, 묶음 표 `HUB_KEYCAP_TWINS`(`HubKeycapTwin { primary, twins }` — 대표 키 Enter, 짝 NumpadEnter)의 짝 키는 대표 키가 같은 동작에 함께 묶여 있을 때만 키캡을 생략한다. 동봉 데이터의 구매 키캡은 E·Enter 이고, 데이터 키가 본체 Enter 를 가져가면 남은 짝이 자기 라벨로 보인다(`attack` = Enter → 구매 E·NumEnter / 대화 Enter, `attack` = NumpadEnter → 구매 E·Enter / 대화 NumEnter). 불변식: 키캡에 보이는 라벨의 키를 누르면 그 배치에서 그 동작이 실행된다 — `tests/systems.keyLabel.test.ts` 가 `defaultKeys` 의 한 칸을 허용 키 전부로 바꿔 본 유효 데이터 전체에서 확인한다. 불변식은 배치별이다: 닫힌 배치의 키캡(선택·서랍 열기)은 서랍이 열린 동안에도 화면에 남으므로, 이동 위/아래 키를 그 보조 키(←/→·Q)와 같게 둔 데이터에서는 서랍이 열린 동안 그 키가 항목 고르기가 된다.
-- 가드(`HUB_INPUT_GUARD`, 연출 값): idle 진입 후 `settleMs` 동안 출격·대화·구매 키를 버린다. 출격 키는 귀환 배너가 사라질 때까지, 그리고 조용한 구간이 지날 때까지 더 기다린다. 구매 입력(구매 키·값 버튼)은 직전 구매가 'changed' 로 취소됐으면 `buyChangedQuietMs`(400ms, `departQuietMs` 와 같은 근거) 동안 더 버린다(위 '강화 구매'). 선택·서랍 열고 닫기·고르기 키는 idle 이면 바로 받는다.
-- 조용한 구간(`departQuietMs`): idle 에서 누른 출격 키는 버려져도 시각을 기록하고(`pressHubKey`), 직전 기록에서 `departQuietMs` 가 지난 뒤 새로 누른 출격 키만 출격한다. 결과 화면·대사부터 이어진 연타가 가드와 배너가 끝난 뒤에도 출격으로 새지 않게 하기 위해서다(400ms 는 연타 간격의 2.5배를 넘고 반응을 보고 다시 누르는 간격(약 0.5초)보다 짧은 연출 값 — `HUB_INPUT_GUARD` 주석). 대사·연출 중 키, 자동 반복, 서랍이 열렸을 때의 상호작용 키(구매)는 기록하지 않고, 기록은 `create`·SHUTDOWN 에서 지운다. 출격 버튼(마우스)은 가드 없이 바로 출격한다.
+- `HUB_INPUT_GUARD`는 idle 진입 뒤 `settleMs`(700ms) 동안 출격·대화·구매 키와 탭을 버린다. 선택과 서랍 여닫기·항목 고르기는 바로 받는다. 마우스로 누르는 출격·대화·구매에는 이 대기 시간이 없다. 구매가 취소된 뒤에는 마우스·탭·키보드 모두 마지막 구매 입력 기준 `buyChangedQuietMs`(400ms)를 적용한다(위 강화 구매).
+- 터치·펜은 허브 화면의 `click` 캡처 단계에서 `pointerType` 또는 직전 포인터 종류로 구분한다. `data-hub-confirm`이 있는 버튼의 동작을 `pressHubAction`에 넘겨 키와 같은 가드를 적용한다. 통과하면 기존 클릭 경로에서 한 번 실행한다. 서랍이 열려도 출격 버튼을 직접 탭하면 출격 동작이고, 이때의 상호작용 키는 구매 동작이다.
+- 출격 키·탭은 귀환 배너가 사라지고 마지막 출격 입력부터 `departQuietMs`(400ms) 이상 지나야 받는다. idle에서 거절한 출격 입력도 시각을 공유하므로 키와 탭을 번갈아 연타해도 출격하지 않는다. 대사·연출 중 입력, 자동 반복, 서랍 안 구매 키는 출격 시각을 갱신하지 않는다. 기록은 `create`와 씬 종료 때 비운다.
 - `data-depart-key`(ready | wait): 지금 출격 키를 한 번 누르면 출격 절차가 시작되는가. `departKeyReady`(idle + 서랍 닫힘 + 가드·배너·조용한 구간 통과 + 선택한 캐릭터가 있음)를 매 프레임(`update`)과 키 입력·단계 전환·서랍 여닫기 직후 화면 요소에 쓴다(값이 바뀔 때만). 서랍 여닫기는 `HubView` 가 `HubViewCallbacks.onShopToggle`(§6)로 알린다 — 키든 토글·닫기 버튼 클릭이든 서랍 상태가 바뀐 같은 호출 안에서 값이 맞춰지므로, 다음 프레임을 기다리지 않아도 열리면 wait, 닫히면 나머지 조건에 따라 ready 다. 선택 여부는 `HubKeyState.hasSelectedCharacter`(선택적 필드, 씬이 `session.selectedCharacterId !== null` 로 채운다. 생략하면 선택 여부를 따지지 않는다)로 받고, 표시(`departKeyReady`)만 본다 — 키 해석(`resolveHubKey`·`pressHubKey`)은 보지 않으므로 선택 없이 누른 출격 키도 가드·배너·조용한 구간을 통과하면 출격 요청이 되어 안내 토스트를 띄우고, 누른 시각은 실행 여부와 관계없이 기록된다(곧바로 캐릭터를 골라도 조용한 구간이 지나야 ready). 첫 방문·저장 초기화 직후처럼 선택이 없으면 계속 wait 다. wait 인데 출격 버튼이 활성일 때(가드·배너·조용한 구간·열린 서랍)는 출격 키캡을 흐리게 표시하고(`ui.css` 의 `:not(:disabled)` 규칙), 선택이 없거나 대사·연출 중이면 버튼이 disabled 라 비활성 버튼의 키캡 색으로 보인다.
 - 대사 진행 키: `hubDialogueAdvanceCodes(rules)`(UI 공용 키 + 상호작용·공격 키).
 - 저장: `session.save.onExternalChange` 를 구독해 다른 탭이 저장을 바꾸면(읽기 복구로 원본을 다시 읽은 경우도 같은 알림) 다시 그린다(SHUTDOWN 에서 구독만 해제하고 `dispose` 는 부르지 않는다). 다시 그릴 때마다 `nextSaveNotices(readSaveStatus(save), log)` 로 저장 불가(`canPersist` false — `HubSaveStatus.readFailed`(= `lastReadFailed`)면 `UI_TEXT.toastSaveReadFailed` 「저장된 진행을 읽을 수 없어요 — 원본은 건드리지 않고 이번 세션에만 기록돼요」, 아니면 `UI_TEXT.toastSaveUnavailable`. 원인과 관계없이 한 번)·저장 데이터 복구(`loadIssues`, `backupKey` 가 있으면 백업 안내 문구) 알림을 페이지 세션당 한 번씩 띄운다(표시 시간 `HUB_FX.saveNoticeMs` 5200ms). 입장 대사를 고르기 전(`arriving`)에는 확인하지 않는다. 이 페이지당 기록(`HubScene.saveNoticeLog`)은 허브 알림만 센다 — 던전 결과 화면의 저장 경고(아래 DungeonScene)는 이 기록을 쓰지도 바꾸지도 않는다. 디버그 `DEBUG_EVENTS.saveChanged` 에도 다시 그린다.
-- E2E: 허브 화면 요소(`.ss-screen[data-screen="hub"]`)의 `data-phase`(arriving | idle | dialogue | departing | leaving — idle 이 아니면 입력 무시)와 `data-depart-key`. 키로 출격하는 자동화는 캐릭터를 먼저 고르고(한 번도 출격하지 않은 저장 — 첫 방문·저장 초기화 직후 — 은 허브에 들어올 때 선택이 없어 ready 가 오지 않는다) ready 를 기다린 뒤 출격 키를 한 번 누른다. 서랍을 여닫은 바로 다음에 읽은 `data-depart-key` 도 그 서랍 상태를 반영한 값이다(위 `data-depart-key`). 출격 버튼 클릭은 가드를 거치지 않는다.
+- E2E: 허브 화면 요소(`.ss-screen[data-screen="hub"]`)의 `data-phase`(arriving | idle | dialogue | departing | leaving — idle 이 아니면 입력 무시)와 `data-depart-key`. 키로 출격하는 자동화는 캐릭터를 먼저 고르고(한 번도 출격하지 않은 저장 — 첫 방문·저장 초기화 직후 — 은 허브에 들어올 때 선택이 없어 ready 가 오지 않는다) ready 를 기다린 뒤 출격 키를 한 번 누른다. 서랍을 여닫은 바로 다음에 읽은 `data-depart-key` 도 그 서랍 상태를 반영한 값이다(위 `data-depart-key`). 마우스 출격 버튼 클릭은 출격 가드를 거치지 않는다.
+- `PAUSE`에서 대화·알림과 idle·출격 가드용 `UiClock`을 멈추고 키와 클릭을 차단한다. 구매 취소 가드는 기존 `guardClockMs`를 유지한다. `RESUME` 뒤 새 포인터 입력 전에 도착하는 잔여 클릭을 막고 첫 프레임에는 배경 delta를 0으로 두며 입장 대사·귀환 배너 타이머가 급히 진행되지 않게 씬 시계를 보류한다.
 
 ### DungeonScene
+
+- `connectControls`는 `ScreenLayer` 위에 `TouchControlsView`를 만들고 `InputManager`에 캔버스, `touchSurface: layer.app`, 최신 배치를 읽는 `touchLayout`, `interactAvailable: () => sim.getInteraction() !== null`을 넘긴다. `ScreenLayer.onChange`에서 `cancelTouches()`로 기존 터치를 지운 뒤 새 배치로 다시 그린다. 화면 기반이 없으면 키보드·마우스로 동작한다.
+- 초기 `InputMode.display`와 `onDisplayChange`에 맞춰 HUD와 렌더러의 `setTouchMode`를 함께 호출한다. 실행 중인 터치 화면에서 매 프레임 `controls.touchView()`를 읽고, 같은 `sim.getInteraction()` 결과(`getInteractionPrompt`)로 안내와 버튼을 갱신한다. 대상이 없으면 상호작용 버튼을 감추고, 무기는 루팅 무기 보유 여부에 따라 줍기·교체, 문은 잠겨 있어도 문으로 표시한다. 잠긴 문 안내는 조건을 보여 준다. 키가 들어가던 안내와 월드 배지는 `UI_TEXT.keyTap`으로 각각 `[탭]`·`탭`을 표시하고 키 모드에서 데이터 키 라벨로 돌아온다.
+- `PAUSE` 시 누산을 비우고 입력을 비활성화하며 조작부를 감추고 알림·컷인·결과 화면의 시계를 멈춘다. `RESUME` 시 입력을 초기화하고 실행 중인 런에만 켠다. 첫 프레임의 delta는 시뮬레이션과 결과 대기에 반영하지 않는다.
 - 고정 60Hz 누산기 루프: 프레임 delta 를 `MAX_FRAME_DELTA_MS` 로 자르고 1000/tickHz ms 마다 1스텝, 프레임당 최대 `MAX_STEPS_PER_FRAME` 스텝(초과 누적은 버림). 디버그 배속은 누산 delta 와 스텝 상한에 함께 곱한다.
 - 스텝 입력 = 자동 조종(`DebugBridge.autopilot`)이면 `autopilotInput(sim)`(`src/sim/autopilot.ts`), 아니면 `InputManager.sample()`. 스텝이 0번인 프레임에서는 `sample()` 을 부르지 않아 짧은 누름이 다음 스텝까지 남는다.
 - 자동 조종(`autopilotInput`)은 상태 없이 `RunSimView` 만 읽는 디버그 조작이다(같은 뷰 → 같은 입력). 전투 중에는 가장 가까운 적(보스 포함)에게 다가가(원거리 무기는 거리 유지) 공격을 유지하고 주기적으로 스킬을 쓴다. 비전투에서는 주울 바닥 무기가 있으면 첫 바닥 무기로, 없으면 문으로 가 상호작용한다. 주울지는 `wantsFloorItem` 이 정한다: `dungeon.loot.equipOnInteract` 가 true 이고 `maxLootWeapons` ≥ 1 일 때만(시뮬레이션이 바닥 무기를 상호작용 대상으로 보는 조건 — `src/sim/rooms.ts` 의 `nearestFloorItem` 과 같다), 그리고 `replaceDestroysOld` 가 false 면 `player.lootWeaponId === null` 일 때만(루팅 무기를 든 채 주우러 가면 내려놓은 무기를 다시 집는 교체가 끝나지 않으므로). 그 밖에는 바닥 무기를 두고 문으로 간다. 동봉 데이터에서는 조건이 늘 참이라 떨어진 무기를 줍고 런을 끝까지 진행한다(`tests/sim.autopilot.test.ts`).
@@ -776,12 +829,15 @@ export class ResultOverlay {
 - 스텝 이벤트: `roomEntered` 면 `renderer.buildRoom` → `renderer.handleEvents` → 토스트(`DungeonToastPolicy`)·컷인·런 종료 처리. 매 프레임 `renderer.render` + `hud.update(buildHudState(...))` + `Toasts.setAvoidRect`.
 - 런 종료: `runEnded` → 스텝 중단·입력 비활성 → 그 자리에서 `GameSession.finishRun`(`RunEndRecorder`, 런마다 정확히 1회)으로 결과를 `hub.pendingReturn` 에 저장 → 기록 직후의 저장 상태를 붙잡음(`captureResultSave` — 아래 결과 화면 저장 경고) → `RESULT_DELAY_MS`(1000ms) 연출(렌더 계속) → ResultOverlay(`buildResultInfo`, 확인 키 `buildResultConfirmKeys`) → 확인 시 HubScene 전환만 한다. 정산은 허브의 `consumePendingReturn` 이 1회 한다. 결과 화면에서 새로고침하거나 탭을 닫아도 기록이 남아 다음 허브 입장에서 정산된다 — `finishRun` 이 저장소에 기록했을 때(`canPersist` true)의 이야기다(§3 '새로고침 정책'). 결과 화면 중 디버그 재출격·저장 초기화로 씬이 바뀌면 확인 대기는 세대 번호로 무효가 된다.
 - 결과 화면 저장 경고: 기준은 결과를 기록한 직후의 저장 상태다(§3 '저장소 읽기 실패' (4)). `beginEnding` 이 `recordRunEnd`(`finishRun`) 바로 뒤에 `captureResultSave(GameSession.get().save)`(`dungeonViewModel.ts`)로 `ResultSaveCapture { warning, discards }` 를 붙잡는다 — `warning` 은 그 순간의 `resultSaveWarning(save)` 다(입력 `ResultSaveStatusSource { canPersist, lastReadFailed }` — `canPersist` 가 false 면, 곧 읽기 실패로 보류·쓰기 실패·메모리 저장소로 이번 결과가 이번 세션의 메모리에만 있으면 허브와 같은 문구 규칙으로 `lastReadFailed` 면 `UI_TEXT.toastSaveReadFailed`, 아니면 `UI_TEXT.toastSaveUnavailable`. 저장했으면 null). `discards` 는 그 순간의 `discardCount` 다. 결과 화면을 띄울 때(`showResult` — 남은 토스트를 지우고 `ResultOverlay.show` 를 부른 직후) `showResultSaveWarning` 이 `resultSaveWarningAtShow(captured, save)`(입력 `ResultSaveTrackSource` = `ResultSaveStatusSource` + `discardCount`·`hasUnsavedChanges`·`storageKind`)로 정한다: 규칙 (1) 기록 직후 저장했으면 띄우지 않고, (2) 그 1초 사이 원본을 따르며 버렸으면(`discardCount` 가 늘었음) 기록 직후의 경고, (3) 버림 없이 모두 기록됐으면(미기록 없음·메모리 저장소 아님) 띄우지 않으며, (4) 그 밖에는 지금 상태의 경고(그것이 null 이면 기록 직후의 경고)다. 붙잡은 상태가 없으면 지금 상태의 `resultSaveWarning(save)` 로 정한다. 붙잡은 상태는 `create`·`teardown` 에서 지운다. 경고가 있으면 `Toasts.setRaised(true)` 로 결과 화면 위에 올려 'warn' 으로 `RESULT_SAVE_NOTICE_MS`(5200ms = `HUB_FX.saveNoticeMs`) 동안 띄운다. 결과 화면마다(런마다) 한 번이고 허브의 페이지당 기록과 따로다.
-- SHUTDOWN: DebugBridge 해제, InputManager·렌더러·DOM 화면·타이머 정리.
+- `SHUTDOWN`·`DESTROY` 시 표시 모드·화면 배치 구독을 해제하고 터치 뷰와 화면을 제거한다. 씬 이벤트·DebugBridge·입력·렌더러·DOM·타이머도 정리한다.
 
 ### DebugBridge
 - DEV 또는 `?debug=1`·`?debug=true` 에서만 `window.__SUNSHOWER__` 를 노출한다: `scenes()`, `state()`, `cmd(SimDebugCommand)`(다음 step 시작 때 적용), `quickStart(characterId?, seed?)`, `setAutopilot`, `setSpeed`(1~16, 정수로 반올림), `save()`(저장 사본, `hub.pendingReturn` 포함), `grantCurrency(amount)`(내림, 음수·유한하지 않은 값은 0, `transact` 로 기록, 잔액은 `Number.MAX_SAFE_INTEGER` 에서 멈춤, 반환 = 잔액), `resetSave()`, `session`.
+- 정지한 씬은 `scenes()`의 활성 목록에서 빠진다. `quickStart`는 허브·던전이 비활성이고 정지한 씬이 있으면 일시정지 경고를, 부팅 중이면 부팅 안내를 남기고 `false`를 반환한다.
 
 ## 8. 테스트 (vitest, node 환경)
+
+- `tests/scene.dungeonTouch.test.ts`는 시드 8에서 매번 새로 출발해 오른쪽, 오른쪽 아래 45도, 가로 4·세로 3 방향으로 60틱 이동한다. 세 방향 모두 소하는 150, 연하는 180 게임 단위만큼 이동하는지 두 축의 변위로 검증한다.
 
 `vitest.config.ts`: `environment: 'node'`, `tests/**/*.test.ts`. 기대값은 가능한 한 데이터에서 계산한다. Phaser·DOM 이 필요한 씬 연결과 CSS 는 원문을 읽어 확인한다(vitest 는 `*.css` 를 `?raw` 로 불러도 빈 문자열을 주므로 CSS 원문은 `node:fs` 로 읽는다).
 
@@ -792,3 +848,4 @@ export class ResultOverlay {
 - 통합: `tests/integration.runFlow.test.ts`(강화 구매 → 출격 런, 귀환 뒤 루팅 무기 폐기).
 - 뷰 모델·씬(§7): `tests/scene.hubViewModel.test.ts`(허브 화면 상태, 상점, 화자, 귀환 정산, 상점 구매 입력 — 여러 저장 상태(단계 0..max·범위 밖 저장 단계 × 잔액 × 상점 규칙 사본)에서 그린 행의 조건 `shownPurchaseTerms` = `quotePurchase` 의 조건이라 그대로 누른 `buyFromShop` 은 matched 이고 알림은 `buyResultToast` 와 같음, `shownPurchaseToast` 의 changed 는 최신 조건과 상관없이 `UI_TEXT.toastBuyChanged`(warn)·matched 는 판단에 쓴 최신 값(부족분 = 최신 비용 − 최신 잔액), 그린 행에 그 강화가 없으면 `buyShownUpgrade`·`buyUpgrade` 를 부르지 않고 「지금은 강화할 수 없어요」), `tests/scene.hubKeys.test.ts`(키 배치, 키캡 묶음, 확정 키 가드, 조용한 구간, 구매 취소 뒤 조용한 구간 `buyInputQuiet` 경계, `data-depart-key` 와 선택한 캐릭터, 서랍을 여닫은 같은 시각의 `data-depart-key`, 대사 진행 키, HubScene 연결 — 서랍 알림 `onShopToggle`·출격 요청 때 서랍을 닫는 순서, 구매 연결(값 버튼 `onBuy`·`runKeyAction` 의 `'buy'` → `handleBuy` → `buyFromShop(this.session, this.shownUpgrades, upgradeId)` → 알림 → `refresh`, `refresh` 의 `view.update` 뒤 `shownUpgrades`, `create`·SHUTDOWN 에서 비움, `buyResultToast` 직접 사용 없음)·구매 가드 순서(idle 확인 → 시각 → 버리기 → `buyFromShop` → 취소 기록) 포함 —·출격 키캡 CSS 관계), `tests/systems.keyLabel.test.ts`(허용 키의 표시 라벨 — §5, 허브 키캡 불변식, 던전 키 표시. 허용 키 목록은 `validateGameData` 로 구한다), `tests/scene.hubArrival.test.ts`(입장 대사 문맥, '정리한 전투 방' 라벨, 저장 알림 — 읽기 실패 문구와 일반 저장 불가 문구 구별·페이지당 한 번, 다른 탭 변경), `tests/scene.hubShopTerms.test.ts`(강화 상점의 화면 조건 구매 §3 '상점' — `MemoryStorage` 를 감싼 대역으로 `getItem` 만 실패시킨 채 새 세션으로 찻집 입장 → 일반 방 2개 정리 후 패배 결과를 `finishRun` → 귀환 정산(임시 잔액 8·강화 0단계) → `readHubSnapshot`·`buildHubViewState` 로 상점 표시값을 얻고, 따로 `flush` 하지 않고 구매 입력 직전에 읽기를 복구하는 재현 — ① 원본 48·이슬차 2단계(표시 비용 8, 실제 16) ② 원본 48·수국 찻잔 1단계(비용 8 로 같아도 구매할 단계가 0→1 / 1→2 로 다름) ③ 원본 7·이슬차 2단계(실제 부족량 16 − 7 = 9): 구매 입력은 HubScene 과 같은 `buyFromShop` 이고, 첫 입력은 사지 않고 'changed' 알림·잔액·단계·원본 원문 그대로, 갱신된 화면의 새 입력 한 번에 ① 32·3단계 ② 40·2단계(①② 모두 저장 키 쓰기 1회) ③ 「날씨의 조각이 9개 부족해요」(저장 키 쓰기 없음). 대조군 — 구매 전에 따로 `flush` 하면 화면이 최신 원본으로 다시 그려진 뒤라 ① 의 원본에서도 입력 한 번에 32·3단계. 합격 기준·회귀(구매 입력은 모두 `buyFromShop`, 새로고침·다른 탭은 같은 저장소 위의 새 세션, `HubScene.handleExternalSaveChange` 는 `onExternalChange` 구독자로 흉내) — 정상 구매는 입력마다 `setItem` 1회(최대 단계까지), 최대 단계·잔액 부족은 기존 알림이고 쓰기 없음, 읽기 실패 지속은 메모리에서 한 번에 사고 쓰기 없음·새로고침하면 원본 그대로, 구매 전에 원본을 따라 다시 그린 화면((a) `flush` (b) `flush` 알림으로 다시 그림 (c) 복구 뒤 `selectCharacter`·`nextHubLine` 이 먼저 원본을 따름)은 한 번에 삼, (d) 원본이 처음부터 '저장 없음'인 5a' 와 (e) 원본을 정상으로 읽은 뒤의 읽기 실패에서 원본이 기준 원문 그대로인 5a 는 스냅샷이 그대로라 한 번에 사고 보류 진행(정산 포함)과 함께 `setItem` 1회·새로고침해도 다시 지급하지 않음, ①②③ 재현(구매 순간 원본을 따른 5b)에서 사지 않은 첫 입력은 저장 키·백업 키에 쓰지 않음(`discardCount` 는 구매 거래 안의 복구로 1 늘고, 낡은 행으로 다시 취소돼도 늘지 않음), 귀환 지급 1회(원본에 미정산 결과가 있는 ① 흐름에서도 구매 거래는 그 결과를 정산하거나 버리지 않고, 새로고침 뒤 입장에서 정확히 1회 정산), 다른 탭이 먼저 산 경우('storage' 이벤트 전), 자동 재시도 없음(낡은 행으로 다시 누르면 또 취소, 거래 안의 알림으로 다시 그려져도 저절로 사지 않음), 취소 뒤 조용한 구간(HubScene 가드 흉내 — 취소 뒤 `buyChangedQuietMs` 안의 더블클릭·연타는 줄과 상관없이 버리고, 마지막 입력에서 그 시간이 지난 새 입력 한 번에 ① 32·3단계, 직전 취소가 없으면 80ms 연타도 입력마다 판단), 부족분은 판단에 쓴 최신 값, 잔액만 바뀐 경우(잔액은 구매 조건이 아님 — 다른 탭이 지갑을 늘리면 버릴 진행이 없어 한 번에 사고 비용만 차감, 구매 순간 복구가 임시 진행을 버리면 조건이 같아도 첫 입력 취소: 표시 8·원본 48 → 새 입력에 40·1단계, 원본 3·임시 4 → 새 입력에 「5개 부족」, 메모리에서 산 물거울 닦기가 0단계로 돌아간 화면을 먼저 보이고 새 입력에 이슬차 구매), 구매 가능 여부가 뒤집히면 양방향 모두 첫 입력 취소, 내부 구매 `session.buyUpgrade` 의미 유지), `tests/scene.dungeonViewModel.test.ts`(키 안내, HUD, 토스트, 컷인·결과, 결과 확인 키), `tests/scene.dungeonRunEnd.test.ts`(`RunEndRecorder` 1회 기록, 결과 화면 저장 경고 `resultSaveWarning` — 순수 입력·정상 기록·읽기 실패·쓰기 실패·메모리 저장소·읽기가 돌아온 뒤 `flush`, 기록 직후 기준의 `captureResultSave`·`resultSaveWarningAtShow` — 순수 입력의 규칙 (1)~(4)와 모순 입력, 클리어·패배 흐름(1초 사이의 읽기 실패·`'storage'` 이벤트·`flush` 이어 쓰기·5b 버림·쓰기 실패·메모리 저장소), `DungeonScene` 연결 원문 검사 — 붙잡는 자리·`resultSaveWarningAtShow` 사용·`create`·`teardown` 에서 비움), `tests/scene.dungeonHudCss.test.ts`(보스 HP 바 위치, 포트레이트 축소·확대 렌더링, 결과 화면 위 저장 경고 층 — `.ss-toasts.is-raised` z-index > `.ss-result` > `.ss-toasts`, 올린 층의 자리 `--world-y` + 16px 가 기본 자리 + 64px 보다 위).
 - 렌더·에셋(§4~§6): `tests/render.renderMath.test.ts`(안전 영역, HP 바, 마스코트, 힌트 자리, 플래시 > 깜박임, 픽셀 배율), `tests/render.portraitFit.test.ts`(LD 포트레이트 정수 배율·꽉 채움·기기 픽셀 경계), `tests/assets.environmentPalette.test.ts`(데이터 색 → 환경 팔레트, PNG 교체 경로), `tests/assets.vfxNames.test.ts`(연출 이름 목록, 모르는 이름 경고).
+- 터치 입력과 화면(§5~7)은 `tests/systems.touchLayout.test.ts`·`systems.touchStick`·`systems.touchInput`·`systems.inputMerge`·`systems.inputManager`로 배치·스틱·포인터·병합을, `systems.inputMode`·`systems.pauseState`·`systems.screenLayer`·`ui.hubTouchCss`로 표시 전환·정지·안전 영역·찻집 CSS를 확인한다. `scene.dungeonTouch`와 `ui.dungeonTouchHud`는 던전 조작부 연결과 안내 전환을, `scene.hubTouch`는 찻집 탭 가드를, `ui.pauseTimers`는 UI가 멈춘 시간을 제외하는지 검사한다. PC 회귀와 스마트폰 실기기 검사는 [플레이 테스트 체크리스트](PLAYTEST_CHECKLIST.md) 22·23구역에 별도로 기록한다.

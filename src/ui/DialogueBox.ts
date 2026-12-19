@@ -10,9 +10,10 @@
  *   (씬 입력은 window bubble 단계 리스너이므로 대화 키가 게임 조작으로 새지 않는다).
  *   keyup 은 막지 않는다 — 대화 시작 전에 누르고 있던 이동 키가 "눌린 채"로 남지 않게.
  */
+import { UiClock } from './UiClock';
 import type { DialogueLine } from '../types/gameData';
 import type { DialoguePlayOptions, SpeakerInfo } from './uiTypes';
-import { button, cancelFrame, h, keyCap, nextFrame, setStyle } from './dom';
+import { button, h, keyCap, setStyle } from './dom';
 import { UI_TEXT, formatText } from './strings';
 
 export type DialogueResult = 'completed' | 'skipped';
@@ -51,7 +52,7 @@ interface Session {
   revealed: number;
   startTime: number;
   typing: boolean;
-  frame: number;
+  cancelFrame: (() => void) | null;
 }
 
 export class DialogueBox {
@@ -66,6 +67,7 @@ export class DialogueBox {
   private readonly skipCodes: ReadonlySet<string>;
   private readonly charIntervalMs: number;
   private session: Session | null = null;
+  private readonly clock = new UiClock();
   private destroyed = false;
 
   private readonly onKeyDown = (event: KeyboardEvent): void => {
@@ -82,7 +84,7 @@ export class DialogueBox {
     const isSkip = this.skipCodes.has(event.code);
     event.stopImmediatePropagation();
     if (isAdvance || isSkip) event.preventDefault();
-    if (event.repeat) return;
+    if (event.repeat || this.clock.paused) return;
     if (isSkip) {
       if (s.opts.skippable) this.finish('skipped');
       return;
@@ -99,7 +101,7 @@ export class DialogueBox {
   private readonly tick = (now: number): void => {
     const s = this.session;
     if (!s) return;
-    s.frame = 0;
+    s.cancelFrame = null;
     if (!s.typing) return;
     const elapsed = now - s.startTime;
     let count = s.revealed;
@@ -112,7 +114,7 @@ export class DialogueBox {
       this.endTyping(s);
       return;
     }
-    s.frame = nextFrame(this.tick);
+    s.cancelFrame = this.clock.frame(this.tick);
   };
 
   constructor(
@@ -164,7 +166,7 @@ export class DialogueBox {
         revealed: 0,
         startTime: 0,
         typing: false,
-        frame: 0,
+        cancelFrame: null,
       };
       this.session = session;
       this.skipBtn.hidden = !opts.skippable;
@@ -182,7 +184,7 @@ export class DialogueBox {
   /** 타자 중이면 전체 표시, 아니면 다음 줄(마지막이면 완료) */
   advance(): void {
     const s = this.session;
-    if (!s || s.index < 0) return;
+    if (!s || s.index < 0 || this.clock.paused) return;
     if (s.typing) {
       this.endTyping(s);
       return;
@@ -197,12 +199,17 @@ export class DialogueBox {
   /** 건너뛰기 (skippable 일 때만) */
   skip(): void {
     const s = this.session;
-    if (s && s.opts.skippable) this.finish('skipped');
+    if (!this.clock.paused && s && s.opts.skippable) this.finish('skipped');
   }
 
   /** skippable 여부와 무관하게 즉시 종료 ('skipped') — 화면 전환 등 강제 정리용 */
   cancel(): void {
     this.finish('skipped');
+  }
+
+  /** 타자 효과와 진행·건너뛰기 입력을 멈춘다. 강제 종료는 정지 중에도 가능하다. */
+  setPaused(paused: boolean): void {
+    if (!this.destroyed) this.clock.setPaused(paused, this.root);
   }
 
   destroy(): void {
@@ -227,18 +234,18 @@ export class DialogueBox {
     this.nameEl.hidden = speaker.name === '';
     setStyle(this.root, '--speaker', speaker.color);
 
-    if (s.frame) cancelFrame(s.frame);
-    s.frame = 0;
+    s.cancelFrame?.();
+    s.cancelFrame = null;
     s.chars = Array.from(line.text);
     s.revealTimes = this.computeRevealTimes(s.chars);
     s.revealed = s.chars.length > 0 ? 1 : 0;
-    s.startTime = performance.now();
+    s.startTime = this.clock.now();
     s.typing = s.revealed < s.chars.length;
     this.renderText(s);
     this.counterEl.textContent = formatText(UI_TEXT.dialogueCounter, { index: index + 1, count: s.lines.length });
     this.root.classList.toggle('is-typing', s.typing);
     this.root.classList.toggle('is-last', index === s.lines.length - 1);
-    if (s.typing) s.frame = nextFrame(this.tick);
+    if (s.typing) s.cancelFrame = this.clock.frame(this.tick);
 
     const onLine = s.opts.onLine;
     if (onLine) {
@@ -272,8 +279,8 @@ export class DialogueBox {
   }
 
   private endTyping(s: Session): void {
-    if (s.frame) cancelFrame(s.frame);
-    s.frame = 0;
+    s.cancelFrame?.();
+    s.cancelFrame = null;
     s.typing = false;
     s.revealed = s.chars.length;
     this.renderText(s);
@@ -284,7 +291,7 @@ export class DialogueBox {
     const s = this.session;
     if (!s) return;
     this.session = null;
-    if (s.frame) cancelFrame(s.frame);
+    s.cancelFrame?.();
     window.removeEventListener('keydown', this.onKeyDown, true);
     this.root.classList.remove('is-active', 'is-typing', 'is-last');
     this.shownEl.textContent = '';

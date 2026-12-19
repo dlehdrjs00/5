@@ -1,0 +1,106 @@
+/*
+ * 던전 터치 HUD. 상단 바·월드 뷰포트·좌우 폭은 그대로 두고 각 패널의 내용을 위로 모은다.
+ * 패널 높이는 내용만큼만 써 하단의 양손 패드를 피한다.
+ * 화면 좌표의 안내와 가상 버튼은 touchControls.css 에서 따로 배치한다.
+ */
+.ss-hud.is-touch .ss-hud__bottom,
+.ss-hud.is-touch .ss-skill__key {
+  display: none;
+}
+
+.ss-hud.is-touch .ss-hud__left,
+.ss-hud.is-touch .ss-hud__right {
+  height: auto;
+  gap: 6px;
+  padding: 8px;
+}
+
+.ss-hud.is-touch .ss-hud__bars {
+  gap: 8px;
+  padding: 0 2px;
+}
+
+.ss-hud.is-touch .ss-bar__head {
+  font-size: 16px;
+}
+
+.ss-hud.is-touch .ss-hud__section-title {
+  margin-bottom: 2px;
+}
+
+.ss-hud.is-touch .ss-weapon {
+  padding: 3px 6px;
+  row-gap: 2px;
+  margin-bottom: 4px;
+}
+
+/* 원형 쿨타임 옆에 상태를 놓고 긴 스킬명에는 한 행을 전부 쓴다. */
+.ss-hud.is-touch .ss-skill {
+  display: grid;
+  grid-template-columns: 60px 1fr;
+  grid-template-areas:
+    'ring title'
+    'ring state'
+    'name name';
+  gap: 4px 6px;
+  justify-items: center;
+  padding: 8px 6px 4px;
+}
+
+.ss-hud.is-touch .ss-skill__head {
+  grid-area: title;
+  align-self: end;
+  justify-content: center;
+}
+
+.ss-hud.is-touch .ss-skill__status {
+  grid-area: state;
+  align-self: start;
+}
+
+.ss-hud.is-touch .ss-skill__ring {
+  grid-area: ring;
+  width: 56px;
+  height: 56px;
+}
+
+.ss-hud.is-touch .ss-skill__name {
+  grid-area: name;
+}
+
+/* 가로 화면이 낮으면 초상화·여백을 줄이고 등급과 이름을 아이콘 옆에 모은다.
+   폭 616px(안전 틀 600 + 최소 여백 8×2)부터는 더 큰 패드가 들어올 수 있다. */
+@media (max-height: 315px), (min-width: 616px) and (max-height: 335px) {
+  .ss-hud.is-touch .ss-hud__portrait {
+    height: 64px;
+  }
+
+  .ss-hud.is-touch .ss-hud__portrait .ss-portrait {
+    transform: scale(0.5);
+    transform-origin: top center;
+  }
+
+  .ss-hud.is-touch .ss-hud__left,
+  .ss-hud.is-touch .ss-hud__right {
+    padding: 4px;
+    gap: 2px;
+  }
+
+  .ss-hud.is-touch .ss-hud__right {
+    line-height: 14px;
+  }
+
+  .ss-hud.is-touch .ss-weapon {
+    grid-template-areas:
+      'icon tag'
+      'icon name'
+      'meta meta';
+    row-gap: 0;
+    margin-bottom: 2px;
+    padding: 3px 4px;
+  }
+
+  .ss-hud.is-touch .ss-skill {
+    padding-bottom: 2px;
+  }
+}

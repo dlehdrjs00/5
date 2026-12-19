@@ -8,10 +8,12 @@
  *   월드 영역을 덮지 않아 위쪽 벽 근처의 탄·보스·플레이어가 가려지지 않는다. 보스가 있는 동안(.has-boss)은
  *   진행 핍 사이 간격을 줄여 바 자리를 만든다.
  * - 하단 바 (y world.y+world.h ~ height): 안내 문구(prompt), 키 안내.
+ * - 터치 모드는 양쪽 정보를 조작부 위에 모은다. 하단 안내는 화면 좌표의 TouchControlsView 에서만 표시한다.
  *
  * update() 는 매 프레임 호출되므로 Memo 로 이전 값을 기억해 바뀐 DOM 만 갱신한다.
  * HUD 패널은 클릭을 가로채지 않는다(pointer-events: none) — 화면 어디를 눌러도 캔버스의 마우스 공격으로 통과.
  */
+import './hudTouch.css';
 import type { HudBossInfo, HudRoomPip, HudState, HudWeaponSlot } from './uiTypes';
 import { PortraitFrame } from './PortraitFrame';
 import {
@@ -452,6 +454,11 @@ export class HudView {
     this.keyHints = memoText(hintsEl);
 
     parent.appendChild(this.root);
+  }
+
+  /** 키 라벨과 DOM 은 유지해 두고 표시 모드만 전환한다. */
+  setTouchMode(touch: boolean): void {
+    if (!this.destroyed) this.root.classList.toggle('is-touch', touch);
   }
 
   update(state: HudState): void {

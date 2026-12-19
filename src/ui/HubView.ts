@@ -173,6 +173,8 @@ class CharacterColumn {
       side,
       width: HUB_PORTRAIT_WIDTH,
     });
+    // 허브 화면의 click 캡처에서 탭 가드를 적용할 세 가지 확정 동작만 표시한다.
+    this.portrait.el.dataset.hubConfirm = 'talk';
     this.portrait.setHint(UI_TEXT.talkHint);
     this.portrait.onClick(() => {
       if (!this.busy) callbacks.onTalk(this.id);
@@ -311,6 +313,7 @@ class UpgradeRowView {
     const descEl = h('div', { className: 'ss-hub__upgrade-desc' });
     const effectEl = h('div', { className: 'ss-hub__upgrade-effect' });
     this.buyBtn = button('', () => onBuy(this.id), { className: 'ss-hub__buy' });
+    this.buyBtn.dataset.hubConfirm = 'buy';
 
     this.el = h('div', { className: 'ss-hub__upgrade', dataset: { upgrade: row.id } }, [
       h('div', { className: 'ss-hub__upgrade-main' }, [
@@ -462,6 +465,7 @@ export class HubView {
       () => this.callbacks.onDepart(),
       { className: 'ss-btn--primary ss-hub__depart-btn' },
     );
+    this.departBtn.dataset.hubConfirm = 'depart';
     this.toggleAmountEl = h('b', { className: 'ss-hub__shop-toggle-amount' });
     const badgeEl = h('span', { className: 'ss-hub__shop-badge' });
     this.shopToggle = button(
