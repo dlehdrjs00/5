@@ -1,5 +1,5 @@
 /**
- * 스킬 컷인 — 월드 영역을 가로지르는 띠 + 포트레이트 + 캐릭터명 + 스킬명(스킬 색).
+ * 궁극기 컷인 — 월드 영역을 가로지르는 띠 + 포트레이트 + 캐릭터명·한마디 + 궁극기명.
  *
  * - durationMs(meta.rules.run.skillCutInMs) 안에 등장 20% / 유지 60% / 퇴장 20%.
  * - cutInPausesGame: false → 클릭을 가로채지 않고(pointer-events: none) 게임 진행을 막지 않는다.
@@ -13,7 +13,7 @@ import { UI_TEXT } from './strings';
 /** 애니메이션 종료 후 요소를 치우기까지의 여유(ms) */
 const CLEANUP_SLACK_MS = 40;
 
-export class SkillCutIn {
+export class UltimateCutIn {
   private readonly root: HTMLElement;
   private current: { el: HTMLElement; cancelTimer: () => void } | null = null;
   private readonly clock = new UiClock();
@@ -52,8 +52,9 @@ export class SkillCutIn {
             h('div', { className: 'ss-cutin__who' }, [
               h('span', { className: 'ss-cutin__tag', text: UI_TEXT.cutInTag }),
               h('span', { className: 'ss-cutin__name', text: info.characterName }),
+              h('span', { className: 'ss-cutin__line', text: info.line }),
             ]),
-            h('div', { className: 'ss-cutin__skill', text: info.skillName }),
+            h('div', { className: 'ss-cutin__skill', text: info.ultimateName }),
           ]),
         ]),
       ],

@@ -19,7 +19,7 @@ const next = (): number => {
 };
 
 function pressedOf(s: TouchSample): string {
-  return [s.attackPressed ? 'A' : '', s.skillPressed ? 'S' : '', s.dodgePressed ? 'D' : '', s.interactPressed ? 'I' : ''].join('');
+  return [s.attackPressed ? 'A' : '', s.skillPressed ? 'S' : '', s.dodgePressed ? 'D' : '', s.ultimatePressed ? 'U' : '', s.interactPressed ? 'I' : ''].join('');
 }
 
 function heldOf(s: TouchSample): string {
@@ -62,6 +62,18 @@ describe('짧은 탭과 홀드', () => {
       expect(b.skillHeld).toBe(true);
     }
     expect(t.isHeld('interact')).toBe(true);
+  });
+
+  it('궁극기를 누른 두 손가락 중 한 포인터가 취소되어도 다른 탭은 한 번 전달한다', () => {
+    const t = new TouchInputState();
+    t.down(1, 0, 0, 'ultimate', next());
+    t.down(2, 0, 0, 'ultimate', next());
+    t.cancel(1);
+    expect(pressedOf(t.sample())).toBe('U');
+    expect(t.isHeld('ultimate')).toBe(true);
+    expect(pressedOf(t.sample())).toBe('');
+    t.up(2);
+    expect(t.isHeld('ultimate')).toBe(false);
   });
 
   it('같은 버튼을 두 손가락이 누르면 누름 두 번(손가락마다 독립), 홀드는 하나라도 남아 있는 동안', () => {
@@ -121,6 +133,7 @@ describe('역할 고정', () => {
       skillHeld: false,
       skillPressed: false,
       dodgePressed: false,
+      ultimatePressed: false,
       interactPressed: false,
     });
     expect(t.has(9)).toBe(true);

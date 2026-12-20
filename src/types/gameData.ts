@@ -102,6 +102,7 @@ export interface Rules {
   defaultKeys: DefaultKeys;
   moveNormalized: boolean;
   dodge: DodgeRules;
+  ultimate: UltimateRules;
   aim: AimRules;
   attacks: AttackRules;
   damage: DamageRules;
@@ -114,6 +115,7 @@ export interface DefaultKeys {
   attack: string;
   skill: string;
   dodge: string;
+  ultimate: string;
   interact: string;
 }
 
@@ -123,6 +125,15 @@ export interface DodgeRules {
   invulnerableMs: number;
   /** 회피를 시작한 시점부터 센다. */
   cooldownMs: number;
+}
+
+/** 충전량 단위는 %p. 공격 간격에 비례한 평타 충전은 공격 1회에 한 번만 지급한다. */
+export interface UltimateRules {
+  invulnerableMs: number;
+  basicPerSecond: number;
+  skillPerHit: number;
+  skillCastCap: number;
+  killBonus: number;
 }
 
 export type AimPriorityKey = 'edgeDistance' | 'spawnIndex';
@@ -220,6 +231,7 @@ export interface RunRules {
   clearRoomCancels: ClearCancelKey[];
   skillPriorityOverBasic: boolean;
   skillCooldownOrigin: 'cast';
+  /** 데이터 키를 유지한다. 2.1-B부터는 궁극기 전용 컷인에 사용한다. */
   skillCutInMs: number;
   cutInPausesGame: boolean;
 }
@@ -319,6 +331,7 @@ export interface CharacterDef {
   stats: CharacterStats;
   startingWeaponId: string;
   skill: SkillDef;
+  ultimate: UltimateDef;
   mascot: MascotDef;
   hubLines: string[];
 }
@@ -385,6 +398,26 @@ export interface TargetPulseSkillDef extends SkillBase {
 }
 
 export type SkillDef = SlashSkillDef | TargetPulseSkillDef;
+
+export type UltimateType = 'bloom' | 'downpour';
+
+export interface UltimateDef {
+  id: string;
+  name: string;
+  description: string;
+  type: UltimateType;
+  /** 파동 1회당 피해량 */
+  damage: number;
+  radiusPx: number;
+  /** 폭우는 가장 가까운 적을 찾는 반경. 개화는 시전자 중심이므로 0. */
+  range: number;
+  duration: number;
+  pulseTimesMs: number[];
+  vfxColor: HexColor;
+  /** 이동 속도 감소율(%)과 영역 이탈 후 지속 시간. 개화는 모두 0. */
+  slowPercent: number;
+  slowLingerMs: number;
+}
 
 export interface MascotDef {
   id: string;

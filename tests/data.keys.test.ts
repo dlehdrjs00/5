@@ -22,12 +22,14 @@ const KEYS_PATH = 'meta.rules.defaultKeys';
 const rules: Rules = new DataManager(raw).rules;
 
 /** defaultKeys 의 칸: move = [위, 왼쪽, 아래, 오른쪽] */
-type KeySlot = 'move[0]' | 'move[1]' | 'move[2]' | 'move[3]' | 'attack' | 'skill' | 'dodge' | 'interact';
-const KEY_SLOTS: readonly KeySlot[] = ['move[0]', 'move[1]', 'move[2]', 'move[3]', 'attack', 'skill', 'dodge', 'interact'];
+const KEY_SLOTS = ['move[0]', 'move[1]', 'move[2]', 'move[3]', 'attack', 'skill', 'dodge', 'ultimate', 'interact'] as const;
+type KeySlot = (typeof KEY_SLOTS)[number];
 
 function withKey(keys: DefaultKeys, slot: KeySlot, code: string): DefaultKeys {
   const move: DefaultKeys['move'] = [...keys.move];
   const next: DefaultKeys = { ...keys, move };
+  // 허브의 Q 가림만 분리해 검사할 때 던전 궁극기 기본 키와의 중복을 피한다.
+  if (slot !== 'ultimate' && code === keys.ultimate) next.ultimate = 'KeyU';
   switch (slot) {
     case 'move[0]':
       move[0] = code;
@@ -47,7 +49,7 @@ function withKey(keys: DefaultKeys, slot: KeySlot, code: string): DefaultKeys {
   return next;
 }
 
-/** defaultKeys 한 칸만 바꾼 데이터 */
+/** 지정 슬롯을 바꾼 데이터 */
 function dataWithKey(slot: KeySlot, code: string): RawData {
   const data = structuredClone(raw);
   const keys = withKey(rules.defaultKeys, slot, code);
@@ -56,7 +58,7 @@ function dataWithKey(slot: KeySlot, code: string): RawData {
 }
 
 function keyOf(keys: DefaultKeys, slot: KeySlot): string {
-  return [...keys.move, keys.attack, keys.skill, keys.dodge, keys.interact][KEY_SLOTS.indexOf(slot)];
+  return [...keys.move, keys.attack, keys.skill, keys.dodge, keys.ultimate, keys.interact][KEY_SLOTS.indexOf(slot)];
 }
 
 function problemsAt(problems: readonly string[], path: string): string[] {
@@ -147,7 +149,7 @@ describe('defaultKeys — 허브 보조 키 가림 (hubKeys.findHubKeyGaps)', ()
     expect(problemsAt(problems, `${KEYS_PATH}.${slot}`)[0]).toContain(`이 키는 ${becomes} 키가 되어 상점 열기 키가 하나도 남지 않습니다`);
   });
 
-  it.each(['move[0]', 'move[2]', 'skill', 'dodge'] as const)('%s = Q 는 통과한다 (닫힌 서랍 배치에 쓰이지 않거나, 열린 서랍에서는 Esc 가 닫기로 남는다)', (slot) => {
+  it.each(['move[0]', 'move[2]', 'skill', 'dodge', 'ultimate'] as const)('%s = Q 는 통과한다 (닫힌 서랍 배치에 쓰이지 않거나, 열린 서랍에서는 Esc 가 닫기로 남는다)', (slot) => {
     expect(validateGameData(dataWithKey(slot, SHOP_OPEN_KEY))).toEqual([]);
   });
 

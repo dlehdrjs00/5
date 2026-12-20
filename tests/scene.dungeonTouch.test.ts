@@ -14,6 +14,7 @@ import type { TouchControlsState } from '../src/ui/TouchControlsView';
 import type { HudState } from '../src/ui/uiTypes';
 import { HitFeel } from '../src/render/HitFeel';
 import * as portraits from '../src/ui/portraitExpressions';
+import { enterRoomForTest, simState, spawnEnemyForTest } from '../src/sim/testSupport';
 import { EMPTY_INPUT, type SimEvent } from '../src/sim/simTypes';
 
 vi.mock('phaser', () => ({
@@ -24,7 +25,7 @@ vi.mock('../src/systems/TextureBridge', () => ({ getPortraitDataUrl: () => null,
 const mocks = vi.hoisted(() => ({
   hud: vi.fn<(state: HudState) => void>(), hudMode: vi.fn(), renderMode: vi.fn(), render: vi.fn(),
   touch: vi.fn<(state: TouchControlsState) => void>(), hide: vi.fn(), unmount: vi.fn(),
-  pauseToast: vi.fn(), pauseResult: vi.fn(), pauseCutIn: vi.fn(),
+  pauseToast: vi.fn(), pauseResult: vi.fn(), pauseCutIn: vi.fn(), pauseHud: vi.fn(), play: vi.fn(),
 }));
 vi.mock('../src/render/DungeonRenderer', () => ({
   DungeonRenderer: class {
@@ -42,7 +43,7 @@ vi.mock('../src/render/DungeonRenderer', () => ({
   },
 }));
 vi.mock('../src/ui/HudView', () => ({
-  HudView: class { setTouchMode = mocks.hudMode; update = mocks.hud; destroy() {} },
+  HudView: class { setPaused = mocks.pauseHud; setTouchMode = mocks.hudMode; update = mocks.hud; destroy() {} },
 }));
 vi.mock('../src/ui/TouchControlsView', async (original) => ({
   ...await original<typeof import('../src/ui/TouchControlsView')>(),
@@ -52,7 +53,7 @@ vi.mock('../src/ui/Toasts', () => ({
   Toasts: class { setPaused = mocks.pauseToast; show() {} setAvoidRect() {} destroy() {} },
 }));
 vi.mock('../src/ui/CutIn', () => ({
-  SkillCutIn: class { setPaused = mocks.pauseCutIn; play() {} destroy() {} },
+  UltimateCutIn: class { setPaused = mocks.pauseCutIn; play = mocks.play; stop() {} destroy() {} },
 }));
 vi.mock('../src/ui/ResultOverlay', () => ({
   ResultOverlay: class { setPaused = mocks.pauseResult; destroy() {} },
@@ -122,7 +123,7 @@ function setup(display: InputKind = 'touch', foundation = true, character = 'soh
     key: (code: string, repeat = false) => win.dispatchEvent(Object.assign(new Event('keydown'), { code, repeat })),
     setDisplay: (kind: InputKind) => modeListeners.forEach(cb => cb(kind)),
     resize: (width: number) => { layer.layout = layoutFor(width); changes.forEach(cb => cb(layer.layout)); },
-    press: (id: number, button: 'attack' | 'skill' | 'dodge' | 'interact') => {
+    press: (id: number, button: 'attack' | 'skill' | 'dodge' | 'ultimate' | 'interact') => {
       const { cx, cy } = layer.layout[button];
       pointer('pointerdown', id, cx, cy);
     },
@@ -190,6 +191,68 @@ describe('던전 터치 연결과 씬 수명', () => {
     expect(r.steps.mock.calls.at(-1)![0].dodgePressed).toBe(false);
   });
 
+  it.each(['soha', 'yeonha'])('%s 일반 스킬은 실제 시전해도 컷인을 띄우지 않는다', character => {
+    const r = setup('touch', true, character);
+    enterRoomForTest(r.sim, 1);
+    spawnEnemyForTest(r.sim, 'rain_haechi', r.sim.player.x + 36, r.sim.player.y, { frozen: true });
+    r.press(1, 'skill');
+    r.tick();
+    expect(r.steps.mock.results[0].value).toContainEqual(expect.objectContaining({ type: 'skillCast' }));
+    expect(mocks.play).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['soha', '여우불 개화', 'wink'],
+    ['yeonha', '여우비 수채화 폭우', 'smile'],
+  ])('%s 이동·공격과 동시인 네 번째 터치가 궁극기만 발동하고 HUD는 피격 표정을 띄우지 않는다', (character, name, portrait) => {
+    vi.spyOn(portraits, 'expressionUrl').mockImplementation((_id, key) => key ?? null);
+    const r = setup('touch', true, character);
+    enterRoomForTest(r.sim, 1);
+    const p = simState(r.sim).player;
+    p.invulnEndTick = 0;
+    p.ultimateGauge = 100;
+    r.tick(0);
+    expect(latest().cooldowns.ultimateGauge).toBe(100);
+    r.move();
+    r.press(2, 'attack');
+    r.press(3, 'skill');
+    r.press(4, 'ultimate');
+    r.tick();
+    expect(latest().held).toMatchObject({ attack: true, skill: true, ultimate: true });
+    expect(r.steps.mock.calls[0][0]).toMatchObject({ moveX: 1, attackHeld: true, skillPressed: true, ultimatePressed: true });
+    expect(p.skill).toBeNull();
+    expect(p.swing).toBeNull();
+    expect(p.ultimate).not.toBeNull();
+    expect(p.invulnEndTick).toBe(r.sim.tick + 29);
+    expect(latest().cooldowns.ultimateGauge).toBe(0);
+    expect(mocks.hud.mock.calls.at(-1)![0]).toMatchObject({ invulnerable: true, portraitUrl: 'default', ultimateGauge: 0 });
+    expect(mocks.play).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      ultimateName: name, portraitUrl: portrait, durationMs: 300,
+    }));
+    r.tick();
+    expect(r.steps.mock.calls.at(-1)![0].ultimatePressed).toBe(false);
+    expect(mocks.play).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['KeyQ', 'KeyU'])('키 %s는 부족할 때 조용히 무시하고, 완충이면 한 번만 컷인을 띄운다', code => {
+    const r = setup('keys');
+    enterRoomForTest(r.sim, 1);
+    const p = simState(r.sim).player;
+    p.ultimateGauge = 99.99;
+    r.key(code);
+    r.tick();
+    expect(mocks.play).not.toHaveBeenCalled();
+    expect(mocks.hud.mock.calls.at(-1)![0].ultimateGauge).toBe(99.99);
+    p.ultimateGauge = 100;
+    r.tick();
+    expect(mocks.play).not.toHaveBeenCalled();
+    window.dispatchEvent(Object.assign(new Event('keyup'), { code }));
+    r.key(code);
+    r.tick();
+    expect(mocks.play).toHaveBeenCalledTimes(1);
+    expect(mocks.hud.mock.calls.at(-1)![0].ultimateGauge).toBe(0);
+  });
+
   it('막타 틱에서는 추가 스텝을 멈추고 44ms 안에 누른 스킬은 다음 스텝에 한 번만 전달한다', () => {
     const r = setup();
     const [x, y] = r.sim.room.plan.exit!.doorPx;
@@ -244,6 +307,7 @@ describe('던전 터치 연결과 씬 수명', () => {
     const r = setup();
     r.move();
     r.press(2, 'attack');
+    r.press(3, 'ultimate');
     r.key('KeyW');
     r.resize(568);
     expect(r.captures.size).toBe(0);
@@ -272,13 +336,14 @@ describe('던전 터치 연결과 씬 수명', () => {
     r.tick(16);
     r.move();
     r.press(2, 'skill');
+    r.press(3, 'ultimate');
     r.scene.events.emit('pause');
     expect(r.captures.size).toBe(0);
     r.tick(30000);
     r.key('KeyW');
     r.press(3, 'attack');
     r.scene.events.emit('resume');
-    for (const fn of [mocks.pauseToast, mocks.pauseCutIn, mocks.pauseResult]) {
+    for (const fn of [mocks.pauseToast, mocks.pauseCutIn, mocks.pauseResult, mocks.pauseHud]) {
       expect(fn.mock.calls).toEqual([[true], [false]]);
     }
     r.key('KeyW', true);

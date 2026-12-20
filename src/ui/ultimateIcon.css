@@ -1,0 +1,85 @@
+/* 부채꼴 채움은 실제 게이지가 바뀔 때만 갱신한다. 대기 중에는 얇은 고리만 밝아진다. */
+.ss-ultimate {
+  --ultimate-fill: 0%;
+  --ultimate-ink: #ffbf54;
+  --ultimate-light: #fff2bc;
+  --ultimate-core: #b74b17;
+  position: relative;
+  isolation: isolate;
+  display: grid;
+  place-items: center;
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: conic-gradient(var(--ultimate-ink) var(--ultimate-fill), var(--ss-border-dim) 0);
+  box-shadow: 0 0 0 2px var(--ss-dark-ink);
+}
+
+.ss-ultimate[data-theme='yeonha'] {
+  --ultimate-ink: #4de6ff;
+  --ultimate-light: #c9faff;
+  --ultimate-core: #116790;
+}
+
+.ss-ultimate::before,
+.ss-ultimate__ring {
+  content: '';
+  position: absolute;
+  inset: 3px;
+  border-radius: inherit;
+}
+
+.ss-ultimate::before {
+  background: radial-gradient(circle at 50% 35%, #293750, #080f22);
+}
+
+.ss-ultimate__art {
+  position: relative;
+  width: 36px;
+  height: 36px;
+  image-rendering: pixelated;
+  background-size: 100% 100%;
+  opacity: 0.36;
+  /* 서로 반대 방향으로 피어나는 여우불 꽃잎 */
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' shape-rendering='crispEdges'%3E%3Cpath fill='%23ff8535' d='M6 0h1v2h1v3H7v2H5V6H4V3h1V2h1zM0 4h2v1h1v1h1v2h1v1H2V8H1V7H0zM12 4h-2v1H9v1H8v2H7v1h3V8h1V7h1zM5 9h2v1h3v1H7v1H5v-1H2v-1h3z'/%3E%3Cpath fill='%23ffdf79' d='M5 5h2v1h1v1h1v1H8v1H7v1H5V9H4V8H3V7h1V6h1zM2 2h1v1H2zM9 3h1v1H9z'/%3E%3Cpath fill='%23fff4c0' d='M5 7h2v2H5z'/%3E%3C/svg%3E");
+}
+
+.ss-ultimate[data-theme='yeonha'] .ss-ultimate__art {
+  /* 비와 두 겹 파문 */
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' shape-rendering='crispEdges'%3E%3Cpath fill='%2345c0ff' d='M6 0h1v2h1v2h1v3H8v1H7v1H5V8H4V7H3V4h1V3h1V2h1zM1 5h1v3H0V6h1zM10 4h1v2h1v1h-2z'/%3E%3Cpath fill='%238dfbff' d='M1 9h2v1H1zM3 10h6v1H3zM9 9h2v1H9zM5 6h1V5h1V4h1v3H7v1H5zM2 1h1v2H2zM9 0h1v2H9z'/%3E%3C/svg%3E");
+}
+
+.ss-ultimate__percent {
+  position: absolute;
+  color: var(--ss-ink);
+  font: 700 16px/1.15 var(--ss-font);
+  text-shadow: 1px 1px #040714, -1px 1px #040714, 1px -1px #040714, -1px -1px #040714, 0 2px 3px #040714;
+}
+
+.ss-ultimate[data-state='ready']::before {
+  background: radial-gradient(circle at 50% 35%, var(--ultimate-core), #080f22 90%);
+}
+
+.ss-ultimate[data-state='ready'] .ss-ultimate__art {
+  opacity: 1;
+}
+
+.ss-ultimate[data-state='ready'] .ss-ultimate__percent {
+  color: var(--ultimate-light);
+}
+
+.ss-ultimate[data-state='ready'] .ss-ultimate__ring {
+  inset: 0;
+  box-shadow: inset 0 0 0 2px var(--ultimate-light), inset 0 0 9px var(--ultimate-ink);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .ss-ultimate[data-state='ready'] .ss-ultimate__ring {
+    animation: ss-ultimate-breathe 950ms ease-in-out infinite alternate;
+  }
+}
+
+@keyframes ss-ultimate-breathe {
+  from { opacity: 0.3; }
+  to { opacity: 1; }
+}

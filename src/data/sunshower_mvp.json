@@ -62,6 +62,7 @@
         "attack": "KeyJ",
         "skill": "KeyK",
         "dodge": "KeyL",
+        "ultimate": "KeyQ",
         "interact": "KeyE"
       },
       "moveNormalized": true,
@@ -70,6 +71,13 @@
         "durationMs": 180,
         "invulnerableMs": 160,
         "cooldownMs": 1800
+      },
+      "ultimate": {
+        "invulnerableMs": 500,
+        "basicPerSecond": 6,
+        "skillPerHit": 5,
+        "skillCastCap": 12,
+        "killBonus": 10
       },
       "aim": {
         "metric": "edgeDistance",
@@ -295,6 +303,24 @@
         "clearVfx": "cherryPetalBurst",
         "description": "제자리에서 여우불을 두른 우산으로 전방을 넓게 벤다. 부채꼴 안의 적을 한 번씩 맞히고 적탄을 벚꽃잎으로 흩어 버린다."
       },
+      "ultimate": {
+        "id": "foxfire_bloom",
+        "name": "여우불 개화",
+        "description": "소하 주위로 여우불이 세 번 피어난다. 꽃잎이 터질 때마다 주변의 적을 타격하고 적탄을 지운다.",
+        "type": "bloom",
+        "damage": 24,
+        "radiusPx": 160,
+        "range": 0,
+        "duration": 500,
+        "pulseTimesMs": [
+          0,
+          233,
+          466
+        ],
+        "vfxColor": "#FFAD45",
+        "slowPercent": 0,
+        "slowLingerMs": 0
+      },
       "mascot": {
         "id": "boseul",
         "name": "보슬",
@@ -374,6 +400,27 @@
         "hitShape": "targetCenteredCircle",
         "vfx": "hydrangeaRipple",
         "description": "매 타격마다 가장 가까운 적을 다시 찾는다. 그 발밑에 물빛 파문이 퍼지고 수국이 피어나 주변을 함께 타격한다."
+      },
+      "ultimate": {
+        "id": "sunshower_downpour",
+        "name": "여우비 수채화 폭우",
+        "description": "가장 가까운 적의 발밑에 폭우를 그린다. 사거리 안에 적이 없으면 연하를 중심으로 내린다. 여섯 번의 빗줄기가 적을 타격해 이동을 늦춘다.",
+        "type": "downpour",
+        "damage": 12,
+        "radiusPx": 128,
+        "range": 260,
+        "duration": 2200,
+        "pulseTimesMs": [
+          0,
+          400,
+          800,
+          1200,
+          1600,
+          2000
+        ],
+        "vfxColor": "#36CFE8",
+        "slowPercent": 35,
+        "slowLingerMs": 600
       },
       "mascot": {
         "id": "goldfish",

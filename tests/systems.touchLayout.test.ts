@@ -109,7 +109,7 @@ describe('기본 배치 규칙', () => {
     expect(l.dodge.cy).toBe(l.interact.cy);
   });
 
-  it('공격 중심의 부채꼴에서 회피·궁극기 자리·스킬을 45도 간격으로 배치한다', () => {
+  it('공격 중심의 부채꼴에서 회피·궁극기·스킬을 45도 간격으로 배치한다', () => {
     for (const [w, h] of VIEWPORTS) {
       const { attack, dodge, ultimate, skill, compact } = computeTouchLayout(metrics(w, h));
       const radius = compact ? 82 : 90;
@@ -120,7 +120,7 @@ describe('기본 배치 규칙', () => {
       const dx = attack.cx - ultimate.cx;
       const dy = attack.cy - ultimate.cy;
       expect(dx).toBe(dy);
-      expect(dx).toBeGreaterThan(0);
+      expect(dx).toBe(compact ? 58 : 64);
       expect(Math.abs(Math.hypot(dx, dy) - radius)).toBeLessThan(0.6);
       expect([dodge.r, ultimate.r, skill.r]).toEqual(Array(3).fill(compact ? 24 : 26));
       expect(attack.r).toBeGreaterThan(skill.r);
@@ -157,17 +157,14 @@ describe('대상 뷰포트 × inset 에서의 불변식', () => {
       it(`${w}×${h} ${name}`, () => {
         const l = computeTouchLayout(metrics(w, h, insets));
         const list = buttons(l);
-        // 활성 3개와 가상 4번째 슬롯, 상황별 상호작용까지 모두 함께 있을 때도 교차 0
+        // 전투 4버튼, 상황별 상호작용까지 모두 함께 있을 때도 교차 0
         for (let i = 0; i < list.length; i += 1) {
           for (let j = i + 1; j < list.length; j += 1) {
             expect(intersectionArea(list[i]![1], list[j]![1]), `${list[i]![0]}∩${list[j]![0]}`).toBe(0);
           }
         }
         for (const [label, rect] of list) {
-          // 예약 슬롯을 눌러도 다른 동작으로 전달되지 않는다.
-          expect(hitTestZone(l, rect.x + rect.width / 2, rect.y + rect.height / 2)).toBe(
-            label === 'ultimate' ? null : label,
-          );
+          expect(hitTestZone(l, rect.x + rect.width / 2, rect.y + rect.height / 2)).toBe(label);
           // 오른쪽 패드·안전 틀·뷰포트 안
           expect(contains(l.rightPad, rect), `${label} ⊂ 오른쪽 패드`).toBe(true);
           expect(contains(l.frame, rect), `${label} ⊂ 안전 틀`).toBe(true);
@@ -198,7 +195,7 @@ describe('터치 컷인 얼굴과 조작부 여백', () => {
   // 캔버스 FIT + 터치 고정 페이드의 120×96 얼굴 창. 실제 CSS 배율과 문구는 Chromium에서도 대조한다.
   const design = computeLayout(raw.meta.rules as unknown as Rules);
   for (const [width, height] of VIEWPORTS) {
-    it(`${width}×${height}에서 대기 스틱, 상호작용, 전투 3버튼과 예약 슬롯 모두 90px 이상`, () => {
+    it(`${width}×${height}에서 대기 스틱, 상호작용, 전투 4버튼 모두 90px 이상`, () => {
       for (const insets of [ZERO, { ...ZERO, left: 44, bottom: 21 }, { ...ZERO, right: 44, bottom: 21 },
         { ...ZERO, left: 59, right: 59, bottom: 21 }]) {
         const l = computeTouchLayout(metrics(width, height, insets));
@@ -230,6 +227,7 @@ describe('히트 테스트', () => {
 
   it('버튼 중심은 그 버튼, 왼쪽 패드는 스틱, 그 밖은 null', () => {
     expect(hitTestZone(l, l.attack.cx, l.attack.cy)).toBe('attack');
+    expect(hitTestZone(l, l.ultimate.cx, l.ultimate.cy)).toBe('ultimate');
     expect(hitTestZone(l, l.skill.cx, l.skill.cy)).toBe('skill');
     expect(hitTestZone(l, l.interact.cx, l.interact.cy)).toBe('interact');
     expect(hitTestZone(l, l.leftPad.x + 5, l.leftPad.y + 5)).toBe('stick');

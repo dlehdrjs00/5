@@ -122,6 +122,7 @@ export const UI_TEXT = {
   activeWeapon: '사용 중',
   skillTitle: '스킬',
   dodgeTitle: '회피',
+  ultimateTitle: '궁극기',
   skillReady: '준비',
   skillActive: '발동 중',
   cooldownLabel: '쿨타임',
@@ -149,7 +150,7 @@ export const UI_TEXT = {
   },
 
   // ── 던전: 통합 담당용 안내/토스트 문구(제안) ───────────────────────
-  keyHintsTemplate: '{move} 이동 · {attack} 공격 · {skill} 스킬 · {dodge} 회피 · {interact} 상호작용',
+  keyHintsTemplate: '{move} 이동 · {attack} 공격 · {skill} 스킬 · {dodge} 회피 · {ultimate} 궁극기 · {interact} 상호작용',
   promptDoorOpen: '{key} 다음 방으로',
   promptDoorLocked: '적을 모두 쓰러뜨리면 문이 열려요',
   promptPickup: '{key} {weapon} 줍기',
@@ -205,8 +206,12 @@ export const UI_TEXT = {
   resultKeepNone: '모은 {currency} 모두 흩어졌다.',
   resultButton: '돌아가기',
 
-  // ── 스킬 컷인 ────────────────────────────────────────────────────
-  cutInTag: 'SKILL',
+  // ── 궁극기 컷인 ────────────────────────────────────────────────────
+  cutInTag: 'ULTIMATE',
+  cutInLine: {
+    bloom: '꽃잎아, 활짝!',
+    downpour: '비를 그릴게.',
+  },
 
   // ── 터치 조작 (스마트폰 가로 양손 조작) ─────────────────────────────
   // 안내 문구 속 입력 토큰: 터치 모드에서는 키 이름 대신 이 말을 키캡 자리({key})에 넣는다 (예: '[탭] 다음 방으로')

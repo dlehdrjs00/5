@@ -1,6 +1,6 @@
 /** 씬 PAUSE/RESUME에 대응하는 DOM 컴포넌트를 가짜 시계와 이벤트 대상으로 직접 실행한다. */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { SkillCutIn } from '../src/ui/CutIn';
+import { UltimateCutIn } from '../src/ui/CutIn';
 import { DialogueBox } from '../src/ui/DialogueBox';
 import { ResultOverlay } from '../src/ui/ResultOverlay';
 import { Toasts } from '../src/ui/Toasts';
@@ -207,8 +207,8 @@ describe('정지 중 흐르지 않는 DOM 시간', () => {
   });
 
   it('컷인 정리는 연출 시간과 여유 40ms 뒤에 일어난다', () => {
-    const cutIn = new SkillCutIn(host);
-    cutIn.play({ characterName: '소하', skillName: '꽃비', portraitUrl: null, color: '#fff', durationMs: 300 });
+    const cutIn = new UltimateCutIn(host);
+    cutIn.play({ characterName: '소하', ultimateName: '여우불 개화', line: '꽃잎아, 활짝!', portraitUrl: null, color: '#fff', durationMs: 300 });
     advance(120);
     cutIn.setPaused(true);
     advance(9000);

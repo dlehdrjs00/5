@@ -6,6 +6,7 @@ import { HitAudio, type HitSound } from '../src/render/HitAudio';
 const rate = 48_000;
 const weapons = data.weapons.map(w => w.id);
 const skills = data.characters.map(c => c.skill.id);
+const ultimates = data.characters.map(c => c.ultimate.id);
 const pcm = new Map<string, Float32Array>();
 const mix = { curve: new Float32Array(0), connect() {}, disconnect() {} };
 
@@ -37,6 +38,8 @@ beforeAll(() => {
   try {
     for (const id of weapons) record('normal', id);
     for (const id of skills) record('skill', id);
+    for (const id of ultimates) record('skill', id);
+    record('skill', 'ultimate_ready');
     for (const kind of ['normal', 'skill', 'kill', 'hurt'] as const) record(kind);
     record('hurt', 'shield');
     record('dodge');
@@ -69,6 +72,11 @@ function distance(a: Float64Array, b: Float64Array) {
   return a.reduce((sum, x, i) => sum + Math.abs(x - b[i]), 0) / 2;
 }
 
+function rms(id: string) {
+  const samples = pcm.get(id)!;
+  return Math.sqrt(samples.reduce((sum, x) => sum + x * x, 0) / samples.length);
+}
+
 // Goertzel로 지정 구간의 DFT 성분만 계산한다. DC를 제외한 양의 주파수에는 대칭 성분도 더한다.
 function bandPower(samples: Float32Array, firstBin: number, lastBin: number) {
   let power = 0;
@@ -86,30 +94,31 @@ function bandPower(samples: Float32Array, firstBin: number, lastBin: number) {
 }
 
 describe('타격음 합성 PCM', () => {
-  it('모든 무기와 스킬, 회피, 피격·방어막, 처치와 폴백은 서로 다른 버퍼를 재생한다', () => {
-    expect(new Set(pcm.values()).size).toBe(weapons.length + skills.length + 6);
+  it('모든 무기와 스킬, 궁극기·차임, 회피, 피격·방어막, 처치와 폴백은 서로 다른 버퍼를 재생한다', () => {
+    expect(new Set(pcm.values()).size).toBe(weapons.length + skills.length + ultimates.length + 7);
   });
 
   it('음색별 피크·길이가 체급의 범위 안에 있고 네 음을 합친 출력에는 여유가 남는다', () => {
     const peaks: Record<string, readonly [number, number]> = {
       sunshower_parasol: [0.21, 0.23], willow_bow: [0.20, 0.22],
       petal_step: [0.24, 0.26], watercolor_garden: [0.23, 0.25],
+      foxfire_bloom: [0.26, 0.2751], sunshower_downpour: [0.26, 0.2751], ultimate_ready: [0.10, 0.14],
       full_moon_jade: [0.26, 0.28], rain_chime: [0.26, 0.28],
       kill: [0.23, 0.25], hurt: [0.25, 0.27],
       dodge: [0.10, 0.13], normal: [0.18, 0.20], skill: [0.18, 0.20],
     };
     const durations: Record<string, readonly [number, number]> = {
       full_moon_jade: [200, 220], rain_chime: [210, 230],
+      foxfire_bloom: [200, 240], sunshower_downpour: [210, 250],
     };
     const curve = mix.curve;
     expect(curve.length).toBeGreaterThan(1);
     expect(curve.every(y => Math.abs(y) < 1)).toBe(true);
     for (const [id, samples] of pcm) {
-      const rms = Math.sqrt(samples.reduce((sum, x) => sum + x * x, 0) / samples.length);
       const peak = samples.reduce((max, x) => Math.max(max, Math.abs(x)), 0);
       const [low, high] = peaks[id] ?? [0.15, 0.18];
       const [minMs, maxMs] = durations[id] ?? [55, 190];
-      expect(rms, id).toBeGreaterThan(0.01);
+      expect(rms(id), id).toBeGreaterThan(0.01);
       expect(peak, id).toBeGreaterThanOrEqual(low);
       expect(peak, id).toBeLessThanOrEqual(high);
       // Web Audio의 입력 절댓값이 1을 넘으면 곡선의 끝값을 사용한다.
@@ -121,6 +130,29 @@ describe('타격음 합성 PCM', () => {
     }
   });
 
+  it('궁극기 2종과 옥고리·풍경의 피크가 겹쳐도 마스터 출력과 대체 게인은 1 미만이다', () => {
+    const voices = [...ultimates, 'full_moon_jade', 'rain_chime'].map(id => pcm.get(id)!);
+    expect(voices).toHaveLength(4);
+    for (const sign of [-1, 1]) {
+      const sum = voices.reduce((s, v) => s + v.reduce((max, x) => Math.max(max, x * sign), 0), 0);
+      expect(sum).toBeGreaterThan(1);
+      expect(sum * 0.8).toBeLessThan(1);
+      const peak = sign < 0 ? -mix.curve[0] : mix.curve.at(-1)!;
+      expect(peak).toBeGreaterThan(0.9);
+      expect(peak).toBeLessThan(1);
+    }
+  });
+
+  it('개화의 단단한 저음과 폭우의 높은 물방울 공명을 일반 스킬보다 두껍게 유지한다', () => {
+    expect(rms('foxfire_bloom')).toBeGreaterThan(1.3 * rms('petal_step'));
+    expect(rms('sunshower_downpour')).toBeGreaterThan(1.1 * rms('watercolor_garden'));
+    expect(rms('ultimate_ready')).toBeLessThan(0.5 * rms('petal_step'));
+    const bloom = pcm.get('foxfire_bloom')!;
+    const rain = pcm.get('sunshower_downpour')!;
+    expect(bandPower(bloom, 0, Math.floor(bloom.length * 500 / rate))).toBeGreaterThan(0.9 * rms('foxfire_bloom') ** 2);
+    expect(bandPower(rain, 0, Math.floor(rain.length * 500 / rate))).toBeLessThan(0.8 * rms('sunshower_downpour') ** 2);
+  });
+
   it('15~45ms 타격 바디는 저중역과 배음이 모두 커지고 전체 RMS도 경량급과 구분된다', () => {
     // c644643의 48kHz 원음에서 같은 구간을 측정한 두 대역의 RMS.
     const baseline: Record<string, [number, number]> = {
@@ -129,10 +161,6 @@ describe('타격음 합성 PCM', () => {
       full_moon_jade: [0.0675, 0.0272], rain_chime: [0.0719, 0.0154],
       kill: [0.0656, 0.0210], hurt: [0.0767, 0.0138],
     };
-    function rms(id: string) {
-      const samples = pcm.get(id)!;
-      return Math.sqrt(samples.reduce((sum, x) => sum + x * x, 0) / samples.length);
-    }
     const light = Math.max(...['crescent_hairpin', 'crystal_brush', 'paper_swallow', 'lotus_fans', 'shield'].map(rms));
     for (const [id, [body, upper]] of Object.entries(baseline)) {
       const sustain = pcm.get(id)!.subarray(rate * 0.015, rate * 0.045);
@@ -152,8 +180,8 @@ describe('타격음 합성 PCM', () => {
     expect(1 - below / power).toBeLessThan(0.18);
   });
 
-  it('무기 및 스킬의 모든 쌍은 감쇠와 대역별 에너지 분포가 구분된다', () => {
-    const ids = [...weapons, ...skills, 'dodge'];
+  it('무기·스킬·궁극기·차임·회피의 모든 쌍은 감쇠와 대역별 에너지 분포가 구분된다', () => {
+    const ids = [...weapons, ...skills, ...ultimates, 'ultimate_ready', 'dodge'];
     const shapes = ids.map(id => signature(pcm.get(id)!));
     for (let i = 0; i < ids.length; i++) {
       // 같은 버퍼의 재생 속도만 ±6% 바꾼 대조군은 다른 음색으로 판정되지 않아야 한다.

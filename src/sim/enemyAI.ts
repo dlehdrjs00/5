@@ -11,6 +11,7 @@ import { emit, requireEnemyDef, SIM_EPS, type SimState } from './internalTypes';
 import { spawnEnemyBullet } from './projectiles';
 import type { Combatant, EnemyState } from './simTypes';
 import { hasReached } from './time';
+import { movementFactor } from './ultimate';
 
 /** 한 틱 안에서 허용하는 최대 상태 전이 수 (0ms 지속 데이터에서의 무한 루프 방지) */
 const MAX_TRANSITIONS_PER_TICK = 8;
@@ -34,7 +35,7 @@ export function chargeMove(
 ): boolean {
   const fromX = c.x;
   const fromY = c.y;
-  const stepPx = speedPxS / s.hz;
+  const stepPx = speedPxS * movementFactor(s, c) / s.hz;
   const r = clampCircleToRoom(fromX + c.lockedDirX * stepPx, fromY + c.lockedDirY * stepPx, c.radius, s.roomW, s.roomH);
   c.x = r.x;
   c.y = r.y;
@@ -115,7 +116,7 @@ function moveLogic(s: SimState, e: EnemyState, def: EnemyDef): boolean {
     startWindup(s, e, def);
     return true;
   }
-  const stepPx = def.movePxS / s.hz;
+  const stepPx = def.movePxS * movementFactor(s, e) / s.hz;
 
   if (d > def.maxPx) {
     // 밴드보다 멀다 → 플레이어 쪽으로 접근
@@ -158,7 +159,7 @@ function bandDrift(s: SimState, e: EnemyState, def: EnemyDef): void {
   else if (d < def.minPx - SIM_EPS) sign = -1;
   if (sign === 0) return;
   const toward = normalize(dx, dy) ?? { x: 1, y: 0 };
-  const stepPx = (def.movePxS / s.hz) * sign;
+  const stepPx = (def.movePxS * movementFactor(s, e) / s.hz) * sign;
   const c = clampCircleToRoom(e.x + toward.x * stepPx, e.y + toward.y * stepPx, e.radius, s.roomW, s.roomH);
   e.x = c.x;
   e.y = c.y;

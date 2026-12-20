@@ -58,6 +58,8 @@ export interface DebugRunSnapshot {
     invulnerable: boolean;
     skillCooldownMs: number;
     dodgeCooldownMs: number;
+    ultimateGauge: number;
+    activeUltimateId: string | null;
   };
   enemies: Array<{ uid: number; defId: string; x: number; y: number; hp: number; maxHp: number; ai: string }>;
   boss: { hp: number; maxHp: number; phase: number; patternId: string | null; stage: string } | null;
@@ -184,6 +186,8 @@ class DebugBridgeImpl {
         invulnerable: sim.isPlayerInvulnerable(),
         skillCooldownMs: sim.getSkillCooldownRemainingMs(),
         dodgeCooldownMs: sim.getDodgeCooldownRemainingMs(),
+        ultimateGauge: p.ultimateGauge,
+        activeUltimateId: p.ultimate?.id ?? null,
       },
       enemies: sim.enemies.map((e) => ({ uid: e.uid, defId: e.defId, x: e.x, y: e.y, hp: e.hp, maxHp: e.maxHp, ai: e.ai })),
       boss:

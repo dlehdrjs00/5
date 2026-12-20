@@ -5,10 +5,10 @@
  * 한 틱(step) 처리 순서:
  *   0. outcome 이 정해졌으면 아무것도 하지 않고 [] 반환
  *   1. 대기 중 디버그 명령 적용
- *   2. PRE: 상호작용 → 플레이어 이동 → 일반 적 AI → 보스 AI → 투사체 이동
+ *   2. PRE: 상호작용 → 회피·궁극기 시전·이동 → 폭우 둔화 갱신 → 일반 적 AI → 보스 AI → 투사체 이동
  *      (상호작용으로 방이 바뀌면 이번 step 은 즉시 종료)
  *   3. meta.rules.tickOrder 를 배열 순서대로 이름 디스패치
- *   4. POST: 종료된 투사체/swing/스킬/회피 제거, 텔레그래프 재구성, tick++
+ *   4. POST: 종료된 투사체/swing/스킬/회피/궁극기 제거, 텔레그래프 재구성, tick++
  */
 import { Rng } from '../core/Rng';
 import type { TickPhase } from '../types/gameData';
@@ -47,6 +47,7 @@ import {
 } from './simTypes';
 import { rebuildTelegraphs } from './telegraphs';
 import { ticksToMs } from './time';
+import { sustainRainSlow } from './ultimate';
 import type { GameData, ReturnOutcome } from '../types/gameData';
 
 /** tickOrder 이름 → 단계 함수 (순서는 데이터가 정한다) */
@@ -105,6 +106,8 @@ function createSimState(opts: RunSimulationOptions): SimState {
     skill: null,
     dodgeReadyTick: 0,
     dodge: null,
+    ultimateGauge: 0,
+    ultimate: null,
   };
 
   const firstPlan = plan.rooms[0];
@@ -193,6 +196,7 @@ function runPre(s: SimState): boolean {
   updateMoveIntent(s, s.input);
   movePlayer(s);
   if (s.room.phase === 'combat') {
+    sustainRainSlow(s);
     updateEnemies(s);
     updateBoss(s);
   }
@@ -217,6 +221,7 @@ function runPost(s: SimState): void {
   if (p.swing !== null && s.tick + 1 >= p.swing.endTick) p.swing = null;
   if (p.skill !== null && s.tick + 1 >= p.skill.endTick) p.skill = null;
   if (p.dodge !== null && s.tick + 1 >= p.dodge.endTick) p.dodge = null;
+  if (p.ultimate !== null && s.tick + 1 >= p.ultimate.endTick) p.ultimate = null;
   rebuildTelegraphs(s);
   s.tick += 1;
 }

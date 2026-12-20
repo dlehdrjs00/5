@@ -98,6 +98,7 @@ function evadeThreat(view: RunSimView, input: InputSnapshot): void {
 /**
  * 결정론적 자동 조종 입력 (뷰만 보고 결정).
  * 전투 중: 가장 가까운 적에게 접근(근접) / 거리 유지(원거리) + 공격 유지 + 주기적 스킬 + 위험 시 회피.
+ * 궁극기는 범위 안에 표적이 있을 때 쓴다. 진행 중인 회피·참격은 끊지 않는다.
  * 비전투: 주울 바닥 무기가 있으면(wantsFloorItem) 첫 바닥 무기로, 없으면 문으로 이동해 상호작용.
  */
 export function autopilotInput(view: RunSimView): InputSnapshot {
@@ -136,6 +137,13 @@ export function autopilotInput(view: RunSimView): InputSnapshot {
     inp.attackHeld = true;
     inp.skillPressed = view.tick % t.skillPeriodTicks === 0;
     evadeThreat(view, inp);
+    if (best && p.ultimateGauge >= 100 && !p.ultimate && !inp.dodgePressed && !p.dodge && p.skill?.type !== 'slash') {
+      const ult = view.data.characters.find((c) => c.id === p.characterId)?.ultimate;
+      if (ult) {
+        const reach = ult.type === 'bloom' ? ult.radiusPx : ult.range;
+        inp.ultimatePressed = Math.hypot(best.x - p.x, best.y - p.y) <= reach + best.radius;
+      }
+    }
     return inp;
   }
   const item = wantsFloorItem(view) ? view.floorItems[0] : undefined;

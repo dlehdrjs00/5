@@ -97,6 +97,31 @@ const TIMBRE = {
       [890, 1840, 16, 33, 0.62, 54], [1860, 1380, 34, 39, 0.2, 69]],
     noise: [['bp', 640, 2780, 43, 28, 0.94], ['bp', 2700, 760, 51, 27, 0.86, 46]],
   },
+  // 여우불 개화. 천천히 떨어지는 저음 위로 불씨가 세 번 터진다.
+  foxfire_bloom: {
+    ms: 228, gap: 140, peak: 0.275,
+    punch: [275, 73, 43, 65, 67, 1.62],
+    tones: [[535, 178, 37, 74, 0.55], [282, 146, 70, 90, 0.65, 36],
+      [1710, 630, 18, 20, 0.48, 19], [2280, 820, 19, 17, 0.31, 114]],
+    noise: [['lp', 1970, 440, 75, 47, 1.68], ['hp', 2250, 3510, 13, 7, 0.77, 20],
+      ['bp', 3820, 1430, 18, 9, 1.6, 65], ['hp', 2900, 4250, 14, 8, 0.58, 115]],
+  },
+  // 폭우. 퍼져 나가는 수면의 울림과 시간차를 두고 위로 튀는 빗방울.
+  sunshower_downpour: {
+    ms: 246, gap: 170, peak: 0.272,
+    punch: [214, 82, 58, 39, 81, 1.17, 13],
+    tones: [[374, 262, 62, 86, 0.41, 9, 6, 18], [610, 1250, 11, 37, 0.89],
+      [940, 1880, 17, 42, 0.73, 48], [1250, 2510, 12, 44, 0.74, 96],
+      [794, 1570, 25, 35, 0.68, 153]],
+    noise: [['bp', 2650, 680, 89, 55, 1.16], ['bp', 1280, 3950, 110, 68, 0.82, 63]],
+  },
+  // 충전 완료 시점에 한 번만 내는 짧은 두 음. 저역과 노이즈를 비워 타격음과 구별한다.
+  ultimate_ready: {
+    ms: 175, gap: 175, peak: 0.128,
+    tones: [[1175, 1175, 1, 37, 0.76], [2350, 2350, 1, 20, 0.14],
+      [1760, 1760, 1, 48, 0.85, 49], [3520, 3520, 1, 19, 0.12, 49]],
+    noise: [],
+  },
   // 미식별 폴백과 피니시, 피격
   normal: {
     ms: 90, gap: 50, peak: 0.19,
@@ -232,6 +257,10 @@ export class HitSourceTracker {
       switch (focus.source) {
         case 'slash': id = 'petal_step'; break;
         case 'pulse': id = 'watercolor_garden'; break;
+        // 방을 끝낸 파동은 POST 이후 활성 영역이 없으므로 그 틱의 이벤트를 우선한다.
+        case 'ultimate':
+          id = events.find(e => e.type === 'ultimatePulse')?.ultimateId ?? p.ultimate?.id ?? 'skill';
+          break;
         case 'impact': id = events.find(e => e.type === 'impact')?.weaponId; break;
         case 'swing':
           id = p.swing?.weaponId ?? (attack?.category === 'melee' ? attack.weaponId : this.swingId);

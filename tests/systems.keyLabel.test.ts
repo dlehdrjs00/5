@@ -35,13 +35,14 @@ const KEYS_PATH = 'meta.rules.defaultKeys';
 const rules: Rules = new DataManager(raw).rules;
 
 /** defaultKeys 의 칸: move = [위, 왼쪽, 아래, 오른쪽] */
-type KeySlot = 'move[0]' | 'move[1]' | 'move[2]' | 'move[3]' | 'attack' | 'skill' | 'dodge' | 'interact';
-const KEY_SLOTS: readonly KeySlot[] = ['move[0]', 'move[1]', 'move[2]', 'move[3]', 'attack', 'skill', 'dodge', 'interact'];
+type KeySlot = 'move[0]' | 'move[1]' | 'move[2]' | 'move[3]' | 'attack' | 'skill' | 'dodge' | 'ultimate' | 'interact';
+const KEY_SLOTS: readonly KeySlot[] = ['move[0]', 'move[1]', 'move[2]', 'move[3]', 'attack', 'skill', 'dodge', 'ultimate', 'interact'];
 const BUNDLED_KEYS = [
   ...rules.defaultKeys.move,
   rules.defaultKeys.attack,
   rules.defaultKeys.skill,
   rules.defaultKeys.dodge,
+  rules.defaultKeys.ultimate,
   rules.defaultKeys.interact,
 ];
 
@@ -427,6 +428,7 @@ describe('던전 키 표시 — 같은 라벨로 보이는 키는 모두 그 동
         attack: describeKeys(bindings.codes.attack, [UI_TEXT.keyMouse]),
         skill: describeKeys(bindings.codes.skill),
         dodge: describeKeys(bindings.codes.dodge),
+        ultimate: describeKeys(bindings.codes.ultimate),
         interact: label,
       }),
     );

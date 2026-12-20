@@ -18,7 +18,7 @@ export class CooldownIcon {
   private readonly ring = h('span', { className: 'ss-cd__ring' });
   private flash?: Animation;
 
-  constructor(private readonly action: Action) {
+  constructor(readonly action: Action) {
     const time = h('span', { className: 'ss-cd__time' });
     this.el = h('span', { className: 'ss-cd', dataset: { action } }, [
       h('span', { className: 'ss-cd__art' }),

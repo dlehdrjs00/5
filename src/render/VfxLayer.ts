@@ -251,9 +251,13 @@ export class VfxLayer {
     if (!this.reducedMotion) this.petals(fx.x, fx.y, fx.color, 6);
   }
 
-  /** 회피로 참격을 끊으면 판정이 사라진 영역을 더 그리지 않는다. */
-  dodge(x: number, y: number, color: number): void {
+  /** 회피나 궁극기로 취소한 참격의 판정 영역은 더 그리지 않는다. */
+  cancelSlash(): void {
     this.slash = null;
+  }
+
+  dodge(x: number, y: number, color: number): void {
+    this.cancelSlash();
     if (this.reducedMotion) return;
     this.windColor = lightenColor(color, 0.55);
     this.ring(x, y, 5, 18, this.windColor, 180, { width: 1, additive: true });

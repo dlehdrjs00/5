@@ -6,6 +6,7 @@
  *   (구조적 하위 타입이므로 복사 없이 렌더러가 매 프레임 읽을 수 있다).
  * - 규칙 값은 항상 SimState.data(업그레이드가 적용된 런 사본)에서 읽는다.
  */
+import type { ChargeBudget } from './gauge';
 import type { Rng } from '../core/Rng';
 import type {
   BossPatternDef,
@@ -31,6 +32,7 @@ import type {
   SimDebugCommand,
   SimEvent,
   SlashActiveState,
+  SwingState,
   TelegraphState,
 } from './simTypes';
 
@@ -39,23 +41,29 @@ import type {
 // ---------------------------------------------------------------------------
 
 export interface PulseInternal extends PulseActiveState {
+  charge: ChargeBudget;
   /** 시전 시점의 대상 uid (retargetEachPulse = false 일 때만 사용) */
   castTargetUid: number;
 }
 
-export type ActiveSkillInternal = SlashActiveState | PulseInternal;
+export type SlashInternal = SlashActiveState & { charge: ChargeBudget };
+export type SwingInternal = SwingState & { charge: ChargeBudget };
+export type ActiveSkillInternal = SlashInternal | PulseInternal;
 
 export interface PlayerInternal extends PlayerState {
   skill: ActiveSkillInternal | null;
+  swing: SwingInternal | null;
 }
 
 export interface ProjectileInternal extends ProjectileState {
+  charge?: ChargeBudget;
   /** 소모·제거·목표 수 도달로 무효화됨 — 이후 단계에서 무시하고 POST 에서 제거 */
   dead: boolean;
 }
 
 /** 적/보스에게 들어갈 대기 피해 (damageEnemies 단계에서 삽입 순서대로 적용) */
 export interface PendingEnemyDamage {
+  charge?: ChargeBudget;
   targetUid: number;
   amount: number;
   source: EnemyDamageSource;
@@ -214,8 +222,10 @@ export function resourcesFrozen(s: SimState): boolean {
   return s.room.phase !== 'combat' && s.rules.run.freezeResourcesOutsideCombat;
 }
 
-export function pushEnemyDamage(s: SimState, targetUid: number, amount: number, source: EnemyDamageSource): void {
-  s.pendingEnemyDamage.push({ targetUid, amount, source });
+export function pushEnemyDamage(
+  s: SimState, targetUid: number, amount: number, source: EnemyDamageSource, charge?: ChargeBudget,
+): void {
+  s.pendingEnemyDamage.push({ targetUid, amount, source, charge });
 }
 
 /** 배열에서 값의 등장 횟수 (적당 접촉 횟수 판정용, 작은 배열 전용) */

@@ -90,7 +90,7 @@ const CURRENCY_SITE = fixedSite('hub.economy.currency.id', raw.hub.economy.curre
 const UPGRADE_SITES = raw.upgrades.map((upgrade, index) => listSite('upgrades', index, upgrade.id));
 const CHARACTER_SITES = raw.characters.map((character, index) => listSite('characters', index, character.id));
 
-/** 동봉 데이터에서 id 를 정의하는 모든 자리 (스키마의 정의 id 15종을 모두 지난다) */
+/** 동봉 데이터에서 id 를 정의하는 모든 자리 */
 const ID_SITES: readonly IdSite[] = [
   fixedSite('meta.id', raw.meta.id),
   fixedSite('hub.id', raw.hub.id),
@@ -98,6 +98,7 @@ const ID_SITES: readonly IdSite[] = [
   ...CHARACTER_SITES,
   ...raw.characters.flatMap((character, index) => [
     fixedSite(`characters[${index}:${character.id}].skill.id`, character.skill.id),
+    fixedSite(`characters[${index}:${character.id}].ultimate.id`, character.ultimate.id),
     fixedSite(`characters[${index}:${character.id}].mascot.id`, character.mascot.id),
   ]),
   ...raw.weapons.map((weapon, index) => listSite('weapons', index, weapon.id)),

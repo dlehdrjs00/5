@@ -53,6 +53,13 @@ function styleOf(child: string): string {
 }
 
 describe('hudTouch.css', () => {
+  it('좁은 터치 화면의 궁극기 컷인 동안만 일반 알림을 가리고 결과 경고는 유지한다', () => {
+    const rule = rules.find(({selector}) =>
+      selector === '.ss-hud.is-touch ~ .ss-cutin-layer:not(:empty) ~ .ss-toasts:not(.is-raised)');
+    expect(rule?.body).toMatch(/visibility:\s*hidden/);
+    expect(css).toMatch(/top:\s*26%/);
+  });
+
   it('작은 화면에서도 키 모드에는 적용되지 않는다', () => {
     expect(rules.length).toBeGreaterThan(0);
     for (const { selector } of rules) expect(selector).toMatch(/^\.ss-hud\.is-touch /);

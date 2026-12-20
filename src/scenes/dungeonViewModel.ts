@@ -71,7 +71,10 @@ export interface DungeonViewContext {
   readonly characterColor: string;
   readonly portraitUrl: string | null;
   readonly skillName: string;
-  readonly skillColor: string;
+  readonly ultimateName: string;
+  readonly ultimateColor: string;
+  readonly ultimateKeyLabel: string;
+  readonly cutInLine: string;
   readonly skillCooldownTotalMs: number;
   readonly skillKeyLabel: string;
   readonly dodgeCooldownTotalMs: number;
@@ -116,6 +119,7 @@ export function buildKeyHints(rules: Rules): string {
     attack: describeKeys(bindings.codes.attack, bindings.mouseAttack ? [UI_TEXT.keyMouse] : []),
     skill: describeKeys(bindings.codes.skill),
     dodge: describeKeys(bindings.codes.dodge),
+    ultimate: describeKeys(bindings.codes.ultimate),
     interact: describeKeys(bindings.codes.interact),
   });
 }
@@ -149,7 +153,10 @@ export function createDungeonViewContext(view: RunSimView, assets: DungeonViewAs
     characterColor: character.palette.accent,
     portraitUrl: assets.portraitUrl,
     skillName: character.skill.name,
-    skillColor: character.skill.vfxColor,
+    ultimateName: character.ultimate.name,
+    ultimateColor: character.ultimate.vfxColor,
+    ultimateKeyLabel: describeKeys(buildBindings(rules).codes.ultimate),
+    cutInLine: UI_TEXT.cutInLine[character.ultimate.type],
     skillCooldownTotalMs: character.skill.cooldown,
     skillKeyLabel: keyLabel(rules.defaultKeys.skill),
     dodgeCooldownTotalMs: rules.dodge.cooldownMs,
@@ -324,6 +331,9 @@ export function buildHudState(view: RunSimView, ctx: DungeonViewContext, opts: H
     dodgeKeyLabel: ctx.dodgeKeyLabel,
     dodgeCooldownMs: view.getDodgeCooldownRemainingMs(),
     dodgeCooldownTotalMs: ctx.dodgeCooldownTotalMs,
+    ultimateName: ctx.ultimateName,
+    ultimateKeyLabel: ctx.ultimateKeyLabel,
+    ultimateGauge: p.ultimateGauge,
     dungeonName: ctx.dungeonName,
     roomName: view.room.plan.name,
     roomIndex: view.roomIndex,
@@ -343,13 +353,14 @@ export function buildHudState(view: RunSimView, ctx: DungeonViewContext, opts: H
 // 컷인 / 결과
 // ---------------------------------------------------------------------------
 
-/** 스킬 컷인 (meta.rules.run.skillCutInMs, 게임은 멈추지 않는다) */
+/** 궁극기 컷인. 기존 meta.rules.run.skillCutInMs 지속 시간을 그대로 사용한다. */
 export function buildCutInInfo(ctx: DungeonViewContext): CutInInfo {
   return {
     portraitUrl: ctx.portraitUrl,
     characterName: ctx.characterName,
-    skillName: ctx.skillName,
-    color: ctx.skillColor,
+    ultimateName: ctx.ultimateName,
+    line: ctx.cutInLine,
+    color: ctx.ultimateColor,
     durationMs: ctx.cutInMs,
   };
 }

@@ -4,6 +4,7 @@
  *  - 플레이어 탄 적중(basic 단계): segmentCircleFirstContact 스윕, 접촉 t 오름차순(동률 spawnIndex)
  *  - 제거(POST): endPending 또는 dead
  */
+import { basicCharge } from './gauge';
 import type { RangedWeaponDef } from '../types/gameData';
 import { circleTouchesWall, dirFromDeg, dist, normalizeDeg, segmentCircleFirstContact } from './geometry';
 import {
@@ -79,6 +80,7 @@ export function spawnEnemyBullet(s: SimState, spec: EnemyBulletSpec): Projectile
 export function spawnPlayerShots(s: SimState, weapon: RangedWeaponDef, aim: AimDir): void {
   const p = s.player;
   const radius = s.rules.attacks.projectileRadiusPx;
+  const charge = basicCharge(s, weapon.intervalMs);
   for (const shot of weapon.shots) {
     const deg = aim.deg + shot.angleDeg;
     const d = shot.angleDeg === 0 ? { x: aim.x, y: aim.y } : dirFromDeg(deg);
@@ -87,6 +89,7 @@ export function spawnPlayerShots(s: SimState, weapon: RangedWeaponDef, aim: AimD
     s.projectiles.push({
       uid: allocUid(s),
       owner: 'player',
+      charge,
       sourceId: weapon.id,
       ownerUid: 0,
       x: ox,
@@ -168,19 +171,19 @@ function applyContact(
       if (!e.alive) continue;
       if (e === target) {
         // impactReplacesDirect: 직격 대상도 폭발 피해만 1회
-        if (pr.impactReplacesDirect) pushEnemyDamage(s, e.uid, pr.damage, 'impact');
+        if (pr.impactReplacesDirect) pushEnemyDamage(s, e.uid, pr.damage, 'impact', pr.charge);
         continue;
       }
       if (dist(e.x, e.y, ix, iy) <= pr.impactRadiusPx + e.radius + SIM_EPS) {
-        pushEnemyDamage(s, e.uid, pr.damage, 'impact');
+        pushEnemyDamage(s, e.uid, pr.damage, 'impact', pr.charge);
       }
     }
     if (!pr.impactReplacesDirect) {
-      for (let h = 0; h < pr.hitsPerContact; h++) pushEnemyDamage(s, target.uid, pr.damage, 'projectile');
+      for (let h = 0; h < pr.hitsPerContact; h++) pushEnemyDamage(s, target.uid, pr.damage, 'projectile', pr.charge);
     }
     emit(s, { type: 'impact', weaponId: pr.sourceId, x: ix, y: iy, radiusPx: pr.impactRadiusPx, color: pr.color });
   } else {
-    for (let h = 0; h < pr.hitsPerContact; h++) pushEnemyDamage(s, target.uid, pr.damage, 'projectile');
+    for (let h = 0; h < pr.hitsPerContact; h++) pushEnemyDamage(s, target.uid, pr.damage, 'projectile', pr.charge);
   }
   pr.hitUids.push(target.uid);
 }

@@ -2,6 +2,7 @@
  * 플레이어: 이동(PRE b) · 스킬(skill 단계) · 기본 공격(basic 단계).
  * 명세: IMPLEMENTATION_SPEC §2.4 ~ §2.7
  */
+import { basicCharge, skillCharge } from './gauge';
 import type { SkillDef, SlashSkillDef, TargetPulseSkillDef, WeaponDef } from '../types/gameData';
 import {
   angleDegOf,
@@ -21,12 +22,15 @@ import {
   resourcesFrozen,
   SIM_EPS,
   type PulseInternal,
+  type SlashInternal,
+  type SwingInternal,
   type SimState,
 } from './internalTypes';
 import { resolvePlayerProjectileHits, spawnPlayerShots } from './projectiles';
-import type { Combatant, InputSnapshot, SlashActiveState, SwingState } from './simTypes';
+import type { Combatant, InputSnapshot, SwingState } from './simTypes';
 import { aimAt, aimFromVector, facingDir, findTarget, type AimDir } from './targeting';
 import { hasReached, msToTicksCeil } from './time';
+import { advanceUltimate, tryCastUltimate } from './ultimate';
 
 // ---------------------------------------------------------------------------
 // 이동 (§2.4)
@@ -75,7 +79,7 @@ function startDodge(s: SimState): void {
   emit(s, { type: 'dodgeStarted', x: p.x, y: p.y, dirDeg: dir.deg });
 }
 
-/** PRE b: 회피 또는 일반 이동 중 하나만 진행한다. 고정 참격은 시전 첫 틱부터 정지한다. */
+/** PRE b: 회피 → 궁극기 시전 → 일반 이동 순서로 한 동작만 처리한다. 참격 중에는 이동하지 않는다. */
 export function movePlayer(s: SimState): void {
   const p = s.player;
   if (!p.alive) return;
@@ -89,6 +93,7 @@ export function movePlayer(s: SimState): void {
     p.y = c.y;
     return;
   }
+  if (tryCastUltimate(s)) return;
   if (!p.moving) return;
   const def = s.character.skill;
   const startingSlash = s.input.skillPressed && def.type === 'slash' && castBlock(s, def) === null;
@@ -144,7 +149,8 @@ export function skillPhase(s: SimState): void {
   const p = s.player;
   if (!p.alive) return;
   const def = s.character.skill;
-  if (s.input.skillPressed && p.dodge === null) tryCast(s, def);
+  if (s.input.skillPressed && p.dodge === null && p.ultimate?.startTick !== s.tick) tryCast(s, def);
+  advanceUltimate(s);
   advanceSkill(s, def);
 }
 
@@ -186,6 +192,7 @@ function castSlash(s: SimState, def: SlashSkillDef): void {
   p.facingDeg = dir.deg;
   p.skill = {
     type: 'slash',
+    charge: skillCharge(s),
     skillId: def.id,
     startTick: s.tick,
     endTick: s.tick + Math.max(1, msToTicksCeil(def.duration, s.hz)),
@@ -211,6 +218,7 @@ function castPulse(s: SimState, def: TargetPulseSkillDef, castTarget: Combatant 
   const p = s.player;
   const pulse: PulseInternal = {
     type: 'targetPulse',
+    charge: skillCharge(s),
     skillId: def.id,
     startTick: s.tick,
     endTick: s.tick + Math.max(1, msToTicksCeil(def.duration, s.hz)),
@@ -242,12 +250,12 @@ function advanceSkill(s: SimState, def: SkillDef): void {
 }
 
 /** 고정 부채꼴 안으로 늦게 들어온 적도 맞지만 동일 대상은 한 번만 적중한다. */
-function advanceSlash(s: SimState, slash: SlashActiveState, def: SlashSkillDef): void {
+function advanceSlash(s: SimState, slash: SlashInternal, def: SlashSkillDef): void {
   for (const e of gatherCombatants(s)) {
     if (countOf(slash.hitUids, e.uid) >= def.maxHitsPerEnemy) continue;
     if (!circleIntersectsSector(e.x, e.y, e.radius, slash.x, slash.y, slash.rangePx, slash.dirDeg, slash.arcDeg)) continue;
     slash.hitUids.push(e.uid);
-    pushEnemyDamage(s, e.uid, def.damage, 'slash');
+    pushEnemyDamage(s, e.uid, def.damage, 'slash', slash.charge);
   }
 }
 
@@ -280,7 +288,7 @@ function firePulse(s: SimState, pl: PulseInternal, def: TargetPulseSkillDef, ind
     for (const e of gatherCombatants(s)) {
       if (dist(e.x, e.y, cx, cy) <= def.areaRadiusPx + e.radius + SIM_EPS) {
         hitUids.push(e.uid);
-        pushEnemyDamage(s, e.uid, def.damage, 'pulse');
+        pushEnemyDamage(s, e.uid, def.damage, 'pulse', pl.charge);
       }
     }
   }
@@ -304,7 +312,7 @@ function firePulse(s: SimState, pl: PulseInternal, def: TargetPulseSkillDef, ind
 /** basic 단계: 활성 swing 갱신 → 새 공격 시작 → swing 적중 → 플레이어 탄 적중 */
 export function basicPhase(s: SimState): void {
   const p = s.player;
-  if (p.alive && p.dodge === null) {
+  if (p.alive && p.dodge === null && p.ultimate?.startTick !== s.tick) {
     if (p.swing !== null) {
       if (s.rules.attacks.swingFollowsPosition) {
         p.swing.x = p.x;
@@ -375,6 +383,7 @@ function startAttack(s: SimState): void {
 
   if (w.kind === 'sector') {
     p.swing = {
+      charge: basicCharge(s, w.intervalMs),
       weaponId: w.id,
       startTick: s.tick,
       endTick: s.tick + Math.max(1, msToTicksCeil(w.activeMs, s.hz)),
@@ -395,7 +404,7 @@ function startAttack(s: SimState): void {
 }
 
 /** 활성 휘두르기 판정: 적당 maxContactsPerEnemyPerSwing 회 접촉, 접촉마다 hitsPerContact × damage */
-function applySwingHits(s: SimState, sw: SwingState): void {
+function applySwingHits(s: SimState, sw: SwingInternal): void {
   const w = s.defs.weapons.get(sw.weaponId);
   if (w?.kind !== 'sector') return;
   const maxContacts = w.maxContactsPerEnemyPerSwing;
@@ -407,7 +416,7 @@ function applySwingHits(s: SimState, sw: SwingState): void {
     if (countOf(sw.hitUids, e.uid) >= maxContacts) continue;
     if (!circleIntersectsSector(e.x, e.y, e.radius, sw.x, sw.y, sw.rangePx, sw.dirDeg, sw.arcDeg)) continue;
     sw.hitUids.push(e.uid);
-    for (let h = 0; h < sw.hitsPerContact; h++) pushEnemyDamage(s, e.uid, sw.damage, 'swing');
+    for (let h = 0; h < sw.hitsPerContact; h++) pushEnemyDamage(s, e.uid, sw.damage, 'swing', sw.charge);
   }
 }
 

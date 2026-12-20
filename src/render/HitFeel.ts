@@ -14,7 +14,7 @@ export function kindOfHit(event: HitEvent): HitSound | null {
   if (event.type === 'playerDamaged') return 'hurt';
   if (event.type === 'enemyKilled') return 'kill';
   if (event.hpAfter <= 0) return null;
-  return event.source === 'slash' || event.source === 'pulse' ? 'skill' : 'normal';
+  return event.source === 'slash' || event.source === 'pulse' || event.source === 'ultimate' ? 'skill' : 'normal';
 }
 
 const PRIORITY = { normal: 1, skill: 2, kill: 3, hurt: 4 } as const;

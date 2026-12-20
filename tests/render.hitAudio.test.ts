@@ -76,6 +76,54 @@ describe('HitAudio', () => {
     audio.destroy();
   });
 
+  it.each([
+    ['foxfire_bloom', 0.228, 14 / 60],
+    ['sunshower_downpour', 0.246, 24 / 60],
+  ] as const)('%s 시전과 첫 적중은 같은 소리 한 번, 다음 파동의 막타는 피니시와 함께 재생한다', (id, duration, next) => {
+    const { audio, context, voices } = setup();
+    audio.play('skill', id);
+    audio.play('skill', id);
+    expect(voices()).toHaveLength(1);
+    context.currentTime = next;
+    audio.play('kill', id);
+    const played = voices();
+    expect(played.map(v => v.buffer?.duration)).toEqual([duration, duration, 0.18]);
+    expect(played[0].buffer).toBe(played[1].buffer);
+    expect(played.every(v => v.connect.mock.calls[0][0] === context.shaper)).toBe(true);
+    audio.destroy();
+  });
+
+  it('준비 차임은 명시적 완료 신호에만 한 번 울리고 중단·잠금·음소거 중 신호는 복귀 시 밀리지 않는다', () => {
+    const { audio, context, manager, voices } = setup();
+    const signal = () => audio.play('skill', 'ultimate_ready');
+    expect(voices()).toHaveLength(0);
+    for (const flag of ['locked', 'mute', 'gameLostFocus'] as const) {
+      manager[flag] = true;
+      signal();
+      manager[flag] = false;
+    }
+    manager.volume = 0;
+    signal();
+    manager.volume = 1;
+    expect(voices()).toHaveLength(0);
+    signal();
+    signal();
+    expect(voices()).toHaveLength(1);
+    expect(voices()[0].buffer?.duration).toBe(0.175);
+    context.state = 'interrupted';
+    context.dispatchEvent(new Event('statechange'));
+    signal();
+    context.state = 'running';
+    context.dispatchEvent(new Event('statechange'));
+    expect(voices()[0].stop).toHaveBeenCalledOnce();
+    expect(voices()).toHaveLength(1);
+    context.currentTime = 2;
+    signal();
+    expect(voices()).toHaveLength(2);
+    expect(voices()[0].buffer).toBe(voices()[1].buffer);
+    audio.destroy();
+  });
+
   it('4음이 리미터 하나를 공유하며 평상시 음량과 양·음 대칭을 보존한다', () => {
     const { audio, context, voices } = setup();
     audio.play('normal', 'full_moon_jade');
@@ -131,7 +179,7 @@ describe('HitAudio', () => {
     random.mockReturnValue(1 - Number.EPSILON);
     context.currentTime = 0.05;
     audio.play('skill');
-    expect(context.createBuffer).toHaveBeenCalledTimes(16);
+    expect(context.createBuffer).toHaveBeenCalledTimes(19);
     expect(voices()[0].buffer).toBe(voices()[1].buffer);
     expect(voices()[0].playbackRate.value).toBeCloseTo(0.94, 10);
     expect(voices()[1].playbackRate.value).toBeCloseTo(1.06, 10);
@@ -197,7 +245,7 @@ describe('HitAudio', () => {
 
   it('출격 시 전 음색을 준비하고 붓 42ms와 옥고리 60ms의 재생 제한을 따로 적용한다', () => {
     const { audio, context, voices } = setup();
-    expect(context.createBuffer).toHaveBeenCalledTimes(16);
+    expect(context.createBuffer).toHaveBeenCalledTimes(19);
     for (const ms of [0, 41, 42, 59, 60]) {
       context.currentTime = ms / 1000;
       audio.play('normal', 'crystal_brush');
@@ -208,7 +256,7 @@ describe('HitAudio', () => {
     expect(secondBrush.buffer).toBe(brush.buffer);
     expect(secondJade.buffer).toBe(jade.buffer);
     expect(brush.buffer).not.toBe(jade.buffer);
-    expect(context.createBuffer).toHaveBeenCalledTimes(16);
+    expect(context.createBuffer).toHaveBeenCalledTimes(19);
   });
 
   it('막타 소리와 피니시는 독립적으로 제한하고 공격 출처 없는 처치는 한 번만 재생한다', () => {
@@ -262,7 +310,7 @@ describe('HitAudio', () => {
     expect(remove).toHaveBeenCalledOnce();
     expect(context.shaper.disconnect).toHaveBeenCalledOnce();
     expect(voices()[0].stop).toHaveBeenCalledOnce();
-    expect(next.createBuffer).toHaveBeenCalledTimes(16);
+    expect(next.createBuffer).toHaveBeenCalledTimes(19);
     expect(next.createBuffer).toHaveBeenCalledWith(1, Math.round(0.103 * 44100), 44100);
     expect(next.createBufferSource).toHaveBeenCalledOnce();
     audio.destroy();

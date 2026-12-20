@@ -135,6 +135,19 @@ describe('타격음 출처 — 실제 틱 이벤트와 공격 개체 추적', ()
     if (char === 'yeonha') expect(f.nextHit().profile).toBe(skill);
   });
 
+  it.each([['soha', 'foxfire_bloom'], ['yeonha', 'sunshower_downpour']])('%s 궁극기의 첫 적중과 방 종료 파동을 끝까지 구별한다', (char, id) => {
+    const f = fixture(char);
+    const foe = f.enemy(280);
+    f.player.ultimateGauge = 100;
+    const cast = f.step({ ultimatePressed: true });
+    expect(cast.events).toContainEqual(expect.objectContaining({ type: 'ultimateCast', ultimateId: id }));
+    expect(cast).toMatchObject({ profile: id, focus: { source: 'ultimate' } });
+    foe.hp = 1;
+    const kill = f.nextHit();
+    expect(f.player.ultimate).toBeNull();
+    expect(kill).toMatchObject({ profile: id, focus: { source: 'ultimate', hpAfter: 0 } });
+  });
+
   it.each([[4, 'shield'], [1, 'hurt'], [0, 'hurt']] as const)('피해 2, 방어막 %i에서 HP 피해 여부를 구분한다', (shield, profile) => {
     const f = fixture();
     f.enemy(420);

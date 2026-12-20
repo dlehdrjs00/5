@@ -13,7 +13,7 @@
  *   (renderMath.chooseHintAnchor).
  * - 시각 연출은 렌더러 전용이며 시뮬레이션 상태를 바꾸지 않는다.
  *
- * 내부 구성 (깊이 순): RoomLayer(바닥·문) → FloorItemLayer → HitParticles → TelegraphLayer → VfxLayer(배경 연출) → EntityLayer(그림자·엔티티·HP 바)
+ * 내부 구성 (깊이 순): RoomLayer(바닥·문) → FloorItemLayer → UltimateLayer → HitParticles → TelegraphLayer → VfxLayer(배경 연출) → EntityLayer(그림자·엔티티·HP 바)
  *                    → SwingLayer → ProjectileLayer (데미지 숫자는 탄 뒤)
  */
 import * as Phaser from 'phaser';
@@ -45,6 +45,7 @@ import { ProjectileLayer } from './ProjectileLayer';
 import { RoomLayer } from './RoomLayer';
 import { SwingLayer } from './SwingLayer';
 import { TelegraphLayer } from './TelegraphLayer';
+import { UltimateLayer } from './UltimateLayer';
 import { VfxLayer } from './VfxLayer';
 
 export interface DungeonRendererOptions {
@@ -71,6 +72,7 @@ export class DungeonRenderer {
   private readonly room: RoomLayer;
   private readonly floorItems: FloorItemLayer;
   private readonly telegraphs: TelegraphLayer;
+  private readonly ultimate: UltimateLayer;
   private readonly entities: EntityLayer;
   private readonly swings: SwingLayer;
   private readonly projectiles: ProjectileLayer;
@@ -127,6 +129,7 @@ export class DungeonRenderer {
     this.vfx = new VfxLayer(scene, roomW, roomH);
     this.floorItems = new FloorItemLayer(scene, data, this.vfx);
     this.telegraphs = new TelegraphLayer(scene);
+    this.ultimate = new UltimateLayer(scene);
     this.entities = new EntityLayer(scene, data, this.vfx, this.room.safeArea);
     this.swings = new SwingLayer(scene, data);
     this.projectiles = new ProjectileLayer(scene, this.vfx, world.zoom);
@@ -161,6 +164,7 @@ export class DungeonRenderer {
     this.pauseFeedback();
     this.hitSources.reset();
     this.vfx.clearTransient();
+    this.ultimate.clear();
     this.swings.clear();
     this.telegraphs.clear();
     this.projectiles.clear();
@@ -205,6 +209,7 @@ export class DungeonRenderer {
     const t = this.timeMs;
     this.room.update(view, t, dt);
     this.floorItems.render(view, t);
+    this.ultimate.render(view, this.hitFeel.reduced);
     this.telegraphs.render(view, t);
     this.hitParticles.render(t);
     this.entities.render(view, t, dt);
@@ -274,7 +279,22 @@ export class DungeonRenderer {
           break;
         case 'bulletErased':
           if (ev.by === 'slash') this.onSkillClearedBullet(ev, view);
-          else this.playBulletErased(ev.x, ev.y, hexToNumber(ev.color));
+          else if (ev.by === 'ultimate') {
+            // 탄막 전체를 지울 때 기본 탄 소멸 효과와 중복하지 않는다.
+            this.projectiles.suppressNextPops();
+            if (!this.hitFeel.reduced) this.vfx.petals(ev.x, ev.y, hexToNumber(ev.color), 3);
+          } else this.playBulletErased(ev.x, ev.y, hexToNumber(ev.color));
+          break;
+        case 'ultimateCast':
+          this.swings.clear();
+          this.vfx.cancelSlash();
+          this.audio.play('skill', ev.ultimateId);
+          break;
+        case 'ultimateReady':
+          this.audio.play('skill', 'ultimate_ready');
+          break;
+        case 'ultimatePulse':
+          // 바닥 이펙트는 화면을 그릴 때 실제 파동의 진행 틱에서 복원한다.
           break;
         case 'skillCast':
           this.onSkillCast(ev, view);
@@ -392,6 +412,7 @@ export class DungeonRenderer {
     this.hitSources.reset();
     this.audio.destroy();
     this.hitParticles.destroy();
+    this.ultimate.destroy();
     this.projectiles.destroy();
     this.swings.destroy();
     this.entities.destroy();
@@ -424,6 +445,9 @@ export class DungeonRenderer {
     } else if (ev.type === 'enemyDamaged') {
       if (ev.source === 'swing') angle = p.swing?.dirDeg;
       if (ev.source === 'slash' && p.skill?.type === 'slash') angle = p.skill.dirDeg;
+      if (ev.source === 'ultimate' && p.ultimate) {
+        angle = Math.atan2(y - p.ultimate.y, x - p.ultimate.x) * 180 / Math.PI;
+      }
       if (ev.source === 'projectile') angle = this.projectiles.incomingAngle('player', x, y, radius);
     }
     const rad = angle !== undefined ? angle * Math.PI / 180 :
@@ -450,10 +474,13 @@ export class DungeonRenderer {
   }
 
   private onEnemyDamaged(ev: Extract<SimEvent, { type: 'enemyDamaged' }>, view: RunSimView, stackIndex: number): void {
-    const skillSource = ev.source === 'slash' || ev.source === 'pulse';
+    const skillSource = ev.source === 'slash' || ev.source === 'pulse' || ev.source === 'ultimate';
     const character = this.characterOf(view);
     let color: number = RENDER_COLORS.white;
-    if (skillSource && character !== undefined) color = lightenColor(hexToNumber(character.skill.vfxColor), 0.35);
+    if (skillSource && character !== undefined) {
+      const def = ev.source === 'ultimate' ? character.ultimate : character.skill;
+      color = lightenColor(hexToNumber(def.vfxColor), 0.35);
+    }
     const radius = this.radiusOf(view, ev);
     this.vfx.damageNumber(ev.x, ev.y - radius - 2, ev.amount, skillSource ? numberToHex(color) : RENDER_COLORS.numberDefault, skillSource, stackIndex);
   }

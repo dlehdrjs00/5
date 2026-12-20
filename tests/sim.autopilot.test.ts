@@ -122,19 +122,26 @@ function runAutopilot(data: GameData, characterId: string, seed: number): Autopi
   };
 }
 
-describe('2.1-A 시드 4242 회피 포함 기준선', () => {
+describe('시드 4242 회피·궁극기 기준선 (궁극기 미사용은 2.1-A와 동일)', () => {
   it.each([
-    ['soha', true, 3241], ['yeonha', true, 2660],
-    ['soha', false, 3241], ['yeonha', false, 2660],
-  ] as const)('%s 무적 %s 에서 %i틱에 28개를 들고 귀환한다', (characterId, on, ticks) => {
+    ['soha', true, false, 3241], ['yeonha', true, false, 2660],
+    ['soha', false, false, 3241], ['yeonha', false, false, 2660],
+    ['soha', true, true, 2782], ['yeonha', true, true, 2452],
+    ['soha', false, true, 2782], ['yeonha', false, true, 2452],
+  ] as const)('%s 무적 %s 궁극기 %s 에서 %i틱에 28개를 들고 귀환한다', (characterId, on, useUltimate, ticks) => {
     const sim = new RunSimulation({ data: freshData(), characterId, seed: 4242 });
     if (on) sim.queueDebug({ type: 'setGodMode', on: true });
     let dodges = 0;
+    let casts = 0;
     while (!sim.outcome && sim.tick < TICK_LIMIT) {
-      for (const event of sim.step(autopilotInput(sim))) {
+      const input = autopilotInput(sim);
+      if (!useUltimate) input.ultimatePressed = false;
+      for (const event of sim.step(input)) {
         if (event.type === 'dodgeStarted') dodges++;
+        if (event.type === 'ultimateCast') casts++;
       }
     }
+    expect(casts).toBe(useUltimate ? 3 : 0);
     expect(dodges).toBeGreaterThan(0);
     expect([sim.outcome, sim.tick, sim.shardsEarned]).toEqual(['clear', ticks, 28]);
   });

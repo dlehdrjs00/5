@@ -4,13 +4,13 @@ import type { HudState } from './uiTypes';
 import { expressionUrl } from './portraitExpressions';
 
 type HudCue = 'normal' | 'hit' | 'danger';
-type CombatCue = HudCue | 'skill' | ReturnOutcome;
+type CombatCue = HudCue | 'ultimate' | ReturnOutcome;
 type CueMap = Readonly<Record<CombatCue, string>>;
 
 /** 새 표정을 등록한 뒤 표시할 상황의 키만 바꾸면 된다. */
 export const COMBAT_EXPRESSIONS: Readonly<Partial<Record<string, CueMap>>> = {
-  soha: { normal: 'default', hit: 'flustered', danger: 'flustered', skill: 'wink', clear: 'wink', defeat: 'flustered' },
-  yeonha: { normal: 'default', hit: 'shy', danger: 'shy', skill: 'smile', clear: 'smile', defeat: 'shy' },
+  soha: { normal: 'default', hit: 'flustered', danger: 'flustered', ultimate: 'wink', clear: 'wink', defeat: 'flustered' },
+  yeonha: { normal: 'default', hit: 'shy', danger: 'shy', ultimate: 'smile', clear: 'smile', defeat: 'shy' },
 };
 
 /** 위기는 강화 반영 최대 HP의 30% 이하. 방어막 잔량과 무관한 화면 표시 기준이다. */

@@ -52,13 +52,14 @@ function fixture(canvas = false) {
     else objects.set(key, sprite);
     return sprite;
   }
+  const fillStyle = vi.fn();
   const scene = {
     game: { renderer: { type: canvas ? 1 : 2 } },
     registry: { get: () => undefined },
     anims: { exists: () => false },
     textures: { exists: () => true, get: () => ({ has: () => true, get: () => ({ width: 16, height: 6 }) }) },
     tweens: { killTweensOf: vi.fn() },
-    add: { image: add, sprite: add, graphics: () => ({ setDepth() { return this; }, clear() {}, destroy() {} }) },
+    add: { image: add, sprite: add, graphics: () => ({ setDepth() { return this; }, clear() {}, destroy() {}, fillStyle, fillRect() {} }) },
   } as unknown as Phaser.Scene;
   const data = raw as unknown as GameData;
   const actor = Object.freeze({ x: 90, y: 100, alive: true, radius: 10, hp: 10, maxHp: 10, facingDeg: 0, lastHitTick: 100 });
@@ -76,10 +77,39 @@ function fixture(canvas = false) {
   function step(delta = 0) { layer.render(view, ms += delta, delta); }
   step();
   function kill() { state.enemies = []; layer.killCombatant(1, ms); }
-  return { layer, view, step, kill, shadows, enemy: objects.get('enemy.test')!, boss: objects.get('boss.boss')!, player: objects.get('sd.soha')! };
+  return { layer, view, step, kill, shadows, fillStyle, enemy: objects.get('enemy.test')!, boss: objects.get('boss.boss')!, player: objects.get('sd.soha')! };
 }
 
 describe('피격·소멸 표시', () => {
+  it('폭우 둔화 중에는 보스와 일반 적에 물방울을 표시하고 종료 틱부터 원래 색으로 복구한다', () => {
+    const { layer, view, enemy, boss, fillStyle } = fixture();
+    const phaseTint = boss.tint;
+    const slowed = {
+      ...view,
+      enemies: [{ ...view.enemies[0], slowEndTick: 101 }],
+      boss: { ...view.boss!, slowEndTick: 101 },
+    } as RunSimView;
+    layer.render(slowed, 320, 20);
+    expect(enemy.tint).toBe(0x94fff4);
+    expect(boss.tint).not.toBe(phaseTint);
+    expect(fillStyle.mock.calls.filter(([color]) => color === 0x4ae5ec)).toHaveLength(2);
+    fillStyle.mockClear();
+    layer.render({ ...slowed, tick: 101 }, 340, 20);
+    expect(enemy.tint).toBeNull();
+    expect(boss.tint).toBe(phaseTint);
+    expect(fillStyle).not.toHaveBeenCalled();
+  });
+
+  it('궁극기 무적 점멸 중에도 시전자 윤곽이 남고 피격 색으로 바뀌지 않는다', () => {
+    const { layer, view, player } = fixture();
+    const ultimate = {
+      id: 'foxfire_bloom', x: 90, y: 100, startTick: 100, endTick: 130,
+      radiusPx: 160, nextPulseIndex: 1, lastPulseTick: 100,
+    };
+    layer.render({ ...view, tickHz: 60, player: { ...view.player, ultimate } }, 360, 60);
+    expect(player).toMatchObject({ tintFill: false, alpha: 0.75 });
+  });
+
   it('틱과 lastHitTick이 멈춰 있어도 70ms에 플래시가 꺼지고 100ms에 판정 좌표로 복귀한다', () => {
     const { layer, step, enemy, view } = fixture();
     expect(enemy.tintFill).toBe(false);

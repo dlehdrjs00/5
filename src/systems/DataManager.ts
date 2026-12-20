@@ -100,6 +100,8 @@ import type {
   SlashSkillDef,
   TargetPulseSkillDef,
   TickPhase,
+  UltimateDef,
+  UltimateRules,
   UpgradeDef,
   WeaponDef,
   WeightedId,
@@ -375,7 +377,7 @@ function isReservedIdName(name: string): boolean {
 const RESERVED_ID_REASON = `id 는 저장·조회 레코드의 키가 될 수 있어 ${[...UNSAFE_KEYS].join('·')} 와 Object.prototype 이 물려주는 이름(toString·valueOf·hasOwnProperty 등)은 받지 않는다`;
 
 /**
- * 정의 id (meta·허브·통화·캐릭터·스킬·마스코트·무기·적·보스·보스 패턴·던전·업그레이드·대사): 비어 있지 않고 예약 이름이 아닌 텍스트.
+ * 정의 id (meta·허브·통화·캐릭터·스킬·궁극기·마스코트·무기·적·보스·보스 패턴·던전·업그레이드·대사): 비어 있지 않고 예약 이름이 아닌 텍스트.
  * 다른 정의를 가리키는 참조(hub.selectableIds, startingWeaponId, 루팅 풀의 id, normalRosters, bossId, boss.cycle,
  * 대사 화자·조건)는 nonEmptyText 로만 보고 대상이 있는지는 교차 참조 검사가 확인한다 — 예약 이름은 그 이름을 정의한 자리에서
  * 한 번만 보고한다.
@@ -680,13 +682,14 @@ const DEFAULT_KEY_PATHS: Readonly<Record<InputAction, string>> = {
   attack: 'attack',
   skill: 'skill',
   dodge: 'dodge',
+  ultimate: 'ultimate',
   interact: 'interact',
 };
 
 /** defaultKeys 를 입력 동작별 기본 키로 펼친다 */
 function defaultKeyByAction(keys: DefaultKeys): Record<InputAction, string> {
   const [up, left, down, right] = keys.move;
-  return { up, left, down, right, attack: keys.attack, skill: keys.skill, dodge: keys.dodge, interact: keys.interact };
+  return { up, left, down, right, attack: keys.attack, skill: keys.skill, dodge: keys.dodge, ultimate: keys.ultimate, interact: keys.interact };
 }
 
 const defaultKeysSchema = obj<DefaultKeys>(
@@ -695,6 +698,7 @@ const defaultKeysSchema = obj<DefaultKeys>(
     attack: keyCode(),
     skill: keyCode(),
     dodge: keyCode(),
+    ultimate: keyCode(),
     interact: keyCode(),
   },
   {
@@ -720,7 +724,7 @@ const defaultKeysSchema = obj<DefaultKeys>(
 );
 
 /**
- * defaultKeys 가 InputManager 의 보조 키(Space = 공격, ShiftLeft/ShiftRight = 스킬, KeyC = 회피)와 겹치는지 검사한다.
+ * defaultKeys 가 InputManager 의 보조 키(Space = 공격, ShiftLeft/ShiftRight = 스킬, KeyC = 회피, KeyU = 궁극기)와 겹치는지 검사한다.
  * 보조 키는 buildBindings 가 기본 키 뒤에 덧붙이므로, 다른 동작의 기본 키로 쓰면 한 번 누를 때 두 동작이 함께 일어난다.
  * 같은 동작의 기본 키로 쓰는 것은 허용한다 (예: attack = "Space").
  */
@@ -838,6 +842,15 @@ const dodgeSchema = obj<DodgeRules>({
   cooldownMs: positive(),
 });
 
+const chargePercent = num({ gt: 0, max: 100 });
+const ultimateRulesSchema = obj<UltimateRules>({
+  invulnerableMs: positiveInt(),
+  basicPerSecond: chargePercent,
+  skillPerHit: chargePercent,
+  skillCastCap: chargePercent,
+  killBonus: chargePercent,
+});
+
 const edgeDistanceSchema = obj<EdgeDistanceRule>({
   from: lit('attackerCenter'),
   to: lit('targetCenter'),
@@ -909,7 +922,7 @@ const runRulesSchema = obj<RunRules>({
   skillPriorityOverBasic: bool(),
   skillCooldownOrigin: lit('cast'),
   skillCutInMs: nonNegative(),
-  cutInPausesGame: fixedBool(false, '스킬 컷인 연출 중에도 시뮬레이션은 멈추지 않는다'),
+  cutInPausesGame: fixedBool(false, '궁극기 컷인 연출 중에도 시뮬레이션은 멈추지 않는다'),
 });
 
 const rulesSchema = obj<Rules>(
@@ -934,6 +947,7 @@ const rulesSchema = obj<Rules>(
     defaultKeys: defaultKeysSchema,
     moveNormalized: bool(),
     dodge: dodgeSchema,
+    ultimate: ultimateRulesSchema,
     aim: aimSchema,
     attacks: attacksSchema,
     damage: damageSchema,
@@ -1137,6 +1151,31 @@ const pulseSkillSchema = obj<TargetPulseSkillDef>(
 
 const skillSchema = tagged<SkillDef, 'type'>('type', { slash: slashSkillSchema, targetPulse: pulseSkillSchema });
 
+const ultimateSchema = obj<UltimateDef>({
+  id: idText(),
+  name: nonEmptyText(),
+  description: nonEmptyText(),
+  type: oneOf<UltimateDef['type']>({ bloom: true, downpour: true }),
+  damage: positive(),
+  radiusPx: positive(),
+  range: nonNegative(),
+  duration: positiveInt(),
+  pulseTimesMs: list(nonNegativeInt(), { min: 1 }),
+  vfxColor: hexColor(),
+  slowPercent: num({ min: 0, max: 90 }),
+  slowLingerMs: nonNegativeInt(),
+}, {
+  refine: (ult, path, out) => {
+    for (const key of ['range', 'slowPercent', 'slowLingerMs'] as const) {
+      if (ult.type === 'bloom' && ult[key] !== 0) {
+        report(out, joinPath(path, key), '개화는 대상 탐색·둔화를 사용하지 않으므로 0이어야 합니다');
+      } else if (ult.type === 'downpour' && ult[key] === 0) {
+        report(out, joinPath(path, key), '폭우의 대상 탐색 거리·둔화율·잔여 시간은 양수여야 합니다');
+      }
+    }
+  },
+});
+
 /** 마스코트 고정 값 네 개(cosmeticOnly/hasCollision/targetable/canAttack)의 공통 이유 */
 const MASCOT_COSMETIC_REASON = '마스코트는 캐릭터를 따라다니는 장식(cosmeticOnly)만 구현되어 있다';
 
@@ -1166,6 +1205,7 @@ const characterSchema = obj<CharacterDef>({
   stats: statsSchema,
   startingWeaponId: nonEmptyText(),
   skill: skillSchema,
+  ultimate: ultimateSchema,
   mascot: mascotSchema,
   hubLines: list(nonEmptyText()),
 });
@@ -1686,6 +1726,29 @@ const dialoguesSchema = obj<Dialogues>({
   return: dialogueListSchema,
 });
 
+/** 같은 틱에 여러 파동이 겹치거나 마지막 파동이 종료 틱으로 밀리는 데이터를 거부한다. */
+function checkUltimateTiming(data: GameData, _path: string, out: string[]): void {
+  const { tickHz, ultimate } = data.meta.rules;
+  const ticks = (timeMs: number) => msToTicksCeil(timeMs, tickHz);
+  if (!Number.isSafeInteger(ticks(ultimate.invulnerableMs))) {
+    report(out, 'meta.rules.ultimate.invulnerableMs', '무적 틱 수가 안전 정수 범위를 벗어납니다');
+  }
+  data.characters.forEach((character, i) => {
+    const path = joinPath(indexPath('characters', i, character), 'ultimate');
+    const { duration, pulseTimesMs, slowLingerMs } = character.ultimate;
+    const end = ticks(duration);
+    if (!Number.isSafeInteger(end)) report(out, path + '.duration', '지속 틱 수가 안전 정수 범위를 벗어납니다');
+    if (!Number.isSafeInteger(ticks(slowLingerMs))) report(out, path + '.slowLingerMs', '둔화 틱 수가 안전 정수 범위를 벗어납니다');
+    if (pulseTimesMs[0] !== 0) report(out, path + '.pulseTimesMs[0]', '첫 파동은 시전 즉시(0ms) 발동해야 합니다');
+    pulseTimesMs.forEach((at, j) => {
+      const tick = ticks(at);
+      const field = path + '.pulseTimesMs[' + j + ']';
+      if (tick >= end) report(out, field, '파동은 궁극기 종료 틱보다 먼저 발생해야 합니다');
+      if (j > 0 && tick <= ticks(pulseTimesMs[j - 1])) report(out, field, '앞 파동보다 한 틱 이상 늦어야 합니다');
+    });
+  });
+}
+
 const gameDataSchema = obj<GameData>({
   meta: metaSchema,
   hub: hubSchema,
@@ -1696,7 +1759,7 @@ const gameDataSchema = obj<GameData>({
   dungeon: dungeonSchema,
   upgrades: list(upgradeSchema, { uniqueIds: true }),
   dialogues: dialoguesSchema,
-});
+}, { refine: checkUltimateTiming });
 
 // ---------------------------------------------------------------------------
 // 교차 참조 검사 (방어적 접근: 구조가 망가진 부분은 건너뛰고 확인 가능한 항목만 보고)

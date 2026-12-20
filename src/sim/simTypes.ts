@@ -39,6 +39,8 @@ export interface InputSnapshot {
   skillHeld: boolean;
   /** 이번 틱 회피 입력 (누를 때만, 길게 눌러도 반복하지 않음) */
   dodgePressed: boolean;
+  /** 게이지가 찬 상태의 새 입력만 소비한다. */
+  ultimatePressed: boolean;
   /** 상호작용(E): 직전 sample 이후 새로 눌림 (엣지) */
   interactPressed: boolean;
 }
@@ -51,6 +53,7 @@ export const EMPTY_INPUT: Readonly<InputSnapshot> = Object.freeze({
   skillPressed: false,
   skillHeld: false,
   dodgePressed: false,
+  ultimatePressed: false,
   interactPressed: false,
 });
 
@@ -171,6 +174,17 @@ export interface PulseActiveState {
 
 export type ActiveSkillState = SlashActiveState | PulseActiveState;
 
+/** 시전 때 확정한 중심과 범위를 유지한다. endTick 은 배타적이다. */
+export interface UltimateState extends Vec2 {
+  id: string;
+  startTick: number;
+  endTick: number;
+  radiusPx: number;
+  nextPulseIndex: number;
+  /** 개화의 탄 소거는 파동을 발동한 틱에만 일어난다. */
+  lastPulseTick: number;
+}
+
 export interface PlayerState {
   characterId: string;
   x: number;
@@ -190,7 +204,7 @@ export interface PlayerState {
   mp: number;
   maxMp: number;
   alive: boolean;
-  /** tick < invulnEndTick 이면 무적 (피격·회피·입장 무적 공통) */
+  /** tick < invulnEndTick 이면 무적 (피격·회피·궁극기·입장 무적 공통) */
   invulnEndTick: number;
   /** 방어막 지연 시계의 원점 틱 (마지막 '수락된' 피격 또는 전투 시작) */
   shieldClockStartTick: number;
@@ -209,6 +223,9 @@ export interface PlayerState {
   skill: ActiveSkillState | null;
   dodgeReadyTick: number;
   dodge: DodgeState | null;
+  /** 방이 바뀌어도 유지하는 충전율(0~100) */
+  ultimateGauge: number;
+  ultimate: UltimateState | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -230,6 +247,8 @@ interface CombatantBase {
   facingDeg: number;
   /** 마지막으로 피해를 받은 틱 (렌더러 히트 플래시용, 없으면 -1) */
   lastHitTick: number;
+  /** tick < slowEndTick 이면 폭우 둔화가 적용된다. */
+  slowEndTick: number;
 }
 
 /** grace: 입장 유예(entryGraceMs) / move: 밴드 이동·후퇴 / windup: 선딜(정지) / charge: 돌진 중 / recovery: 후딜(정지) */
@@ -361,7 +380,7 @@ export type InteractionPrompt =
 // ---------------------------------------------------------------------------
 
 /** 적 피해 출처. 'debug' 는 디버그 명령(damageBoss) 전용 */
-export type EnemyDamageSource = 'swing' | 'projectile' | 'impact' | 'slash' | 'pulse' | 'debug';
+export type EnemyDamageSource = 'swing' | 'projectile' | 'impact' | 'slash' | 'pulse' | 'ultimate' | 'debug';
 
 export type SimEvent =
   | { type: 'roomEntered'; roomIndex: number; kind: RoomKind; name: string }
@@ -392,7 +411,10 @@ export type SimEvent =
     }
   | { type: 'enemyKilled'; uid: number; defId: string; isBoss: boolean; x: number; y: number }
   | { type: 'impact'; weaponId: string; x: number; y: number; radiusPx: number; color: string }
-  | { type: 'bulletErased'; x: number; y: number; by: 'swing' | 'slash'; color: string }
+  | { type: 'bulletErased'; x: number; y: number; by: 'swing' | 'slash' | 'ultimate'; color: string }
+  | { type: 'ultimateCast'; ultimateId: string; characterId: string; x: number; y: number; radiusPx: number }
+  | { type: 'ultimatePulse'; ultimateId: string; index: number; x: number; y: number; radiusPx: number }
+  | { type: 'ultimateReady'; characterId: string }
   | {
       type: 'skillCast';
       skillId: string;

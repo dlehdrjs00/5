@@ -2,7 +2,9 @@
  * 전투 판정 단계: eraseProjectiles · damageEnemies · damagePlayer · recoverIfAlive.
  * 명세: IMPLEMENTATION_SPEC §2.8, §2.9, §2.11, §2.12
  */
-import { circleIntersectsSector, segmentCircleFirstContact } from './geometry';
+import { circleIntersectsSector, circlesOverlap, segmentCircleFirstContact } from './geometry';
+import { chargeOnDamage } from './gauge';
+import { cancelUltimate } from './ultimate';
 import { emit, findLiveCombatant, SIM_EPS, type SimState } from './internalTypes';
 import type { Combatant } from './simTypes';
 import { hasReached, msToTicksCeil } from './time';
@@ -12,22 +14,26 @@ import { hasReached, msToTicksCeil } from './time';
 // ---------------------------------------------------------------------------
 
 /**
- * 참격은 부채꼴 안의 모든 적 탄을, 평타는 지울 수 있는 종류의 적 탄만 제거한다.
- * 지면 폭발·돌진은 투사체가 아니므로 둘 다 막을 수 없다.
+ * 개화 파동과 참격은 각 범위의 모든 적 탄을, 평타는 지울 수 있는 종류의 적 탄만 제거한다.
+ * 지면 폭발·돌진은 투사체가 아니므로 소거되지 않는다.
  */
 export function eraseProjectilesPhase(s: SimState): void {
   const p = s.player;
   const swing = p.swing?.canClearBullets ? p.swing : null;
   const skillDef = s.character.skill;
   const slash = p.skill?.type === 'slash' && skillDef.canClearBullets ? p.skill : null;
-  if (swing === null && slash === null) return;
+  const bloom = s.character.ultimate.type === 'bloom' && p.ultimate?.lastPulseTick === s.tick ? p.ultimate : null;
+  if (swing === null && slash === null && bloom === null) return;
   const kinds = s.rules.attacks.canClearAttackKinds;
   for (const pr of s.projectiles) {
     if (pr.dead || pr.owner !== 'enemy') continue;
     const kind = pr.attackKind;
-    let by: 'swing' | 'slash';
+    let by: 'swing' | 'slash' | 'ultimate';
     let color: string;
-    if (
+    if (bloom !== null && circlesOverlap(bloom.x, bloom.y, bloom.radiusPx, pr.x, pr.y, pr.radius)) {
+      by = 'ultimate';
+      color = s.character.ultimate.vfxColor;
+    } else if (
       slash !== null &&
       circleIntersectsSector(pr.x, pr.y, pr.radius, slash.x, slash.y, slash.rangePx, slash.dirDeg, slash.arcDeg)
     ) {
@@ -55,6 +61,7 @@ export function eraseProjectilesPhase(s: SimState): void {
 function killCombatant(s: SimState, c: Combatant): void {
   c.alive = false;
   c.hp = 0;
+  c.slowEndTick = 0;
   emit(s, { type: 'enemyKilled', uid: c.uid, defId: c.defId, isBoss: c.isBoss, x: c.x, y: c.y });
   s.shardsEarned += s.data.hub.economy.reward.perKill;
 }
@@ -80,6 +87,7 @@ export function damageEnemiesPhase(s: SimState): void {
       y: c.y,
       source: d.source,
     });
+    chargeOnDamage(s, d, c.hp <= 0);
     if (c.hp <= 0) killCombatant(s, c);
   }
   pending.length = 0;
@@ -143,6 +151,7 @@ function applyPlayerHit(s: SimState, amount: number, sourceKind: string): void {
 /** 플레이어 사망 → outcome = returnOutcomeByEvent.playerHpZero */
 export function killPlayer(s: SimState): void {
   const p = s.player;
+  cancelUltimate(s);
   p.hp = 0;
   p.alive = false;
   emit(s, { type: 'playerDied' });

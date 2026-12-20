@@ -4,7 +4,7 @@
  * 흐름:
  *   init(data)  : 출격 정보(DungeonSceneData) 검증. 아니면 create 에서 허브로 돌아간다.
  *   create()    : RunSimulation → DebugBridge 등록 → DungeonRenderer(첫 방 구성) → DOM 화면 'dungeon'
- *                 (HudView · Toasts · SkillCutIn · ResultOverlay) → 화면 좌표 조작부와 InputManager.
+ *                 (HudView · Toasts · UltimateCutIn · ResultOverlay) → 화면 좌표 조작부와 InputManager.
  *                 결과 화면 확인 키 = UI 공용 키(Enter·NumpadEnter·Space) + meta.rules.defaultKeys.interact (키캡도 그 라벨).
  *   update()    : 고정 tickHz(60Hz) 누산기 루프. 프레임 delta 를 상한(MAX_FRAME_DELTA_MS) 안에서 누산하고
  *                 1000/tickHz ms 마다 1스텝, 프레임당 최대 MAX_STEPS_PER_FRAME 스텝(상한에 걸리면 남은 누적은 버린다).
@@ -40,7 +40,7 @@ import { InputMode, type InputKind } from '../systems/InputMode';
 import type { TouchLayout } from '../systems/touch/touchLayout';
 import { getPortraitDataUrl, getWeaponIconDataUrl } from '../systems/TextureBridge';
 import { hudCue, withCombatPortrait } from '../ui/combatExpressions';
-import { SkillCutIn } from '../ui/CutIn';
+import { UltimateCutIn } from '../ui/CutIn';
 import { HudView } from '../ui/HudView';
 import { ResultOverlay } from '../ui/ResultOverlay';
 import { ScreenLayer } from '../ui/ScreenLayer';
@@ -101,10 +101,10 @@ export class DungeonScene extends Phaser.Scene {
   private paused = false;
   private discardNextDelta = false;
   private hud: HudView | null = null;
-  /** 실제 피격 직후의 무적 종료 틱만 기억한다. 회피·방 입장의 무적은 피격이 아니다. */
+  /** 실제 피격 직후의 무적 종료 틱만 기억한다. 궁극기·회피·방 입장의 무적은 피격이 아니다. */
   private hudHitEndTick = 0;
   private toasts: Toasts | null = null;
-  private cutIn: SkillCutIn | null = null;
+  private cutIn: UltimateCutIn | null = null;
   private resultOverlay: ResultOverlay | null = null;
   private resultTimer: Phaser.Time.TimerEvent | null = null;
   /** 이번 런 결과를 runEnded 시점에 정산 대기로 1회 기록한다 */
@@ -169,8 +169,9 @@ export class DungeonScene extends Phaser.Scene {
 
     const screen = ui.createScreen(SCREEN_NAME);
     this.hud = new HudView(screen);
+    // 좁은 화면에서 컷인 유무에 따라 뒤따르는 일반 토스트의 가시성을 제어한다.
+    this.cutIn = new UltimateCutIn(screen);
     this.toasts = new Toasts(screen);
-    this.cutIn = new SkillCutIn(screen);
     const resultKeys = buildResultConfirmKeys(rules);
     this.resultOverlay = new ResultOverlay(screen, { confirmCodes: resultKeys.codes, confirmKeyLabel: resultKeys.keyLabel });
     this.connectControls(sim);
@@ -238,6 +239,7 @@ export class DungeonScene extends Phaser.Scene {
   }
 
   private setUiPaused(paused: boolean): void {
+    this.hud?.setPaused(paused);
     this.toasts?.setPaused(paused);
     this.cutIn?.setPaused(paused);
     this.resultOverlay?.setPaused(paused);
@@ -323,11 +325,12 @@ export class DungeonScene extends Phaser.Scene {
     for (const ev of events) {
       if (ev.type === 'roomEntered') {
         this.hudHitEndTick = 0;
+        this.cutIn?.stop();
       } else if (ev.type === 'playerDamaged') {
         this.hudHitEndTick = sim.player.invulnEndTick;
-      } else if (ev.type === 'skillCast' && context !== null) {
+      } else if (ev.type === 'ultimateCast' && context !== null) {
         // cutInPausesGame = false: 컷인은 클릭을 막지 않고 게임도 멈추지 않는다
-        this.cutIn?.play(withCombatPortrait(buildCutInInfo(context), context.characterId, 'skill'));
+        this.cutIn?.play(withCombatPortrait(buildCutInInfo(context), context.characterId, 'ultimate'));
       } else if (ev.type === 'runEnded') {
         this.beginEnding(ev.outcome);
       }

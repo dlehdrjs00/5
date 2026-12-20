@@ -22,6 +22,7 @@ const NO_KEYS: KeyInputSample = {
   skillHeld: false,
   skillPressed: false,
   dodgePressed: false,
+  ultimatePressed: false,
   interactPressed: false,
 };
 const NO_MOUSE: MouseInputSample = { attackHeld: false, attackPressed: false };
@@ -83,7 +84,16 @@ describe('이동 입력원 선택', () => {
   });
 });
 
-describe('공격·스킬·상호작용 병합', () => {
+describe('공격·스킬·궁극기·상호작용 병합', () => {
+  it('궁극기 입력을 키와 터치에서 독립적으로 받으며 동시에 눌러도 한 번만 전달한다', () => {
+    for (const fromKey of [false, true]) {
+      for (const fromTouch of [false, true]) {
+        const out = mergeInputs(keys({ ultimatePressed: fromKey }), NO_MOUSE, touch({ ultimatePressed: fromTouch }));
+        expect(out.ultimatePressed).toBe(fromKey || fromTouch);
+      }
+    }
+  });
+
   it('키 공격 누름과 터치 공격 누름이 같은 틱에 겹쳐도 pressed 는 한 번(불리언)', () => {
     const out = mergeInputs(
       keys({ attackPressed: true, attackHeld: true }),
@@ -127,6 +137,7 @@ describe('키보드만 있을 때는 이전 sample() 과 같다', () => {
       skillHeld: false,
       skillPressed: false,
       dodgePressed: true,
+      ultimatePressed: true,
       interactPressed: true,
     });
     expect(mergeInputs(k, NO_MOUSE, EMPTY_TOUCH_SAMPLE)).toEqual({
@@ -137,6 +148,7 @@ describe('키보드만 있을 때는 이전 sample() 과 같다', () => {
       skillPressed: false,
       skillHeld: false,
       dodgePressed: true,
+      ultimatePressed: true,
       interactPressed: true,
     });
   });
@@ -150,6 +162,7 @@ describe('키보드만 있을 때는 이전 sample() 과 같다', () => {
       skillPressed: false,
       skillHeld: false,
       dodgePressed: false,
+      ultimatePressed: false,
       interactPressed: false,
     });
   });

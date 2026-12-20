@@ -12,6 +12,8 @@ export const DEPTH = {
   door: 5,
   doorGlow: 6,
   floorItem: 8,
+  /** 넓은 궁극기 바닥 문양은 적의 예고·파편·캐릭터·탄환보다 항상 뒤. */
+  ultimate: 8.5,
   hitParticles: 9,
   telegraph: 10,
   shadow: 15,

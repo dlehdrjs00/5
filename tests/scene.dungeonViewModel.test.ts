@@ -40,9 +40,19 @@ describe('dungeonViewModel: 맥락/키 안내', () => {
     const data = freshData();
     const keys = data.meta.rules.defaultKeys;
     const hints = buildKeyHints(data.meta.rules);
-    expect(hints).toBe('WASD 이동 · J/Space/클릭 공격 · K/Shift 스킬 · L/C 회피 · E 상호작용');
+    expect(hints).toBe('WASD 이동 · J/Space/클릭 공격 · K/Shift 스킬 · L/C 회피 · Q/U 궁극기 · E 상호작용');
     expect(hints).toContain(keys.move.map(keyLabel).join(''));
     expect(hints).toContain(keyLabel(keys.interact));
+  });
+
+  it('재지정한 궁극기 키와 보조키가 패널·하단 안내에 함께 표시된다', () => {
+    const data = freshData();
+    data.meta.rules.defaultKeys.ultimate = 'KeyR';
+    const sim = new RunSimulation({ data, characterId: 'soha', seed: 5 });
+    const hud = buildHudState(sim, createDungeonViewContext(sim, NO_ASSETS));
+    expect(hud.ultimateKeyLabel).toBe('R/U');
+    expect(hud.keyHints).toContain('R/U 궁극기');
+    expect(hud.keyHints).not.toContain('Q/U');
   });
 
   it('맥락은 런 데이터의 캐릭터·통화·보스·전투 방 수를 담는다', () => {
@@ -91,6 +101,9 @@ describe('dungeonViewModel: HUD 상태', () => {
     expect(hud.dodgeKeyLabel).toBe(keyLabel(data.meta.rules.defaultKeys.dodge));
     expect(hud.dodgeCooldownMs).toBe(0);
     expect(hud.dodgeCooldownTotalMs).toBe(data.meta.rules.dodge.cooldownMs);
+    expect(hud.ultimateKeyLabel).toBe('Q/U');
+    expect(hud.ultimateName).toBe(soha?.ultimate.name);
+    expect(hud.ultimateGauge).toBe(0);
     expect(hud.currencyName).toBe(data.hub.economy.currency.name);
     expect(hud.shardsEarned).toBe(data.hub.economy.reward.start);
   });
@@ -186,14 +199,15 @@ describe('dungeonViewModel: HUD 상태', () => {
 });
 
 describe('dungeonViewModel: 컷인 / 결과', () => {
-  it('컷인은 스킬 이름·색과 skillCutInMs 를 쓴다', () => {
+  it('컷인은 궁극기 이름·색·한마디와 기존 skillCutInMs 를 쓴다', () => {
     const { data, ctx } = setup('yeonha');
     const yeonha = data.characters.find((c) => c.id === 'yeonha');
     expect(buildCutInInfo(ctx)).toEqual({
       portraitUrl: null,
       characterName: yeonha?.name,
-      skillName: yeonha?.skill.name,
-      color: yeonha?.skill.vfxColor,
+      ultimateName: yeonha?.ultimate.name,
+      line: UI_TEXT.cutInLine.downpour,
+      color: yeonha?.ultimate.vfxColor,
       durationMs: data.meta.rules.run.skillCutInMs,
     });
   });
@@ -300,7 +314,7 @@ describe('dungeonViewModel: 결과 화면 확인 키 (UI 공용 키 + 데이터 
     expect([...DIALOGUE_DEFAULT_ADVANCE_CODES].sort()).toEqual([...uiKeys].sort());
     expect([...RESULT_UI_CONFIRM_CODES].sort()).toEqual([...uiKeys].sort());
     const keys = raw.meta.rules.defaultKeys;
-    for (const code of [...keys.move, keys.attack, keys.skill, keys.interact]) {
+    for (const code of [...keys.move, keys.attack, keys.skill, keys.dodge, keys.ultimate, keys.interact]) {
       expect(RESULT_DEFAULT_CONFIRM_CODES).not.toContain(code);
       expect(DIALOGUE_DEFAULT_ADVANCE_CODES).not.toContain(code);
     }

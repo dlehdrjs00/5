@@ -1801,7 +1801,7 @@
   word-break: keep-all;
 }
 
-/* 우 패널: 스킬과 회피 */
+/* 우 패널. 세 아이콘 옆에 단축키를 놓고 긴 궁극기 이름은 아래 한 줄을 쓴다. */
 .ss-hud__section--abilities {
   margin-top: auto;
   display: grid;
@@ -1810,18 +1810,29 @@
 
 .ss-ability {
   display: grid;
+  grid-template-columns: 56px minmax(0, 1fr);
+  grid-template-areas: 'icon head' 'status status';
   justify-items: center;
-  gap: 8px;
-  padding: 7px 8px;
+  align-items: center;
+  gap: 4px 6px;
+  padding: 6px 8px;
   background: rgba(255, 255, 255, 0.04);
   box-shadow: inset 0 0 0 2px var(--ss-well-line);
 }
 
+.ss-ability .ss-cd,
+.ss-ability .ss-ultimate {
+  grid-area: icon;
+  width: 56px;
+  height: 56px;
+}
+
 .ss-ability__head {
+  grid-area: head;
   display: flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: space-between;
-  width: 100%;
+  gap: 4px;
 }
 
 .ss-ability__head .ss-label {
@@ -1829,7 +1840,12 @@
   color: var(--ss-muted);
 }
 
+.ss-ability__head .ss-key {
+  margin: 0;
+}
+
 .ss-ability__status {
+  grid-area: status;
   text-align: center;
   color: var(--ss-ink);
   word-break: keep-all;
@@ -2245,7 +2261,7 @@
   font-weight: 700;
 }
 
-/* ───────────────────────── 스킬 컷인 ───────────────────────── */
+/* ───────────────────────── 궁극기 컷인 ───────────────────────── */
 .ss-cutin-layer {
   position: absolute;
   left: var(--world-x, 160px);
@@ -2374,6 +2390,11 @@
   background: #ffffff;
   text-shadow: none;
   letter-spacing: 2px;
+}
+
+.ss-cutin__line {
+  color: var(--ss-ink-soft);
+  white-space: nowrap;
 }
 
 .ss-cutin__skill {
@@ -2742,6 +2763,11 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .ss-cutin,
+  .ss-cutin__band,
+  .ss-cutin__streaks,
+  .ss-cutin__content,
+  .ss-hud.is-touch ~ .ss-cutin-layer .ss-cutin,
   .ss-result__weather,
   .ss-hub.is-depart-ready .ss-hub__depart-btn,
   .ss-pip[data-status='current'] i,

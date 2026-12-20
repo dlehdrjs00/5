@@ -25,6 +25,7 @@ import type {
 } from './simTypes';
 import { aimFromVector } from './targeting';
 import { msToTicksCeil } from './time';
+import { cancelUltimate } from './ultimate';
 
 // ---------------------------------------------------------------------------
 // 생성
@@ -51,6 +52,7 @@ export function createEnemy(s: SimState, defId: string, x: number, y: number, sp
     alive: true,
     facingDeg: facingToPlayer(s, c.x, c.y),
     lastHitTick: -1,
+    slowEndTick: 0,
     isBoss: false,
     ai: 'grace',
     stateStartTick: s.tick,
@@ -80,6 +82,7 @@ export function createBoss(s: SimState): BossState {
     alive: true,
     facingDeg: facingToPlayer(s, c.x, c.y),
     lastHitTick: -1,
+    slowEndTick: 0,
     isBoss: true,
     phase: 1,
     cycleIndex: 0,
@@ -198,6 +201,7 @@ function spawnNormalEnemies(s: SimState, plan: RoomPlan): void {
 /** 이전 방의 일시 상태를 모두 초기화 (투사체·swing·스킬·회피·텔레그래프·대기 피격·바닥 아이템) */
 function resetRoomTransients(s: SimState): void {
   const p = s.player;
+  cancelUltimate(s);
   // discardFloorItemsOnRoomExit — returnAllowed = false 이므로 남겨 두어도 다시 주울 수 없어 항상 비운다
   s.floorItems.length = 0;
   if (!s.data.dungeon.loot.keepEquippedAcrossRooms) p.lootWeaponId = null;
@@ -337,6 +341,7 @@ function livingEnemyCount(s: SimState): number {
 /** clearRoomCancels 일괄 취소 */
 function applyClearCancels(s: SimState): void {
   const p = s.player;
+  cancelUltimate(s);
   for (const key of s.rules.run.clearRoomCancels) {
     switch (key) {
       case 'attacks':

@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { computeTouchLayout } from '../src/systems/touch/touchLayout';
 import { CooldownIcon, type CooldownState } from '../src/ui/CooldownIcon';
+import { UltimateIcon } from '../src/ui/UltimateIcon';
 import { TouchControlsView } from '../src/ui/TouchControlsView';
 
 class ElementStub {
@@ -78,19 +79,42 @@ describe('PC·터치 쿨타임 아이콘', () => {
     expect(root.child('ss-cd__ring').animate).not.toHaveBeenCalled();
   });
 
-  it('터치 아이콘은 각각의 남은 시간과 누름 상태만 반영하고 예약 버튼은 렌더하지 않는다', () => {
+  it.each(['soha', 'yeonha'])('%s 충전량은 100이 되어야 점등되고, 소비 직후 0으로 돌아간다', characterId => {
+    const icon = new UltimateIcon();
+    const root = icon.el as unknown as ElementStub;
+    const label = root.child('ss-ultimate__percent');
+    for (const ultimateGauge of [0, 0.1, 43.5, 99.99, 100, 100, 0]) {
+      icon.update({ characterId, ultimateGauge });
+      const shown = Math.floor(ultimateGauge) + '%';
+      expect(root.dataset).toEqual({
+        action: 'ultimate', theme: characterId, state: ultimateGauge === 100 ? 'ready' : 'charging',
+      });
+      expect(label.textContent).toBe(shown);
+      expect(root.style.setProperty).toHaveBeenLastCalledWith('--ultimate-fill', shown);
+    }
+    expect(root.style.setProperty).toHaveBeenCalledTimes(5);
+  });
+
+  it('각 터치 아이콘은 누름과 남은 시간·게이지를 독립적으로 갱신한다', () => {
     const host = new ElementStub();
     const view = new TouchControlsView(host as unknown as HTMLElement);
     const layout = computeTouchLayout({ width: 568, height: 270, insets: { top: 0, left: 0, bottom: 21, right: 47 } });
     const state = {
       visible: true, layout, stick: null, interactLabel: null, prompt: null,
-      held: { attack: true, dodge: true, skill: false, interact: false },
-      cooldowns: { ...initial, characterId: 'yeonha', skillCooldownMs: 3167, dodgeCooldownMs: 800 },
+      held: { attack: true, dodge: true, skill: false, ultimate: true, interact: false },
+      cooldowns: { ...initial, characterId: 'yeonha', ultimateGauge: 100, skillCooldownMs: 3167, dodgeCooldownMs: 800 },
     };
     view.update(state);
     const surface = host.child('ss-touch');
     expect(surface.children.filter(el => el.dataset.touchBtn && !el.hidden)
-      .map(el => el.dataset.touchBtn).sort()).toEqual(['attack', 'dodge', 'skill']);
+      .map(el => el.dataset.touchBtn).sort()).toEqual(['attack', 'dodge', 'skill', 'ultimate']);
+    const button = surface.child('ss-touch__btn--ultimate');
+    const ult = button.child('ss-ultimate');
+    expect(button.style.setProperty).toHaveBeenCalledWith('left', layout.ultimate.hit.x + 'px');
+    expect(button.style.setProperty).toHaveBeenCalledWith('top', layout.ultimate.hit.y + 'px');
+    expect(button.classList.toggle).toHaveBeenCalledWith('is-held', true);
+    expect(ult.dataset).toEqual({ action: 'ultimate', theme: 'yeonha', state: 'ready' });
+    expect(ult.child('ss-ultimate__percent').textContent).toBe('100%');
     const skill = surface.child('ss-touch__btn--skill').child('ss-cd');
     const dodgeButton = surface.child('ss-touch__btn--dodge');
     const dodge = dodgeButton.child('ss-cd');
@@ -100,7 +124,9 @@ describe('PC·터치 쿨타임 아이콘', () => {
     expect(skill.child('ss-cd__time').textContent).toBe('3.2');
     expect(dodge.child('ss-cd__time').textContent).toBe('0.8');
     view.hide();
-    view.update({ ...state, cooldowns: initial });
+    view.update({ ...state, cooldowns: { ...initial, ultimateGauge: 3.9 } });
+    expect(ult.dataset.state).toBe('charging');
+    expect(ult.child('ss-ultimate__percent').textContent).toBe('3%');
     expect(skill.child('ss-cd__ring').animate).not.toHaveBeenCalled();
     expect(dodge.child('ss-cd__ring').animate).not.toHaveBeenCalled();
   });

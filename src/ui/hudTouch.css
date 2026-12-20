@@ -73,4 +73,9 @@
   .ss-hud.is-touch ~ .ss-cutin-layer .ss-cutin {
     top: 26%;
   }
+
+  /* 방 진입 직후 궁극기를 쓰면 알림이 얼굴 위에 쌓인다. 알림 목록과 결과 경고는 보존한다. */
+  .ss-hud.is-touch ~ .ss-cutin-layer:not(:empty) ~ .ss-toasts:not(.is-raised) {
+    visibility: hidden;
+  }
 }

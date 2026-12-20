@@ -2,7 +2,7 @@
  * 던전 HUD — 1280×720 디자인 좌표 기준, 월드 영역(layout.world)은 CSS 변수(--world-*)로 비워 둔다.
  *
  * - 좌 패널 (x 0 ~ world.x): 작은 포트레이트(96×128, 192×256 원본을 부드럽게 축소) + 이름 + HP/방어막/MP 바, 무적 표시.
- * - 우 패널 (x world.x+world.w ~ width): 기본·루팅 무기 슬롯, 스킬·회피 아이콘과 쿨타임.
+ * - 우 패널 (x world.x+world.w ~ width): 기본·루팅 무기 슬롯, 스킬·회피 쿨타임과 궁극기 충전량.
  * - 상단 바 (y 0 ~ world.y): 던전명 · 방 이름 · 진행 핍, 이번 런 획득 통화.
  * - 보스 HP 바: 보스가 있으면 상단 바 가운데, 진행 핍 오른쪽 (이름 + 페이즈 + HP + 바 + 2페이즈 임계선).
  *   월드 영역을 덮지 않아 위쪽 벽 근처의 탄·보스·플레이어가 가려지지 않는다. 보스가 있는 동안(.has-boss)은
@@ -16,6 +16,8 @@
 import './hudTouch.css';
 import type { HudBossInfo, HudRoomPip, HudState, HudWeaponSlot } from './uiTypes';
 import { CooldownIcon } from './CooldownIcon';
+import { UltimateIcon } from './UltimateIcon';
+import { UiClock } from './UiClock';
 import { PortraitFrame } from './PortraitFrame';
 import {
   Memo,
@@ -182,18 +184,16 @@ class WeaponSlotView {
 }
 
 /** PC 우측의 단축키와 아이콘. 초 숫자와 마스크는 터치와 동일한 컴포넌트에서 그린다. */
-class AbilityBox {
+class AbilityBox<T extends CooldownIcon | UltimateIcon> {
   readonly el: HTMLElement;
-  readonly icon: CooldownIcon;
   private readonly label: Memo<string>;
   private readonly key: Memo<string>;
   private readonly status: Memo<string>;
 
-  constructor(private readonly action: 'skill' | 'dodge') {
+  constructor(readonly icon: T) {
     const label = h('span', { className: 'ss-label' });
     const key = keyCap('');
     const status = h('div', { className: 'ss-ability__status' });
-    this.icon = new CooldownIcon(action);
     this.el = h('div', { className: 'ss-ability' }, [
       h('div', { className: 'ss-ability__head' }, [label, key]),
       this.icon.el,
@@ -206,14 +206,18 @@ class AbilityBox {
 
   update(state: HudState): void {
     this.icon.update(state);
-    if (this.action === 'skill') {
+    if (this.icon.action === 'skill') {
       this.key.set(state.skillKeyLabel);
       this.label.set(state.skillActive ? UI_TEXT.skillActive : UI_TEXT.skillTitle);
       this.status.set(state.skillName);
-    } else {
+    } else if (this.icon.action === 'dodge') {
       this.key.set(state.dodgeKeyLabel);
       this.label.set(UI_TEXT.dodgeTitle);
       this.status.set(state.dodgeCooldownMs > 0 ? UI_TEXT.cooldownLabel : UI_TEXT.skillReady);
+    } else {
+      this.key.set(state.ultimateKeyLabel);
+      this.label.set(UI_TEXT.ultimateTitle);
+      this.status.set(state.ultimateName);
     }
   }
 }
@@ -327,8 +331,10 @@ export class HudView {
   private readonly mpBar: ResourceBar;
   private readonly starterSlot: WeaponSlotView;
   private readonly lootSlot: WeaponSlotView;
-  private readonly skillBox = new AbilityBox('skill');
-  private readonly dodgeBox = new AbilityBox('dodge');
+  private readonly skillBox = new AbilityBox(new CooldownIcon('skill'));
+  private readonly dodgeBox = new AbilityBox(new CooldownIcon('dodge'));
+  private readonly ultimateBox = new AbilityBox(new UltimateIcon());
+  private readonly clock = new UiClock();
   private touchMode = false;
   private readonly pipsView: RoomPipsView;
   private readonly bossBar: BossBarView;
@@ -382,7 +388,9 @@ export class HudView {
         this.starterSlot.el,
         this.lootSlot.el,
       ]),
-      h('div', { className: 'ss-hud__section ss-hud__section--abilities' }, [this.skillBox.el, this.dodgeBox.el]),
+      h('div', { className: 'ss-hud__section ss-hud__section--abilities' }, [
+        this.skillBox.el, this.dodgeBox.el, this.ultimateBox.el,
+      ]),
     ]);
 
     // ── 상단 바 (보스 바는 진행 핍 오른쪽 — 월드 영역 밖) ──
@@ -438,6 +446,11 @@ export class HudView {
     parent.appendChild(this.root);
   }
 
+  /** 터치 조작부는 정지 동안 숨기고, PC HUD의 링 등은 그 자리에서 멈춘다. */
+  setPaused(paused: boolean): void {
+    if (!this.destroyed) this.clock.setPaused(paused, this.root);
+  }
+
   /** 키 라벨과 DOM 은 유지해 두고 표시 모드만 전환한다. */
   setTouchMode(touch: boolean): void {
     if (this.destroyed || this.touchMode === touch) return;
@@ -466,6 +479,7 @@ export class HudView {
     if (!this.touchMode) {
       this.skillBox.update(state);
       this.dodgeBox.update(state);
+      this.ultimateBox.update(state);
     }
 
     // 상단 바

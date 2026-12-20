@@ -6,7 +6,7 @@
  * 규칙
  * - 안전 틀(frame): 뷰포트에서 각 변을 max(safe-area-inset, 8) 만큼 들인 사각형. 그 너비가 W.
  * - W ≥ 600 이면 일반 배치, 미만이면 좁은 배치. 왼쪽 패드 = 플로팅 스틱 영역(128/116).
- * - 오른쪽 패드: 모서리의 공격(지름 64/60)을 중심으로 회피·궁극기 자리·스킬(52/48)을
+ * - 오른쪽 패드: 모서리의 공격(지름 64/60)을 중심으로 회피·궁극기·스킬(52/48)을
  *   0°·45°·90°에 배치한다. 접근이 잦은 회피는 엄지를 짧게 뻗어 닿고, 상호작용은 그 왼쪽에 둔다. 히트 영역은 서로 겹치지 않는 외접 정사각형.
  * - 가운데 안내: 양 패드에서 8px씩 띄운 빈자리 안에 최대 너비 480px, 아래 변 = 안전 틀 아래 변,
  *   줄높이 18 · 상하 여백 6 · 최대 3줄.
@@ -52,7 +52,7 @@ export const TOUCH_LAYOUT = {
   attackDCompact: 60,
   smallD: 52,
   smallDCompact: 48,
-  /** 공격 중심에서 궁극기 자리·스킬 중심까지의 거리 */
+  /** 공격 중심에서 궁극기·스킬 중심까지의 거리 */
   arcR: 90,
   arcRCompact: 82,
   /** 하단 버튼 사이의 간격. 양옆 버튼이 붙지 않도록 외접 사각형 기준으로 잰다. */
@@ -83,7 +83,6 @@ export interface TouchLayout {
   rightPad: Rect;
   attack: CircleButton;
   dodge: CircleButton;
-  /** 2.1-B의 예약 좌표만 제공한다. 2.1-A에서는 렌더링·히트 테스트에 참여하지 않는다. */
   ultimate: CircleButton;
   skill: CircleButton;
   interact: CircleButton;
@@ -91,7 +90,7 @@ export interface TouchLayout {
   prompt: { x: number; width: number; bottom: number; maxHeight: number };
 }
 
-export type TouchZone = 'stick' | 'attack' | 'dodge' | 'skill' | 'interact';
+export type TouchZone = 'stick' | 'attack' | 'dodge' | 'ultimate' | 'skill' | 'interact';
 
 /** 유한한 양수만 그대로, 나머지(NaN·무한대·음수)는 0 */
 function nonNegative(value: unknown): number {
@@ -179,6 +178,7 @@ export function hitTestZone(layout: TouchLayout, x: number, y: number): TouchZon
   if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
   if (inside(layout.attack.hit, x, y)) return 'attack';
   if (inside(layout.dodge.hit, x, y)) return 'dodge';
+  if (inside(layout.ultimate.hit, x, y)) return 'ultimate';
   if (inside(layout.skill.hit, x, y)) return 'skill';
   if (inside(layout.interact.hit, x, y)) return 'interact';
   if (inside(layout.leftPad, x, y)) return 'stick';

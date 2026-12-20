@@ -76,9 +76,9 @@ const files = Object.entries(EXPRESSION_REGISTRY).flatMap(([character, expressio
 );
 
 describe('LD 표정 원본과 게임 데이터 무결성', () => {
-  it('2.1-A 전투 데이터의 해시 및 기존 Phaser 매핑을 고정한다', async () => {
+  it('2.1-B 전투 데이터의 해시 및 기존 Phaser 매핑을 고정한다', async () => {
     const bytes = readFileSync(new URL('../src/data/sunshower_mvp.json', import.meta.url));
-    expect(await sha256(bytes)).toBe('32ecd5a13480b74a3153ec8d2f1f6f0cb4cfc31e9b5135f20a770c2bff69667f');
+    expect(await sha256(bytes)).toBe('e665a18d51508b0d61a94ddf2f19e4248373b1edbc4528ce2d05e9f8fe565ca8');
     expect(ASSET_FILE_MAP).toEqual({
       'sd.soha': 'sd/soha_sd.png',
       'sd.yeonha': 'sd/yeonha_sd.png',

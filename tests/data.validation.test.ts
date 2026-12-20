@@ -827,15 +827,18 @@ describe('validateGameData — defaultKeys', () => {
   const attackAux = bindings.codes.attack.filter((code) => code !== keys.attack);
   const skillAux = bindings.codes.skill.filter((code) => code !== keys.skill);
   const dodgeAux = bindings.codes.dodge.filter((code) => code !== keys.dodge);
+  const ultimateAux = bindings.codes.ultimate.filter((code) => code !== keys.ultimate);
 
   it('동봉 JSON 의 기본 키는 서로 다르고 다른 동작의 보조 키와 겹치지 않는다', () => {
-    const all = [...keys.move, keys.attack, keys.skill, keys.dodge, keys.interact];
+    const all = [...keys.move, keys.attack, keys.skill, keys.dodge, keys.ultimate, keys.interact];
     expect(new Set(all).size).toBe(all.length);
     expect(attackAux.length).toBeGreaterThan(0);
     expect(skillAux.length).toBeGreaterThan(0);
     expect(keys.dodge).toBe('KeyL');
     expect(dodgeAux).toContain('KeyC');
-    for (const aux of [...attackAux, ...skillAux, ...dodgeAux]) expect(all).not.toContain(aux);
+    expect(keys.ultimate).toBe('KeyQ');
+    expect(ultimateAux).toContain('KeyU');
+    for (const aux of [...attackAux, ...skillAux, ...dodgeAux, ...ultimateAux]) expect(all).not.toContain(aux);
   });
 
   it('KeyboardEvent.code 형식이 아니면 거부하고, 한 글자 키는 바꿔 쓸 코드를 알려 준다', () => {
@@ -863,6 +866,10 @@ describe('validateGameData — defaultKeys', () => {
     const interact = cloneRaw();
     interact.meta.rules.defaultKeys.interact = keys.move[3];
     expectProblem(validateGameData(interact), 'meta.rules.defaultKeys.interact', 'move[3]');
+
+    const ultimate = cloneRaw();
+    ultimate.meta.rules.defaultKeys.ultimate = keys.skill;
+    expectProblem(validateGameData(ultimate), 'meta.rules.defaultKeys.ultimate', 'skill');
   });
 
   it('InputManager 보조 키를 다른 동작의 기본 키로 쓰면 거부하고, 같은 동작이면 허용한다', () => {
@@ -882,11 +889,77 @@ describe('validateGameData — defaultKeys', () => {
     skill.meta.rules.defaultKeys.skill = dodgeAux[0];
     expectProblem(validateGameData(skill), 'meta.rules.defaultKeys.skill', 'dodge');
 
+    const conflict = cloneRaw();
+    conflict.meta.rules.defaultKeys.dodge = ultimateAux[0];
+    expectProblem(validateGameData(conflict), 'meta.rules.defaultKeys.dodge', 'ultimate');
+
     const sameAction = cloneRaw();
     sameAction.meta.rules.defaultKeys.attack = attackAux[0];
     sameAction.meta.rules.defaultKeys.skill = skillAux[0];
     sameAction.meta.rules.defaultKeys.dodge = dodgeAux[0];
+    sameAction.meta.rules.defaultKeys.ultimate = ultimateAux[0];
     expect(validateGameData(sameAction)).toEqual([]);
+  });
+});
+
+describe('validateGameData — 궁극기', () => {
+  it('공용 무적 시간과 충전 경로별 수치는 양수이고 % 단위 충전량은 100을 넘지 않는다', () => {
+    const data = cloneRaw();
+    const rules = data.meta.rules.ultimate;
+    const keys = Object.keys(rules) as Array<keyof typeof rules>;
+    for (const key of keys) rules[key] = 0;
+    const problems = validateGameData(data);
+    for (const key of keys) expectProblem(problems, 'meta.rules.ultimate.' + key);
+    rules.killBonus = 101;
+    expectProblem(validateGameData(data), 'meta.rules.ultimate.killBonus', '100');
+  });
+
+  it.each([
+    { times: [], field: '' },
+    { times: [1, 100], field: '[0]' },
+    { times: [0, 60, 40], field: '[2]' },
+    { times: [0, 100, 100], field: '[2]' },
+    { times: [0, 101, 102], field: '[2]' }, // 60Hz에서 둘 다 7틱
+    { times: [0, 499], field: '[1]' }, // 500ms 이전이지만 발동은 종료 틱으로 밀린다
+    { times: [0, 500], field: '[1]' },
+  ])('파동 시각 검증 $times', ({ times, field }) => {
+    const data = cloneRaw();
+    data.characters[0].ultimate.pulseTimesMs = times;
+    expectProblem(validateGameData(data), 'characters[0:soha].ultimate.pulseTimesMs' + field);
+  });
+
+  it('개화의 미사용 값과 폭우의 둔화 하한을 구분한다', () => {
+    const data = cloneRaw();
+    data.characters[0].ultimate.slowPercent = 1;
+    data.characters[1].ultimate.slowPercent = 100;
+    const problems = validateGameData(data);
+    expectProblem(problems, 'characters[0:soha].ultimate.slowPercent');
+    expectProblem(problems, 'characters[1:yeonha].ultimate.slowPercent');
+    data.characters[0].ultimate.slowPercent = 0;
+    data.characters[1].ultimate.slowPercent = 90;
+    expect(validateGameData(data)).toEqual([]);
+  });
+
+  it('무적·파동·둔화 종료 틱이 안전 정수를 벗어나면 거부한다', () => {
+    const data = cloneRaw();
+    data.meta.rules.ultimate.invulnerableMs = 1e24;
+    data.characters[0].ultimate.duration = 1e24;
+    data.characters[1].ultimate.slowLingerMs = 1e24;
+    const problems = validateGameData(data);
+    expectProblem(problems, 'meta.rules.ultimate.invulnerableMs', '안전 정수');
+    expectProblem(problems, 'characters[0:soha].ultimate.duration', '안전 정수');
+    expectProblem(problems, 'characters[1:yeonha].ultimate.slowLingerMs', '안전 정수');
+  });
+
+  it('지원하지 않는 유형, 필수 필드 누락, 무한대와 알 수 없는 속성을 경로별로 표시한다', () => {
+    const data = cloneRaw();
+    const ult = data.characters[1].ultimate;
+    ult.type = 'dash';
+    removeField(ult, 'damage');
+    ult.radiusPx = Infinity;
+    setField(ult, 'selfCharge', true);
+    const problems = validateGameData(data);
+    for (const key of ['type', 'damage', 'radiusPx', 'selfCharge']) expectProblem(problems, 'characters[1:yeonha].ultimate.' + key);
   });
 });
 

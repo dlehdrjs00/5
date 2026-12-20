@@ -157,6 +157,10 @@ export interface HudState {
   dodgeKeyLabel: string;
   dodgeCooldownMs: number;
   dodgeCooldownTotalMs: number;
+  ultimateName: string;
+  ultimateKeyLabel: string;
+  /** 실제 충전량(0~100). 정수 표시는 아이콘에서만 한다. */
+  ultimateGauge: number;
   dungeonName: string;
   roomName: string;
   /** 현재 방 인덱스 (0 기반, RunSimView.roomIndex 와 같음) */
@@ -177,7 +181,8 @@ export interface HudState {
 export interface CutInInfo {
   portraitUrl: string | null;
   characterName: string;
-  skillName: string;
+  ultimateName: string;
+  line: string;
   color: string;
   /** meta.rules.run.skillCutInMs */
   durationMs: number;

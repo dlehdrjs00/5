@@ -14,6 +14,7 @@ import * as Phaser from 'phaser';
 import type { CharacterDef, GameData } from '../types/gameData';
 import type { BossState, EnemyState, PlayerState, RunSimView } from '../sim/simTypes';
 import { DEG2RAD } from '../sim/geometry';
+import { isWithin } from '../sim/time';
 import { AnimKeys, SpriteFrames, TextureKeys } from '../systems/textureKeys';
 import { DEPTH, entityDepth } from './depth';
 import { FALLBACK_COLORS, RENDER_COLORS, darkenColor, hexToNumber, lightenColor, mixColor } from './colors';
@@ -332,7 +333,10 @@ export class EntityLayer {
       : playerFlashState(timeMs, pv.hurtUntilMs, invulnerable, dodging);
     if (flash.hurtFlash) sprite.setTintFill(RENDER_COLORS.playerHurt);
     else sprite.clearTint();
-    sprite.setAlpha(flash.alpha);
+    // 큰 바닥 문양 위에서 시전자를 잃지 않도록 궁극기 무적 때만 점멸의 최저 불투명도를 높인다.
+    const protectedCast = p.ultimate && isWithin(view.tick, p.ultimate.startTick,
+      view.data.meta.rules.ultimate.invulnerableMs, view.tickHz);
+    sprite.setAlpha(protectedCast ? Math.max(0.75, flash.alpha) : flash.alpha);
 
     // 그림자 (발밑)
     const shadowW = frameSize(this.scene, this.shadowKey, 16, 6).w;
@@ -419,7 +423,7 @@ export class EntityLayer {
       if (!e.alive) continue;
       this.syncEnemy(view, e, timeMs);
     }
-    if (view.boss !== null && view.boss.alive) this.syncBoss(view.boss, timeMs);
+    if (view.boss !== null && view.boss.alive) this.syncBoss(view.boss, timeMs, view.tick);
     for (const [uid, v] of this.combatants) {
       if (v.seen) continue;
       this.destroyCombatant(v);
@@ -492,13 +496,14 @@ export class EntityLayer {
     const dirDeg = e.ai === 'windup' || e.ai === 'charge' ? e.lockedDirDeg : e.facingDeg;
     v.facingLeft = facingLeftOf(dirDeg, v.facingLeft);
     const shakeX = e.ai === 'windup' ? (Math.floor(timeMs / SHAKE_PERIOD_MS) % 2 === 0 ? -1 : 1) : 0;
+    v.baseTint = view.tick < e.slowEndTick ? 0x94fff4 : null;
     this.placeCombatant(v, e.x + shakeX, e.y, e.radius, timeMs);
     playLoop(v.sprite, v.animKey, v.textureKey);
     setAnimSpeed(v.sprite, e.ai === 'charge' ? 2.5 : e.ai === 'windup' ? 1.8 : 1);
     if (e.ai === 'charge' && Math.random() < 0.5) this.vfx.droplets(e.x, e.y + e.radius * 0.5, lightenColor(v.color, 0.4), 1);
   }
 
-  private syncBoss(b: BossState, timeMs: number): void {
+  private syncBoss(b: BossState, timeMs: number, tick: number): void {
     let v = this.combatants.get(b.uid);
     if (v === undefined) {
       v = this.createCombatant(
@@ -518,6 +523,7 @@ export class EntityLayer {
     v.facingLeft = facingLeftOf(dirDeg, v.facingLeft);
     const shakeX = b.stage === 'windup' ? (Math.floor(timeMs / SHAKE_PERIOD_MS) % 2 === 0 ? -1 : 1) : 0;
     v.baseTint = b.phase === 2 ? mixColor(RENDER_COLORS.white, this.bossPhase2Color, 0.38) : null;
+    if (tick < b.slowEndTick) v.baseTint = mixColor(v.baseTint ?? RENDER_COLORS.white, 0x56fbed, 0.62);
     this.placeCombatant(v, b.x + shakeX, b.y, b.radius, timeMs);
     playLoop(v.sprite, v.animKey, v.textureKey);
     setAnimSpeed(v.sprite, b.stage === 'windup' ? 2 : b.stage === 'active' ? 1.6 : 1);
@@ -593,7 +599,9 @@ export class EntityLayer {
   private drawHpBars(view: RunSimView): void {
     const g = this.hpGfx;
     g.clear();
+    if (view.boss?.alive && view.tick < view.boss.slowEndTick) this.drawSlowMark(view.boss);
     for (const e of view.enemies) {
+      if (e.alive && view.tick < e.slowEndTick) this.drawSlowMark(e);
       if (!e.alive || e.hp >= e.maxHp || e.maxHp <= 0) continue;
       const v = this.combatants.get(e.uid);
       if (v === undefined) continue;
@@ -611,5 +619,24 @@ export class EntityLayer {
       g.fillStyle(darkenColor(v.color, 0.2), 1);
       g.fillRect(x, y + barPx - 1, fillW, 1);
     }
+  }
+
+  /** Canvas에서는 틴트가 보이지 않아 체력 바 옆에 작은 도트 물방울도 표시한다. */
+  private drawSlowMark(e: BossState | EnemyState): void {
+    const bar = placeEnemyHpBar(e.x, e.y, e.radius, this.safeArea);
+    const right = bar.x + bar.width + 6;
+    const x = right + 4 <= this.safeArea.right ? right : bar.x - 6;
+    const y = Math.max(this.safeArea.top, Math.min(this.safeArea.bottom - 9, bar.y - 4));
+    const g = this.hpGfx;
+    g.fillStyle(0x082349, 1);
+    g.fillRect(x - 1, y, 3, 9);
+    g.fillRect(x - 2, y + 2, 5, 6);
+    g.fillRect(x - 3, y + 4, 7, 3);
+    g.fillStyle(0x4ae5ec, 1);
+    g.fillRect(x, y + 1, 1, 7);
+    g.fillRect(x - 1, y + 3, 3, 4);
+    g.fillRect(x - 2, y + 5, 5, 1);
+    g.fillStyle(0xd5ffff, 1);
+    g.fillRect(x - 1, y + 4, 1, 2);
   }
 }

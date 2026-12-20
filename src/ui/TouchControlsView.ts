@@ -1,5 +1,5 @@
 /**
- * 터치 조작부 그림 — 크기 조정 없는 화면 좌표(CSS px) 호스트 위의 플로팅 스틱·공격·스킬·회피·상호작용 버튼과 가운데 안내.
+ * 터치 조작부 그림 — 크기 조정 없는 화면 좌표(CSS px) 호스트 위의 플로팅 스틱·공격·스킬·회피·궁극기·상호작용 버튼과 가운데 안내.
  *
  * - 표시 전용이다. 루트와 자손 전부 pointer-events: none — 마우스 클릭은 그대로 캔버스로 가고,
  *   터치 판정은 InputManager 가 같은 배치(TouchLayout)의 좌표로 한다. 이 그림은 입력을 받지도 만들지도 않는다.
@@ -9,11 +9,12 @@
  * - 가운데 안내 상자: 아래 변을 layout.prompt.bottom 에 고정, 너비 layout.prompt.width, 줄높이 18px·상하 여백 6px·
  *   최대 3줄(layout.prompt.maxHeight), overflow-wrap: anywhere, 전환 애니메이션 없이 즉시 바뀐다. prompt 가 null 이면 숨긴다.
  * - 스틱: state.stick 이 null 이면 스틱 영역 가운데의 쉬는 자리에 흐리게 그린다(어디를 누르면 되는지 보이게).
- * - E2E 훅: 루트 data-touch-controls, 버튼 data-touch-btn="attack|skill|dodge|interact", 스틱 data-touch-stick, 안내 data-touch-prompt.
+ * - E2E 훅: 루트 data-touch-controls, 버튼 data-touch-btn="attack|skill|dodge|ultimate|interact", 스틱 data-touch-stick, 안내 data-touch-prompt.
  */
 import './touchControls.css';
 import { h, memoClass, memoHidden, memoStyle, memoText, type Memo } from './dom';
 import { CooldownIcon, type CooldownState } from './CooldownIcon';
+import { UltimateIcon, type UltimateState } from './UltimateIcon';
 import { UI_TEXT } from './strings';
 import type { InteractionPrompt } from '../sim/simTypes';
 import { TOUCH_LAYOUT, type CircleButton, type TouchLayout } from '../systems/touch/touchLayout';
@@ -23,8 +24,8 @@ export interface TouchControlsState {
   visible: boolean;
   layout: TouchLayout;
   stick: { baseX: number; baseY: number; knobX: number; knobY: number; active: boolean } | null;
-  held: { attack: boolean; skill: boolean; dodge: boolean; interact: boolean };
-  cooldowns: CooldownState;
+  held: { attack: boolean; skill: boolean; dodge: boolean; ultimate: boolean; interact: boolean };
+  cooldowns: CooldownState & UltimateState;
   /** null = 버튼 숨김(상호작용 대상 없음) */
   interactLabel: string | null;
   /** 가운데 안내(터치 모드), null = 숨김 */
@@ -65,7 +66,7 @@ class TouchButtonView {
   private readonly label: Memo<string>;
   private readonly hidden: Memo<boolean>;
 
-  constructor(kind: 'attack' | 'skill' | 'dodge' | 'interact', label: string, icon?: CooldownIcon) {
+  constructor(kind: 'attack' | 'skill' | 'dodge' | 'ultimate' | 'interact', label: string, icon?: CooldownIcon | UltimateIcon) {
     const text = h('span', { className: 'ss-touch__label', text: label });
     this.el = h('div', { className: `ss-touch__btn ss-touch__btn--${kind}`, dataset: { touchBtn: kind } }, [icon?.el, text]);
     this.left = memoStyle(this.el, 'left');
@@ -100,6 +101,8 @@ export class TouchControlsView {
   private readonly attack: TouchButtonView;
   private readonly skillIcon = new CooldownIcon('skill');
   private readonly dodgeIcon = new CooldownIcon('dodge');
+  private readonly ultimateIcon = new UltimateIcon();
+  private readonly ultimate: TouchButtonView;
   private readonly skill: TouchButtonView;
   private readonly dodge: TouchButtonView;
   private readonly interact: TouchButtonView;
@@ -128,6 +131,7 @@ export class TouchControlsView {
     this.attack = new TouchButtonView('attack', UI_TEXT.touchAttack);
     this.skill = new TouchButtonView('skill', UI_TEXT.touchSkill, this.skillIcon);
     this.dodge = new TouchButtonView('dodge', UI_TEXT.dodgeTitle, this.dodgeIcon);
+    this.ultimate = new TouchButtonView('ultimate', UI_TEXT.ultimateTitle, this.ultimateIcon);
     this.interact = new TouchButtonView('interact', '');
 
     this.promptEl = h('div', { className: 'ss-touch__prompt', dataset: { touchPrompt: '' } });
@@ -141,7 +145,7 @@ export class TouchControlsView {
     this.root = h(
       'div',
       { className: 'ss-touch', dataset: { touchControls: '' }, attrs: { 'aria-hidden': 'true' } },
-      [this.stickEl, this.skill.el, this.dodge.el, this.interact.el, this.attack.el, this.promptEl],
+      [this.stickEl, this.skill.el, this.dodge.el, this.ultimate.el, this.interact.el, this.attack.el, this.promptEl],
     );
     this.rootHidden = memoHidden(this.root);
     this.rootHidden.set(true);
@@ -168,6 +172,8 @@ export class TouchControlsView {
     this.attack.update(layout.attack, state.held.attack, UI_TEXT.touchAttack);
     this.skill.update(layout.skill, state.held.skill, UI_TEXT.touchSkill);
     this.dodge.update(layout.dodge, state.held.dodge, UI_TEXT.dodgeTitle);
+    this.ultimate.update(layout.ultimate, state.held.ultimate, UI_TEXT.ultimateTitle);
+    this.ultimateIcon.update(state.cooldowns);
     this.skillIcon.update(state.cooldowns);
     this.dodgeIcon.update(state.cooldowns);
     this.interact.update(layout.interact, state.held.interact, state.interactLabel);

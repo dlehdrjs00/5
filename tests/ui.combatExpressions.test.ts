@@ -74,7 +74,7 @@ describe('던전 표시용 표정', () => {
     const defeat = Object.freeze(buildResultInfo(sim, ctx, 'defeat'));
     const images = EXPRESSION_REGISTRY[id];
     expect(withCombatPortrait(hud, id, hudCue(hud, true))).toEqual({ ...hud, portraitUrl: images[hurt].path });
-    expect(withCombatPortrait(cutIn, id, 'skill')).toEqual({ ...cutIn, portraitUrl: images[happy].path });
+    expect(withCombatPortrait(cutIn, id, 'ultimate')).toEqual({ ...cutIn, portraitUrl: images[happy].path });
     expect(withCombatPortrait(clear, id, clear.outcome)).toEqual({ ...clear, portraitUrl: images[happy].path });
     expect(withCombatPortrait(defeat, id, defeat.outcome)).toEqual({ ...defeat, portraitUrl: images[hurt].path });
     expect(withCombatPortrait(hud, id, 'danger').portraitUrl).toBe(images[hurt].path);
@@ -88,7 +88,7 @@ describe('던전 표시용 표정', () => {
   it('한 슬롯의 이미지 실패 시 해당 슬롯의 원래 기본 초상화로 복귀한다', async () => {
     const model = { portraitUrl: 'base' };
     await primeCache(EXPRESSION_REGISTRY.soha.wink.path);
-    expect(withCombatPortrait(model, 'soha', 'skill')).toBe(model);
+    expect(withCombatPortrait(model, 'soha', 'ultimate')).toBe(model);
     expect(withCombatPortrait(model, 'soha', 'defeat').portraitUrl).toBe(EXPRESSION_REGISTRY.soha.flustered.path);
     expect(withCombatPortrait(model, 'other', 'defeat')).toBe(model);
   });
