@@ -63,7 +63,8 @@
         "skill": "KeyK",
         "dodge": "KeyL",
         "ultimate": "KeyQ",
-        "interact": "KeyE"
+        "interact": "KeyE",
+        "swap": "KeyR"
       },
       "moveNormalized": true,
       "dodge": {
@@ -157,7 +158,7 @@
           "shield",
           "mp"
         ],
-        "mpOnCombatClear": 20,
+        "mpOnCombatClear": 0,
         "fullWhenEnteringBoss": [
           "mp",
           "shield"
@@ -184,6 +185,22 @@
         "skillCooldownOrigin": "cast",
         "skillCutInMs": 300,
         "cutInPausesGame": false
+      },
+      "pickups": {
+        "mpPerRoom": 20,
+        "normalMpMax": 2,
+        "bossMpCount": 5,
+        "hpChance": 0.06,
+        "bossHpChance": 1,
+        "hpAmount": 1,
+        "hpLimitPerRoom": 1,
+        "scatterMs": 220,
+        "scatterSpeed": 120,
+        "magnetRadiusPx": 104,
+        "collectRadiusPx": 20,
+        "pullAcceleration": 1800,
+        "maxPullSpeed": 480,
+        "maxActive": 48
       }
     }
   },
@@ -750,6 +767,29 @@
     }
   ],
   "boss": {
+    "roster": [
+      {"id": "water_haetae", "name": "물해태", "spriteKey": "boss.water_haetae", "assetPath": "assets/bosses/water_haetae.png", "sizePx": 56, "color": "#58E4FA", "debuff": "wet"},
+      {"id": "azure_white_dragon", "name": "청백룡", "spriteKey": "boss.azure_white_dragon", "assetPath": "assets/bosses/azure_white_dragon.png", "sizePx": 80, "color": "#8ED6FF", "debuff": "mist"},
+      {"id": "crimson_white_dragon", "name": "적백룡", "spriteKey": "boss.crimson_white_dragon", "assetPath": "assets/bosses/crimson_white_dragon.png", "sizePx": 80, "color": "#FF8259", "debuff": "foxfire"},
+      {"id": "silk_umbrella_goblin", "name": "비단우산 도깨비", "spriteKey": "boss.silk_umbrella_goblin", "assetPath": "assets/bosses/silk_umbrella_goblin.png", "sizePx": 64, "color": "#FF95B8", "debuff": "wet"},
+      {"id": "moon_koi", "name": "월영 비단잉어", "spriteKey": "boss.moon_koi", "assetPath": "assets/bosses/moon_koi.png", "sizePx": 64, "color": "#F7C980", "debuff": "clouded"},
+      {"id": "hydrangea_spirit", "name": "수국 요괴", "spriteKey": "boss.hydrangea_spirit", "assetPath": "assets/bosses/hydrangea_spirit.png", "sizePx": 64, "color": "#B8ADFF", "debuff": "mist"},
+      {"id": "inkcloud_turtle", "name": "묵운 거북", "spriteKey": "boss.inkcloud_turtle", "assetPath": "assets/bosses/inkcloud_turtle.png", "sizePx": 64, "color": "#67DBC9", "debuff": "wet"},
+      {"id": "lantern_fox", "name": "종이등 여우", "spriteKey": "boss.lantern_fox", "assetPath": "assets/bosses/lantern_fox.png", "sizePx": 64, "color": "#FFA754", "debuff": "foxfire"},
+      {"id": "ink_crane", "name": "먹물 학", "spriteKey": "boss.ink_crane", "assetPath": "assets/bosses/ink_crane.png", "sizePx": 64, "color": "#CDB5F9", "debuff": "inked"},
+      {"id": "shower_crow", "name": "소나기 까마귀", "spriteKey": "boss.shower_crow", "assetPath": "assets/bosses/shower_crow.png", "sizePx": 64, "color": "#C5DEFB", "debuff": "clouded"}
+    ],
+    "scaling": {
+      "hp": 270,
+      "hpPerStage": 30,
+      "hpPerCycle": 50,
+      "hpCap": 3600,
+      "speedPerStage": 0.03,
+      "speedPerCycle": 0.05,
+      "speedCap": 1.85,
+      "phaseSpeed": 1.17,
+      "phaseCadence": 0.8
+    },
     "id": "unseul",
     "name": "물거울 이무기 운슬",
     "appearance": "구름 갈기를 두른 흰 이무기. 날씨의 조각을 머금은 여의주가 이마 위에 떠 있다. 두 번째 국면에는 갈기가 주홍빛 노을로 물든다.",
@@ -866,8 +906,8 @@
     "name": "수면 아래 거울 미궁",
     "theme": "수면 아래에 거꾸로 비친 수상도시. 징검돌과 거울 회랑 위로 여우비가 거슬러 오르고, 처마 끝 풍경에 날씨의 조각이 매달려 있다.",
     "normalCountOptions": [
-      3,
-      4
+      2,
+      3
     ],
     "normalCountWeights": [
       1,
@@ -890,10 +930,26 @@
           240,
           16
         ]
+      },
+      {
+        "dir": "W",
+        "weight": 1,
+        "doorPx": [
+          16,
+          144
+        ]
+      },
+      {
+        "dir": "S",
+        "weight": 1,
+        "doorPx": [
+          240,
+          272
+        ]
       }
     ],
     "stepSelection": "independent",
-    "returnAllowed": false,
+    "returnAllowed": true,
     "doorInteractRangePx": 36,
     "spawnPx": [
       240,
@@ -955,7 +1011,9 @@
       "start": "찻잔에 비친 선착장",
       "normal": "거울 회랑",
       "treasure": "비단 우산 정자",
-      "boss": "하늘이 잠긴 연못"
+      "boss": "하늘이 잠긴 연못",
+      "shop": "비 오는 길목 노점",
+      "event": "물안개 쉼터"
     },
     "order": [
       "start",
@@ -979,13 +1037,13 @@
       "noContactDamage": true
     },
     "loot": {
-      "starterLocked": true,
-      "maxLootWeapons": 1,
-      "manualSwitch": false,
-      "insufficientMp": "useStarterForThisAttack",
+      "starterLocked": false,
+      "maxLootWeapons": 2,
+      "manualSwitch": true,
+      "insufficientMp": "useFreeSlotOrStarter",
       "mpCostPerAttack": true,
       "equipOnInteract": true,
-      "replaceDestroysOld": true,
+      "replaceDestroysOld": false,
       "interactRangePx": 36,
       "defaultFloorPositionPx": [
         240,
@@ -1035,9 +1093,116 @@
       "allowDuplicates": true,
       "treasureDropChance": 1,
       "rollsPerRoom": 1,
-      "discardFloorItemsOnRoomExit": true,
+      "discardFloorItemsOnRoomExit": false,
       "keepEquippedAcrossRooms": true,
-      "discardEquippedLootOnReturn": true
+      "discardEquippedLootOnReturn": true,
+      "swapCooldownMs": 134,
+      "interactCooldownMs": 180
+    },
+    "economy": {
+      "interactRangePx": 40,
+      "restHp": 1,
+      "coins": {
+        "normal": [
+          2,
+          4
+        ],
+        "boss": [
+          10,
+          14
+        ],
+        "chest": [
+          7,
+          10
+        ],
+        "bonus": [
+          3,
+          5
+        ]
+      },
+      "bonusChest": {
+        "chance": 0.12,
+        "mp": 8,
+        "hp": 1
+      },
+      "shop": {
+        "standardPrice": 18,
+        "treasurePrice": 26,
+        "treasureChance": 0.35,
+        "healName": "따뜻한 찻잔",
+        "healPrice": 11,
+        "healHp": 3,
+        "charms": [
+          {
+            "name": "구름 매듭",
+            "cost": 16,
+            "reward": "shieldCap",
+            "value": 1
+          },
+          {
+            "name": "매화 부적",
+            "cost": 20,
+            "reward": "hpCap",
+            "value": 2
+          }
+        ]
+      },
+      "events": [
+        {
+          "id": "shrine",
+          "name": "여우비 사당",
+          "choices": [
+            {
+              "name": "여우동전 공양",
+              "coins": 14,
+              "hp": 0,
+              "reward": "hpCap",
+              "value": 2
+            },
+            {
+              "name": "잠시 비 피하기",
+              "coins": 0,
+              "hp": 0,
+              "reward": "rest",
+              "value": 25
+            },
+            {
+              "name": "조용히 지나가기",
+              "coins": 0,
+              "hp": 0,
+              "reward": "pass",
+              "value": 0
+            }
+          ]
+        },
+        {
+          "id": "teahouse",
+          "name": "수상한 찻상",
+          "choices": [
+            {
+              "name": "진한 여우차 한 잔",
+              "coins": 0,
+              "hp": 2,
+              "reward": "shieldCap",
+              "value": 2
+            },
+            {
+              "name": "맑은 빗물 차",
+              "coins": 0,
+              "hp": 0,
+              "reward": "charge",
+              "value": 30
+            },
+            {
+              "name": "사양하기",
+              "coins": 0,
+              "hp": 0,
+              "reward": "pass",
+              "value": 0
+            }
+          ]
+        }
+      ]
     }
   },
   "upgrades": [
@@ -1045,30 +1210,23 @@
       "id": "dew_tea",
       "name": "이슬차 우리기",
       "target": "characters.*.stats.hp",
-      "mode": "add",
-      "maxLevel": 5,
+      "mode": "addRoundedPercent",
+      "maxLevel": 1,
       "costs": [
-        8,
-        12,
-        16,
-        20,
-        24
+        8
       ],
-      "perLevel": 1,
-      "description": "모든 출격자의 최대 HP가 늘어난다."
+      "perLevel": 15,
+      "description": "기본 HP의 15%를 반올림해 더한다."
     },
     {
       "id": "mirror_polish",
       "name": "물거울 닦기",
       "target": "meta.rules.damage.shieldDelayMs",
       "mode": "add",
-      "maxLevel": 5,
+      "maxLevel": 2,
       "costs": [
         8,
-        10,
-        14,
-        18,
-        22
+        10
       ],
       "perLevel": -250,
       "description": "방어막이 처음 회복될 때까지 기다리는 시간이 짧아진다. 이후 회복 간격은 그대로다."
@@ -1087,6 +1245,40 @@
       "description": "모든 출격자의 최대 MP가 늘어난다."
     }
   ],
+  "runEffects": {
+    "buffs": {
+      "pierce_up":     { "name": "비 뚫는 촉",   "icon": "관", "maxStacks": 2, "amount": 1 },
+      "melee_reach":   { "name": "긴 우산살",    "icon": "장", "maxStacks": 2, "amount": 0.2 },
+      "atk_boost":     { "name": "번진 먹빛",    "icon": "공", "maxStacks": 3, "amount": 0.15 },
+      "fire_rate":     { "name": "빠른 빗방울",  "icon": "속", "maxStacks": 2, "amount": 0.12 },
+      "crit_edge":     { "name": "햇살 일섬",    "icon": "치", "maxStacks": 2, "amount": 0.15 },
+      "bullet_mp":     { "name": "거울 흡수",    "icon": "흡", "maxStacks": 2, "amount": 2 },
+      "ult_charge":    { "name": "여우비 공명",  "icon": "궁", "maxStacks": 2, "amount": 0.25 },
+      "max_shield_up": { "name": "두꺼운 구름",  "icon": "방", "maxStacks": 2, "amount": 1 },
+      "shield_burst":  { "name": "물결 반동",    "icon": "반", "maxStacks": 1, "amount": 80 },
+      "invuln_plus":   { "name": "빗막 숨결",    "icon": "숨", "maxStacks": 2, "amount": 0.4 },
+      "magnet_heal":   { "name": "꽃잎 손짓",    "icon": "꽃", "maxStacks": 2, "amount": 0.35 },
+      "debuff_trim":   { "name": "맑은 바람",    "icon": "맑", "maxStacks": 1, "amount": 0.5 },
+      "wet_immune":    { "name": "방수 비단",    "icon": "비", "maxStacks": 1, "amount": 1 },
+      "move_swift":    { "name": "가벼운 버선",  "icon": "걸", "maxStacks": 2, "amount": 0.12 }
+    },
+    "minor": {
+      "small_attack": { "name": "한 방울 먹", "icon": "점", "maxStacks": 3, "amount": 0.05 },
+      "small_step":   { "name": "산들바람",   "icon": "풍", "maxStacks": 3, "amount": 0.04 },
+      "small_mp":     { "name": "맑은 샘물",  "icon": "샘", "maxStacks": 3, "amount": 8 }
+    },
+    "debuffs": {
+      "wet":     { "name": "젖음",        "icon": "젖", "color": "#69CAFF", "amount": 0.2 },
+      "mist":    { "name": "안개 서림",   "icon": "안", "color": "#B8D8FC", "amount": 0.4 },
+      "inked":   { "name": "먹물 깃듦",   "icon": "먹", "color": "#C59EF2", "amount": 1 },
+      "foxfire": { "name": "여우불",      "icon": "불", "color": "#FF9462", "amount": 1 },
+      "clouded": { "name": "흐림",        "icon": "흐", "color": "#B6B5E3", "amount": 0.25 }
+    },
+    "critMultiplier": 1.75,
+    "pickupRecovery": 0.25,
+    "foxfireIntervalMs": 750,
+    "fallback": { "hp": 2, "mp": 30, "coins": 12 }
+  },
   "dialogues": {
     "hubEnter": [
       {
